@@ -217,6 +217,94 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_answers_a_request_with_one_face) {
   CHECK(fonts.fallback_for(0x4E2D, request_of("Segoe UI")) == fallback);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, a_rebound_embedded_position_answers_the_new_file) {
+  // A display-list position stands for the file a page offered there, not for a file for the
+  // library's whole life: page 1 may bind one file at position 0 and page 2 another at the same
+  // position, where only page 2's file holds page 2's glyphs.
+  D2dFontLibrary fonts;
+  const Typeface* const first =
+      fonts.from_memory(ofd::test::make_minimal_ttf_without_cmap(), "Rebound Sans", 0);
+  REQUIRE(first != nullptr);
+  // The family is the file's own, not the document's name for it.
+  CHECK_EQ(first->family(), std::string("Test Sans"));
+
+  const Typeface* const second =
+      fonts.from_memory(ofd::test::make_minimal_ttf_without_name(), "Rebound Sans", 0);
+  REQUIRE(second != nullptr);
+  CHECK(second != first);
+  // The second file carries no `name`, so the name the document registered it under is the family
+  // it reports; either way it is not the first file's face.
+  CHECK_EQ(second->family(), std::string("Rebound Sans"));
+  CHECK(fonts.embedded(0) == second);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, a_same_named_file_registered_later_takes_over) {
+  // The system's answer for a family is not the answer for good: a document may embed a file under
+  // that same name, and from then on match() has to answer with the file.
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"times.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\times.ttf is not installed");
+    return;
+  }
+  D2dFontLibrary fonts;
+  const Typeface* const installed = fonts.match(request_of("Arial"));
+  if (installed == nullptr) {
+    note_skip("Arial is not installed");
+    return;
+  }
+  const Typeface* const elsewhere = fonts.match(request_of("Segoe UI"));
+  if (elsewhere == nullptr) {
+    note_skip("Segoe UI is not installed");
+    return;
+  }
+
+  REQUIRE(fonts.from_memory(font, "Arial", 0) != nullptr);
+  const Typeface* const embedded = fonts.match(request_of("Arial"));
+  REQUIRE(embedded != nullptr);
+  CHECK(embedded != installed);
+  // The answer is the file's face, which reports the family the file carries rather than the name
+  // the document registered it under.
+  CHECK_EQ(embedded->family(), std::string("Times New Roman"));
+  CHECK(fonts.match(request_of("Arial")) == embedded);
+  // Replacing that one answer leaves another family's cached answer where it was.
+  CHECK(fonts.match(request_of("Segoe UI")) == elsewhere);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, a_face_does_not_outlive_the_registration_it_came_from) {
+  // A cache keyed on the IDWriteFontFace would be a cache of DirectWrite's own per-query objects:
+  // the same request would grow a wrapper apiece. The request is the identity, two requests that
+  // differ in weight are two faces, and a wrapper retired by reset() is not assumed to come back.
+  D2dFontLibrary fonts;
+  const Typeface* const regular = fonts.match(request_of("Arial"));
+  if (regular == nullptr) {
+    note_skip("Arial is not installed");
+    return;
+  }
+  CHECK(fonts.match(request_of("Arial")) == regular);
+
+  const Typeface* const bold = fonts.match(request_of("Arial", false, 700));
+  REQUIRE(bold != nullptr);
+  CHECK(bold != regular);
+  // Answering the bold request did not disturb the regular one's answer.
+  CHECK(fonts.match(request_of("Arial")) == regular);
+
+  // Reset retires the embedded file and the wrapper over it. Re-registering the same bytes is a
+  // new answer, and this asks only that it is a live one -- not that it is the pointer before.
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  D2dFontLibrary embedded;
+  const Typeface* const before = embedded.from_memory(font, "Reset Sans", 0);
+  REQUIRE(before != nullptr);
+  embedded.reset();
+  const Typeface* const after = embedded.from_memory(font, "Reset Sans", 0);
+  REQUIRE(after != nullptr);
+  CHECK_EQ(after->family(), std::string("Segoe UI"));
+  CHECK(after->has_glyph('A'));
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_stands_in_a_face_of_the_shape_a_font_declares) {
   // 表 44 gives a font resource `Serif` and `FixedWidth` "用于匹配替代字型": a family that is not
   // installed is stood in for by a face of the same shape, so a fixed-width amount column keeps

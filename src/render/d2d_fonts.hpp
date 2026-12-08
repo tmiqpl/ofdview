@@ -120,7 +120,9 @@ class D2dFontLibrary final : public FontLibrary {
   static FaceKey key_of(const FontRequest& request);
 
   // The Typeface answering `key`, made once and kept: a page asks for the same family on every run,
-  // and two runs asking the same question must draw with the same object.
+  // and two runs asking the same question must draw with the same object. An entry over a face the
+  // lookup no longer resolves is replaced, because an embedded position stands for "the file this
+  // page offered there" and a different page may offer a different file at it.
   const Typeface* wrap(const FaceKey& key, const Microsoft::WRL::ComPtr<IDWriteFontFace>& face,
                        std::string_view family) const;
 

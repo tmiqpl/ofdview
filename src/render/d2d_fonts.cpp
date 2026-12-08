@@ -171,12 +171,19 @@ const Typeface* D2dFontLibrary::wrap(const FaceKey& key, const ComPtr<IDWriteFon
     return nullptr;
   }
   const auto known = typefaces_.find(key);
-  if (known != typefaces_.end()) {
+  if (known != typefaces_.end() && known->second->font_face() == face.Get()) {
     return known->second.get();
   }
+  // The key says what was asked, not which file answered: a position can be re-bound to another
+  // page's file, and a family can go from a system face to the document's own. A wrapper over the
+  // face this lookup no longer resolved is replaced rather than handed out.
   auto made = std::make_unique<D2dTypeface>(face, std::string(family));
   const Typeface* const answer = made.get();
-  typefaces_.emplace(key, std::move(made));
+  if (known != typefaces_.end()) {
+    known->second = std::move(made);
+  } else {
+    typefaces_.emplace(key, std::move(made));
+  }
   return answer;
 }
 
