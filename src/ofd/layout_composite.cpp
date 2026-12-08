@@ -242,8 +242,12 @@ void PagePainter::paint_object(const schema::PageObject& object, const Frame& fr
 // `DrawParam` is what they stroke and fill with when they name no pen field.
 void PagePainter::paint_composite(const schema::CompositeObject& composite, const Frame& frame,
                                   const DrawParamRes* inherited, int depth) {
-  if (!before_limit(depth)) {
+  if (composite.alpha == 0 || !before_limit(depth)) {
     return;
+  }
+  const std::size_t first = list_.items.size();
+  if (composite.alpha < 255) {
+    list_.items.emplace_back(OpacityGroup{object_opacity(composite.alpha), 0});
   }
   const Frame inner = compose(frame, object_frame(composite.boundary, composite.ctm));
   const DrawParamRes* const child_inherited =
@@ -254,6 +258,9 @@ void PagePainter::paint_composite(const schema::CompositeObject& composite, cons
     if (const CompositeUnitRes* const unit = in_.res->composite_unit(*composite.resource_id)) {
       paint_objects(unit->objects, inner, child_inherited, depth + 1);
     }
+  }
+  if (composite.alpha < 255) {
+    std::get<OpacityGroup>(list_.items[first]).item_count = list_.items.size() - first - 1;
   }
 }
 

@@ -225,6 +225,12 @@ struct ClipItem {
 
 struct ClipPopItem {};
 
+// CompositeObject::Alpha applies once to the flattened children, not once per child.
+struct OpacityGroup {
+  float opacity;
+  std::size_t item_count;  // number of following items belonging to this group
+};
+
 // One image the renderer has to decode, named by the OFD MultiMedia resource the page
 // references; ImageItem::image_index indexes these. `bytes` is the encoded file (PNG,
 // JPEG, ...) as the layout pass read it out of the package, so the renderer never touches
@@ -251,7 +257,7 @@ struct DisplayList {
   float width_dip{0};
   float height_dip{0};
 
-  std::vector<std::variant<GlyphRunItem, PathItem, ImageItem, ClipItem, ClipPopItem>> items;
+  std::vector<std::variant<GlyphRunItem, PathItem, ImageItem, ClipItem, ClipPopItem, OpacityGroup>> items;
 
   std::vector<ImageRequest> images;
   std::vector<EmbeddedFont> embedded_fonts;

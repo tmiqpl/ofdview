@@ -884,7 +884,14 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
   // item stream alone, so a ClipPopItem with nothing to pop is ignored and a clip left open
   // at the end is still popped before the caller ends the draw session.
   std::vector<ComPtr<ID2D1Layer>> layers;
-  for (const auto& item : list.items) {
+  std::vector<std::size_t> group_ends;
+  for (std::size_t i = 0; i < list.items.size(); ++i) {
+    while (!group_ends.empty() && group_ends.back() == i) {
+      target->PopLayer();
+      layers.pop_back();
+      group_ends.pop_back();
+    }
+    const auto& item = list.items[i];
     if (const auto* path = std::get_if<PathItem>(&item)) {
       draw_path(target, factory, list, *path);
     } else if (const auto* run = std::get_if<GlyphRunItem>(&item)) {
@@ -893,6 +900,14 @@ void D2dRenderer::draw(const DisplayList& list, ID2D1RenderTarget* target, float
       }
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
       push_clip(target, factory, *clip, *fonts_, layers);
+    } else if (const auto* group = std::get_if<OpacityGroup>(&item)) {
+      ComPtr<ID2D1Layer> layer;
+      check(target->CreateLayer(layer.GetAddressOf()), "ID2D1RenderTarget::CreateLayer");
+      auto parameters = D2D1::LayerParameters();
+      parameters.opacity = group->opacity;
+      layers.push_back(std::move(layer));
+      group_ends.push_back(i + 1 + group->item_count);
+      target->PushLayer(parameters, layers.back().Get());
     } else if (const auto* image = std::get_if<ImageItem>(&item)) {
       if (images_ != nullptr) {
         draw_image(target, *images_, list, *image);

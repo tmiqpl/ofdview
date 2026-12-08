@@ -200,6 +200,35 @@ TEST(doc_open_reads_a_file) {
   std::filesystem::remove(file, ignored);
 }
 
+namespace {
+void check_translucent_composite(ofd::render::BackendKind kind) {
+  const auto bytes = page_ofd("0 0 100 50", "0 0 100 50", R"(
+    <ofd:Layer ID="1"><ofd:CompositeObject ID="2" ResourceID="9" Boundary="0 0 90 50" Alpha="102">
+      <ofd:PathObject ID="3" Boundary="0 0 60 50" Fill="true" FillColor="0 0 0" Stroke="false" Data="M 0 0 L 60 0 L 60 50 L 0 50 C"/>
+      <ofd:PathObject ID="4" Boundary="30 0 60 50" Fill="true" FillColor="0 0 0" Stroke="false" Data="M 0 0 L 60 0 L 60 50 L 0 50 C"/>
+    </ofd:CompositeObject></ofd:Layer>)");
+  auto document = ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes), {kind, false});
+  REQUIRE(document != nullptr);
+  ofd::doc::PageCore page{document.get(), 0};
+  OwnedSurface surface = make_surface(100, 50, 0);
+  std::string error;
+  REQUIRE(ofd::doc::render_surface(*document, page, surface.view, 0, 0, 100, 50, 0, &error) ==
+          ofd::doc::RenderResult::Drawn);
+  // The two black paths form one 40%-opaque group, including where they overlap.
+  CHECK_EQ(pixel_of(surface.view, 15, 25), 0xFF999999u);
+  CHECK_EQ(pixel_of(surface.view, 45, 25), 0xFF999999u);
+  CHECK_EQ(pixel_of(surface.view, 75, 25), 0xFF999999u);
+  CHECK_EQ(pixel_of(surface.view, 95, 25), kPaper);
+}
+}  // namespace
+
+TEST_REQUIRES_BACKEND(Direct2D, doc_translucent_composite_direct2d) {
+  check_translucent_composite(ofd::render::BackendKind::Direct2D);
+}
+TEST_REQUIRES_BACKEND(GdiPlus, doc_translucent_composite_gdiplus) {
+  check_translucent_composite(ofd::render::BackendKind::GdiPlus);
+}
+
 TEST(doc_render_draws_the_ink_and_the_paper_and_nothing_beyond_the_box) {
   const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
   std::unique_ptr<ofd::doc::DocCore> document =

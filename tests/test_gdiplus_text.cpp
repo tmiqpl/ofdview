@@ -1082,6 +1082,16 @@ TEST(gdiplus_glyph_indices_answer_with_the_run_s_own_file) {
   bool again_exact = false;
   REQUIRE(store->face_for(run, run.utf8, &fell_back, true, &again_exact) == face);
   CHECK(again_exact);
+
+  // Slot zero on the next page names a different (unloadable) subset. Never draw its
+  // glyph indices through the previous page's file, even when the family names match.
+  const std::vector<std::byte> refused;
+  store->add_embedded(family, refused, 0);
+  REQUIRE(store->face_for(run, run.utf8, &fell_back, true, &again_exact) != nullptr);
+  CHECK(!again_exact);
+  store->add_embedded(family, font, 0);
+  CHECK(store->face_for(run, run.utf8, &fell_back, true, &again_exact) == face);
+  CHECK(again_exact);
 }
 
 TEST(gdiplus_hollow_text_strokes_the_outline_instead_of_filling) {

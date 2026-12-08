@@ -143,6 +143,8 @@ void append_transformed(DisplayList& target, const DisplayList& source, float sc
       append_image(target, *image, place, image_base);
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
       append_clip(target, *clip, place, font_base, gradient_base);
+    } else if (const auto* group = std::get_if<OpacityGroup>(&item)) {
+      target.items.emplace_back(*group);
     } else {
       target.items.emplace_back(ClipPopItem{});
     }

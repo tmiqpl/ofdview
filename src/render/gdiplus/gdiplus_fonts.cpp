@@ -145,6 +145,8 @@ GdiPlusFonts::~GdiPlusFonts() {
 
 void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::byte> bytes,
                                std::size_t index) {
+  if (index >= slots_.size()) slots_.resize(index + 1);
+  slots_[index] = nullptr;
   if (family.empty() || bytes.empty() ||
       bytes.size() > static_cast<std::size_t>((std::numeric_limits<INT>::max)())) {
     return;
@@ -155,13 +157,12 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   // price of not re-parsing megabytes per frame.
   for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
     if (held->source_size == bytes.size() && equals_icase(held->family, family)) {
-      held->indices.push_back(index);
+      slots_[index] = held.get();
       return;
     }
   }
 
   auto loaded = std::make_unique<EmbeddedFont>();
-  loaded->indices.push_back(index);
   loaded->family = std::string(family);
   loaded->source_size = bytes.size();
   // A subset can be stripped of its `name` table as well as its `cmap`, and then no text engine can
@@ -206,6 +207,7 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   // fail; a file that was refused records them too, so the next offer of it is a no-op.
   EmbeddedFont* const held = loaded.get();
   embedded_fonts_.push_back(std::move(loaded));
+  slots_[index] = held;
   if (held->collection == nullptr) {
     // A file GDI+ refuses -- or never takes, which looks the same from here -- leaves the family
     // unknown, and the resolution chain answers for the run the way it does for any family the
@@ -268,12 +270,7 @@ const Gdiplus::FontFamily* GdiPlusFonts::family_of(const Gdiplus::Font* face) co
 }
 
 const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::embedded_at(std::size_t index) const noexcept {
-  for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
-    if (std::find(held->indices.begin(), held->indices.end(), index) != held->indices.end()) {
-      return held.get();
-    }
-  }
-  return nullptr;
+  return index < slots_.size() ? slots_[index] : nullptr;
 }
 
 Gdiplus::Font* GdiPlusFonts::font_for(const EmbeddedFont* embedded, std::wstring_view family,
@@ -510,6 +507,7 @@ void GdiPlusFonts::reset() {
       held->mem_handle = nullptr;
     }
   }
+  slots_.clear();
   embedded_fonts_.clear();
   degraded_count_ = 0;
 }

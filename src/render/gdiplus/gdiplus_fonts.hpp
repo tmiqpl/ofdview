@@ -118,9 +118,6 @@ class GdiPlusFonts {
 
  private:
   struct EmbeddedFont {
-    // Every display-list position the file was offered at: the same file may be listed twice, and
-    // both indices must find this one registration.
-    std::vector<std::size_t> indices;
     std::string family;     // the name the document gave the file
     std::wstring resolved;  // the family name the file itself carries, which is how GDI+ knows it
     // The size of the file as the document shipped it: what a second offer of the same file is
@@ -177,6 +174,8 @@ class GdiPlusFonts {
   // One collection per embedded file, each made together with its registration: GDI+ has no way to
   // take a font back out of a collection, so a new document drops them all.
   std::vector<std::unique_ptr<EmbeddedFont>> embedded_fonts_;
+  // Display-list indices are page-local; the registrations above are document-wide.
+  std::vector<const EmbeddedFont*> slots_;
   std::map<FaceKey, Face> faces_;
   // What each face answered when asked whether it maps a run's characters: a repaint of the same page
   // asks the same questions, and a GetGlyphIndicesW per run per frame is not worth paying twice.

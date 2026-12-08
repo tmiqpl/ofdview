@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <variant>
 #include <vector>
@@ -944,6 +946,84 @@ void draw_text(Gdiplus::Graphics& graphics, GdiPlusFonts& fonts, const DisplayLi
   static_cast<void>(graphics.SetTransform(&previous));
 }
 
+using Items = std::span<const decltype(DisplayList::items)::value_type>;
+
+void draw_items(Gdiplus::Graphics& graphics, const DisplayList& list, Items items,
+                GdiPlusImages& images, GdiPlusFonts& fonts);
+
+// Draw the group onto transparent pixels in device coordinates, then apply its alpha once.
+// The parent clip is applied to the finished layer; clips inside the group stay on the layer.
+void draw_group(Gdiplus::Graphics& parent, const DisplayList& list, Items items, float opacity,
+                GdiPlusImages& images, GdiPlusFonts& fonts) {
+  if (items.empty()) return;
+  Gdiplus::Matrix transform;
+  parent.GetTransform(&transform);
+  const auto state = parent.Save();
+  parent.ResetTransform();
+  Gdiplus::Rect bounds;
+  const auto status = parent.GetVisibleClipBounds(&bounds);
+  parent.Restore(state);
+  if (status != Gdiplus::Ok || bounds.Width <= 0 || bounds.Height <= 0) return;
+
+  Gdiplus::Bitmap bitmap(bounds.Width, bounds.Height, PixelFormat32bppPARGB);
+  if (bitmap.GetLastStatus() != Gdiplus::Ok) throw std::runtime_error("cannot allocate opacity layer");
+  {
+    Gdiplus::Graphics layer(&bitmap);
+    layer.SetPageUnit(Gdiplus::UnitPixel);
+    layer.SetSmoothingMode(parent.GetSmoothingMode());
+    layer.SetInterpolationMode(parent.GetInterpolationMode());
+    layer.SetPixelOffsetMode(parent.GetPixelOffsetMode());
+    layer.SetTextRenderingHint(parent.GetTextRenderingHint());
+    layer.Clear(Gdiplus::Color(0, 0, 0, 0));
+    transform.Translate(-static_cast<float>(bounds.X), -static_cast<float>(bounds.Y),
+                        Gdiplus::MatrixOrderAppend);
+    layer.SetTransform(&transform);
+    draw_items(layer, list, items, images, fonts);
+  }
+  Gdiplus::ColorMatrix alpha{};
+  alpha.m[0][0] = alpha.m[1][1] = alpha.m[2][2] = alpha.m[4][4] = 1.0f;
+  alpha.m[3][3] = opacity;
+  Gdiplus::ImageAttributes attributes;
+  attributes.SetColorMatrix(&alpha);
+  const auto saved = parent.Save();
+  parent.ResetTransform();
+  parent.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+  parent.DrawImage(&bitmap, bounds, 0, 0, bounds.Width, bounds.Height, Gdiplus::UnitPixel, &attributes);
+  parent.Restore(saved);
+}
+
+void draw_items(Gdiplus::Graphics& graphics, const DisplayList& list, Items items,
+                GdiPlusImages& images, GdiPlusFonts& fonts) {
+  // The open clips, innermost last. Popping is driven by this stack rather than by the item stream
+  // alone, so a ClipPopItem with nothing to pop is ignored and a clip left open at the end of the
+  // list is still closed before the caller draws anything else.
+  std::vector<Gdiplus::GraphicsState> clips;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    const auto& item = items[i];
+    if (const auto* path = std::get_if<PathItem>(&item)) {
+      draw_path(graphics, list, *path);
+    } else if (const auto* run = std::get_if<GlyphRunItem>(&item)) {
+      draw_text(graphics, fonts, list, *run);
+    } else if (const auto* image = std::get_if<ImageItem>(&item)) {
+      draw_image(graphics, images, list, *image);
+    } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
+      push_clip(graphics, *clip, fonts, clips);
+    } else if (const auto* group = std::get_if<OpacityGroup>(&item)) {
+      draw_group(graphics, list, items.subspan(i + 1, group->item_count), group->opacity, images, fonts);
+      i += group->item_count;
+    } else if (std::holds_alternative<ClipPopItem>(item)) {
+      if (!clips.empty()) {
+        static_cast<void>(graphics.Restore(clips.back()));
+        clips.pop_back();
+      }
+    }
+  }
+  while (!clips.empty()) {
+    static_cast<void>(graphics.Restore(clips.back()));
+    clips.pop_back();
+  }
+}
+
 }  // namespace
 
 void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float scale,
@@ -962,30 +1042,7 @@ void draw_list(Gdiplus::Graphics& graphics, const ofd::DisplayList& list, float 
     fonts.add_embedded(font.family_name, font.bytes, index);
   }
 
-  // The open clips, innermost last. Popping is driven by this stack rather than by the item stream
-  // alone, so a ClipPopItem with nothing to pop is ignored and a clip left open at the end of the
-  // list is still closed before the caller draws anything else.
-  std::vector<Gdiplus::GraphicsState> clips;
-  for (const auto& item : list.items) {
-    if (const auto* path = std::get_if<PathItem>(&item)) {
-      draw_path(graphics, list, *path);
-    } else if (const auto* run = std::get_if<GlyphRunItem>(&item)) {
-      draw_text(graphics, fonts, list, *run);
-    } else if (const auto* image = std::get_if<ImageItem>(&item)) {
-      draw_image(graphics, images, list, *image);
-    } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
-      push_clip(graphics, *clip, fonts, clips);
-    } else if (std::holds_alternative<ClipPopItem>(item)) {
-      if (!clips.empty()) {
-        static_cast<void>(graphics.Restore(clips.back()));
-        clips.pop_back();
-      }
-    }
-  }
-  while (!clips.empty()) {
-    static_cast<void>(graphics.Restore(clips.back()));
-    clips.pop_back();
-  }
+  draw_items(graphics, list, list.items, images, fonts);
 }
 
 }  // namespace ofd::render
