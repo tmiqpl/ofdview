@@ -255,7 +255,8 @@ class RecordingFontLibrary final : public ofd::render::FontLibrary {
     return face;
   }
 
-  const ofd::render::Typeface* embedded(std::size_t index) const override {
+  const ofd::render::Typeface* embedded(std::size_t index,
+                                        const ofd::render::FontRequest&) const override {
     return index < registered.size() ? registered[index] : nullptr;
   }
 

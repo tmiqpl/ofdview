@@ -8,11 +8,13 @@
 #include <cstdio>
 #include <vector>
 
+#include "ofd_fixture.hpp"
 #include "pixel.hpp"
 #include "render/canvas.hpp"
-#include "render/d2d_factory.hpp"
 #include "render/d2d_canvas.hpp"
+#include "render/d2d_factory.hpp"
 #include "render/d2d_fonts.hpp"
+#include "render/d2d_images.hpp"
 #include "render/fonts.hpp"
 #include "test_framework.hpp"
 
@@ -25,6 +27,7 @@ using ofd::render::GlyphPlacement;
 using ofd::render::Matrix;
 using ofd::render::Paint;
 using ofd::render::Path;
+using ofd::render::Rect;
 using ofd::render::Shader;
 using ofd::test::Bitmap;
 
@@ -54,10 +57,11 @@ Path rect_path(float left, float top, float right, float bottom) {
 // Draws through a real D2dCanvas over a white WIC target and reads the ink back: the same surface
 // pair an exported page is rasterised into, so what a case asserts is what a host would see.
 template <typename Draw>
-Bitmap drawn(Draw&& draw, ofd::render::D2dFontLibrary* fonts = nullptr) {
+Bitmap drawn(Draw&& draw, ofd::render::D2dFontLibrary* fonts = nullptr,
+             ofd::render::D2dImages* images = nullptr) {
   ofd::test::WicTarget target =
       ofd::test::make_wic_target(ofd::test::render_factory(), kWidth, kHeight);
-  D2dCanvas canvas(target.get(), ofd::test::render_factory().factory(), fonts, nullptr);
+  D2dCanvas canvas(target.get(), ofd::test::render_factory().factory(), fonts, images);
   target.get()->BeginDraw();
   target.get()->Clear(D2D1::ColorF(D2D1::ColorF::White));
   draw(canvas);
@@ -229,6 +233,30 @@ TEST_REQUIRES_BACKEND(Direct2D, a_glyph_run_lands_at_its_placement) {
   CHECK(ink_in(bitmap, 18, 0, 80, 34) > 0);
   CHECK_EQ(ink_in(bitmap, 90, 0, kWidth, kHeight), 0);
   CHECK_EQ(ink_in(bitmap, 0, 60, kWidth, kHeight), 0);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, a_draw_image_puts_the_picture_in_its_destination) {
+  // A decoded picture is drawn into the box the caller names and nowhere else: the red 4 x 4
+  // fixture stretched over 20 DIP says the picture landed in its destination rather than at the
+  // origin or over the whole page. No mask is involved, so this is the plain draw_image path.
+  ofd::render::D2dImages images(ofd::test::render_factory());
+  const ofd::render::Image* const picture =
+      images.decode("img", ofd::test::encode_png_red_4x4(), ofd::render::DecodeOptions{});
+  REQUIRE(picture != nullptr);
+  const Bitmap bitmap = drawn(
+      [&](Canvas& canvas) {
+        canvas.draw_image(*picture, Rect{10.0f, 10.0f, 20.0f, 20.0f}, 1.0f);
+      },
+      nullptr, &images);
+  // The middle of the destination is the picture's red, and the page around it is untouched.
+  const std::uint8_t* const inside = bitmap.at(20, 20);
+  REQUIRE(inside != nullptr);
+  CHECK(inside[2] > 200);  // red
+  CHECK(inside[1] < 40);   // green
+  CHECK(inside[0] < 40);   // blue
+  CHECK(is_white(bitmap, 5, 20));
+  CHECK(is_white(bitmap, 35, 20));
+  CHECK(is_white(bitmap, 20, 35));
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, a_gradient_shader_paints_between_its_stops) {

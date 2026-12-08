@@ -68,7 +68,8 @@ class D2dImage final : public Image {
 };
 
 // The pictures one Direct2D device has decoded. Like the font library it outlives a frame and is
-// reset between documents.
+// reset between documents. The entry the preceding decode answered is held until the next one, so
+// a mask can be decoded after the picture it cuts without the budget taking that picture away.
 class D2dImages final : public Images {
  public:
   // `factory` must outlive the pictures: its WIC factory is what they are decoded through.
@@ -114,6 +115,9 @@ class D2dImages final : public Images {
   ID2D1RenderTarget* current_target_{nullptr};
   std::list<std::string> lru_;
   std::unordered_map<std::string, Entry> entries_;
+  // The key the preceding decode answered, held so the next decode cannot evict it: the translator
+  // decodes a picture, then its mask, and only then asks for the cut. Empty when nothing is held.
+  std::string pinned_key_;
 };
 
 }  // namespace ofd::render

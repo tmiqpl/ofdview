@@ -108,6 +108,7 @@ const Image* D2dImages::decode(std::string_view id, std::span<const std::byte> b
     // A hit is the whole point of the cache: the file is not looked at, and the picture becomes the
     // newest so the next eviction takes something else.
     lru_.splice(lru_.begin(), lru_, found->second.order);
+    pinned_key_ = key;
     return found->second.picture.get();
   }
   // Nothing to decode: the layout pass could not read the file the document names, and the page
@@ -129,6 +130,7 @@ const Image* D2dImages::masked(const Image& base, const Image& mask) {
   const std::string key = cache_key(picture->key(), false, cut_by->key());
   if (const auto found = entries_.find(key); found != entries_.end()) {
     lru_.splice(lru_.begin(), lru_, found->second.order);
+    pinned_key_ = key;
     return found->second.picture.get();
   }
 
@@ -209,10 +211,16 @@ const D2dImage* D2dImages::remember(std::string key, ComPtr<IWICBitmap> pixels) 
   used_bytes_ += bytes;
 
   // The cap is soft. The picture just decoded is already answered below, so it is never the one
-  // evicted; only the older entries go, oldest first, until what is left fits.
+  // evicted; only the older entries go, oldest first, until what is left fits. The entry the
+  // preceding decode answered stays too: the translator decodes a picture and then its mask before
+  // asking for the cut, and the base picture must still be there when it does.
   while (used_bytes_ > budget_bytes_ && entries_.size() > 1) {
+    if (!pinned_key_.empty() && lru_.back() == pinned_key_) {
+      break;
+    }
     evict_oldest();
   }
+  pinned_key_ = key;
   return entries_.find(lru_.front())->second.picture.get();
 }
 
@@ -243,6 +251,7 @@ void D2dImages::reset() {
   lru_.clear();
   used_bytes_ = 0;
   current_target_ = nullptr;
+  pinned_key_.clear();
 }
 
 void D2dImages::drop_bitmaps() noexcept {

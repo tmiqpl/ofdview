@@ -29,8 +29,6 @@
 
 namespace ofd::render {
 
-class FontProvider;
-
 // One DirectWrite face, as the canvas asks about it. Every query is its own, so a glyph index means
 // something only together with the face that gave it; the character map and the advance table are
 // read once and kept, because the translator asks per glyph and a page is painted many times.
@@ -79,7 +77,7 @@ class D2dFontLibrary final : public FontLibrary {
 
   const Typeface* from_memory(std::span<const std::byte> file, std::string_view name,
                               std::size_t index) override;
-  const Typeface* embedded(std::size_t index) const override;
+  const Typeface* embedded(std::size_t index, const FontRequest& request) const override;
   const Typeface* match(const FontRequest& request) override;
   const Typeface* fallback_for(std::uint32_t codepoint, const FontRequest& request) override;
   void reset() override;
@@ -87,7 +85,7 @@ class D2dFontLibrary final : public FontLibrary {
  private:
   // What one lookup asked for, and the key its face is kept under. It is the request and not the
   // IDWriteFontFace the request answered with: the system chain builds a face per lookup
-  // (font_provider.cpp's find_face calls IDWriteFont::CreateFontFace on every query), and DirectWrite
+  // (Provider::find_face calls IDWriteFont::CreateFontFace on every query), and DirectWrite
   // promises nothing about handing the same object back for the same query, so a pointer cannot be
   // an identity a cache relies on. The request is one: two identical requests always mean the same
   // face on the page, so they answer one pointer and no wrapper is made that nothing can reach
@@ -126,7 +124,10 @@ class D2dFontLibrary final : public FontLibrary {
   const Typeface* wrap(const FaceKey& key, const Microsoft::WRL::ComPtr<IDWriteFontFace>& face,
                        std::string_view family) const;
 
-  std::unique_ptr<FontProvider> provider_;
+  // The DirectWrite plumbing: the factory, the in-memory loader, the embedded files and the
+  // fallback chain. Defined beside this class's methods, so no header carries DirectWrite detail.
+  class Provider;
+  std::unique_ptr<Provider> provider_;
   mutable std::unordered_map<FaceKey, std::unique_ptr<D2dTypeface>, FaceKeyHash> typefaces_;
 };
 

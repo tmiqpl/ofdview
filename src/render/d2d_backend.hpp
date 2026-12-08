@@ -1,12 +1,12 @@
 #pragma once
 
 // The Direct2D backend: a window painted through an ID2D1HwndRenderTarget, a page exported
-// through a WIC bitmap render target, and the font provider and image cache every page needs.
+// through a WIC bitmap render target, and the font library and picture store every page needs.
 // No Direct3D device of its own: the Direct2D factory makes the window target, the exporter's
 // target is software, and nothing this backend calls imports Direct3D.
 //
-// The four types below this one stay public: the Direct2D-specific tests drive the renderer,
-// the font provider and the image cache directly.
+// The types below this one stay public: the Direct2D-specific tests drive the canvas, the font
+// library and the picture store directly.
 
 #include <cstdint>
 #include <memory>
@@ -18,17 +18,16 @@
 #include "ofd/display_list.hpp"
 #include "render/backend.hpp"
 #include "render/d2d_factory.hpp"
-#include "render/d2d_renderer.hpp"
-#include "render/font_provider.hpp"
-#include "render/image_cache.hpp"
+#include "render/d2d_fonts.hpp"
+#include "render/d2d_images.hpp"
 
 namespace ofd::render {
 
 class D2dBackend final : public Backend {
  public:
-  // Builds the factory and the objects every page needs -- the font provider, the image cache
-  // and the renderer -- and throws RenderError when any of them cannot be made, which is what
-  // create() reports as this backend being unavailable. Nothing here is window-bound, so a
+  // Builds the factory and the objects every page needs -- the font library and the picture store
+  // -- and throws RenderError when either cannot be made, which is what create() reports as this
+  // backend being unavailable. Nothing here is window-bound, so a
   // backend straight from here exports pages, and attach() adds the window surface.
   D2dBackend();
 
@@ -49,7 +48,7 @@ class D2dBackend final : public Backend {
 
   // Test seams, each the only way to see a failure a machine that works cannot produce.
   //
-  // `set_rebuild_failure_for_testing` makes building the font provider throw, which is what a
+  // `set_rebuild_failure_for_testing` makes building the font library throw, which is what a
   // rebuild failing part-way looks like: the factory made and nothing drawable built on it. It
   // is what reset_document() reports, and what turns create() into "the direct2d backend is not
   // available". `set_target_failure_for_testing` makes the next window surface fail to be made,
@@ -63,7 +62,7 @@ class D2dBackend final : public Backend {
   // rebuild a control recovers from, left the surface the way the control says they did.
   bool has_surface_for_testing() const noexcept { return target_ != nullptr; }
   ID2D1HwndRenderTarget* target_for_testing() const noexcept { return target_.Get(); }
-  FontProvider* fonts_for_testing() const noexcept { return fonts_.get(); }
+  D2dFontLibrary* fonts_for_testing() const noexcept { return fonts_.get(); }
 
  private:
   // The target's DIP against the caller's DIP: what the control's pages, which are measured in
@@ -76,20 +75,19 @@ class D2dBackend final : public Backend {
   bool make_target() noexcept;
   void release_target() noexcept;
 
-  // The font provider, the image cache and the renderer: what every page needs, built on the
-  // factory and rebuilt when a document is closed. Throws RenderError when a part cannot be
-  // made; a build that fails leaves nothing behind.
+  // The font library and the picture store: what every page needs, built on the factory and
+  // rebuilt when a document is closed. Throws RenderError when a part cannot be made; a build
+  // that fails leaves nothing behind.
   void create_render_objects();
   void release_render_objects() noexcept;
 
   // Declared first, so everything made through it is destroyed before it.
   std::unique_ptr<D2dFactory> factory_;
-  // Declared before the pictures and the renderer, so the pictures -- which belong to this
+  // Declared before the pictures, so the pictures -- which belong to this
   // target -- are released before the target they were made on.
   Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> target_;
-  std::unique_ptr<FontProvider> fonts_;
-  std::unique_ptr<ImageCache> images_;
-  std::unique_ptr<D2dRenderer> renderer_;
+  std::unique_ptr<D2dFontLibrary> fonts_;
+  std::unique_ptr<D2dImages> images_;
   HWND hwnd_{nullptr};
   // The client area the caller last reported, and the DPI the pages are scaled at. The target is
   // made at 96 DPI with one pixel per DIP, so the page scale carries the DPI and nothing is

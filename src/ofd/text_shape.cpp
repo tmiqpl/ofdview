@@ -173,7 +173,7 @@ ShapedRun shape_run(const GlyphRunItem& run, FontLibrary& fonts) {
   // the chain below rather than losing its text.
   const Typeface* exact = nullptr;
   if (run.embedded_font >= 0) {
-    exact = fonts.embedded(static_cast<std::size_t>(run.embedded_font));
+    exact = fonts.embedded(static_cast<std::size_t>(run.embedded_font), request);
     if (exact == nullptr) {
       ++shaped.degraded;
     }

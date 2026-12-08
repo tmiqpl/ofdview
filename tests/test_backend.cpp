@@ -25,7 +25,7 @@
 #include "render/backend.hpp"
 #include "render/system_module.hpp"
 #include "render/d2d_backend.hpp"
-#include "render/font_provider.hpp"
+#include "render/d2d_fonts.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
 #include "test_framework.hpp"
 #include "view/view_internal.hpp"
@@ -114,11 +114,11 @@ struct GdiPlusRefusal {
   ~GdiPlusRefusal() { set_backend_probe_for_testing(nullptr); }
 };
 
-// The harness's font provider: the backend brings its own, so a text run compared across the two is
-// two providers drawing the same glyphs with the same DirectWrite factory type.
-ofd::render::FontProvider& harness_fonts() {
-  static ofd::render::FontProvider provider;
-  return provider;
+// The harness's font library: the backend brings its own, so a text run compared across the two is
+// two libraries drawing the same glyphs with the same DirectWrite factory type.
+ofd::render::D2dFontLibrary& harness_fonts() {
+  static ofd::render::D2dFontLibrary library;
+  return library;
 }
 
 // An axis-aligned rectangle as one closed subpath: move, three lines, close.
@@ -490,7 +490,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_recover_rebuilds_the_surface_and_keeps_t
   // Held, so the allocator cannot hand the rebuilt target the same address -- otherwise "a
   // different surface" would only be a coincidence.
   Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> before_target = backend.target_for_testing();
-  ofd::render::FontProvider* const before_fonts = backend.fonts_for_testing();
+  ofd::render::D2dFontLibrary* const before_fonts = backend.fonts_for_testing();
   REQUIRE(before_target != nullptr);
   REQUIRE(before_fonts != nullptr);
 

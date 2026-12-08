@@ -79,6 +79,12 @@ bool draws_something(const Typeface& face) {
   return glyph != 0 && face.advance(24.0f, glyph) > 0.0f;
 }
 
+// The face an embedded position holds in the run's own style: the position names the file, so a
+// default request asks for it exactly as the page registered it.
+const Typeface* embedded_at(const D2dFontLibrary& fonts, std::size_t index) {
+  return fonts.embedded(index, ofd::render::FontRequest{});
+}
+
 void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
 
 }  // namespace
@@ -165,6 +171,12 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_slants_a_family_that_has_no_italic_fac
   const Typeface* const slanted = fonts.match(request_of("Upright Only", true));
   REQUIRE(slanted != nullptr);
   CHECK((font_face_of(*slanted)->GetSimulations() & DWRITE_FONT_SIMULATIONS_OBLIQUE) != 0);
+
+  // The same answer for the file's position: the shaper asks embedded() with the run's style, so an
+  // exact-file run is slanted too rather than drawing the subset's upright face.
+  const Typeface* const exact_slanted = fonts.embedded(0, request_of("Upright Only", true));
+  REQUIRE(exact_slanted != nullptr);
+  CHECK((font_face_of(*exact_slanted)->GetSimulations() & DWRITE_FONT_SIMULATIONS_OBLIQUE) != 0);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_picks_the_face_a_weight_asks_for) {
@@ -235,7 +247,7 @@ TEST_REQUIRES_BACKEND(Direct2D, a_rebound_embedded_position_answers_the_new_file
   // The second file carries no `name`, so the name the document registered it under is the family
   // it reports; either way it is not the first file's face.
   CHECK_EQ(second->family(), std::string("Rebound Sans"));
-  CHECK(fonts.embedded(0) == second);
+  CHECK(embedded_at(fonts, 0) == second);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, a_same_named_file_registered_later_takes_over) {
@@ -305,6 +317,29 @@ TEST_REQUIRES_BACKEND(Direct2D, a_face_does_not_outlive_the_registration_it_came
   CHECK(after->has_glyph('A'));
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_reset_answers_nothing_stale) {
+  // A new document gets a new registration set: the retired file is neither at its position nor
+  // reachable by the name it was registered under, and registering again works.
+  const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
+  if (font.empty()) {
+    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
+    return;
+  }
+  D2dFontLibrary fonts;
+  const Typeface* const before = fonts.from_memory(font, "Reset Only Family", 0);
+  REQUIRE(before != nullptr);
+  CHECK(embedded_at(fonts, 0) == before);
+
+  fonts.reset();
+  CHECK(embedded_at(fonts, 0) == nullptr);
+  CHECK(fonts.match(request_of("Reset Only Family")) == nullptr);
+
+  const Typeface* const after = fonts.from_memory(font, "Reset Only Family", 0);
+  REQUIRE(after != nullptr);
+  CHECK_EQ(after->family(), std::string("Segoe UI"));
+  CHECK(embedded_at(fonts, 0) == after);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_stands_in_a_face_of_the_shape_a_font_declares) {
   // 表 44 gives a font resource `Serif` and `FixedWidth` "用于匹配替代字型": a family that is not
   // installed is stood in for by a face of the same shape, so a fixed-width amount column keeps
@@ -343,7 +378,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_loads_embedded_ttf_from_memory) {
   // The file the display list lists at this position is this face, and offering it again -- as a
   // page does on every frame -- finds the face the library already holds rather than parsing it
   // twice.
-  CHECK(fonts.embedded(0) == face);
+  CHECK(embedded_at(fonts, 0) == face);
   CHECK(fonts.from_memory(font, "Embedded Sans", 0) == face);
 
   // The name reported is the one the font itself carries, which is what the collection -- not the
@@ -397,7 +432,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_embedded_without_cmap_answers_only_gly
   const Typeface* const subset =
       fonts.from_memory(ofd::test::make_minimal_ttf_without_cmap(), "Broken Sans", 0);
   REQUIRE(subset != nullptr);
-  CHECK(fonts.embedded(0) == subset);
+  CHECK(embedded_at(fonts, 0) == subset);
   // Without a character map every character maps to .notdef, so a by-name lookup must never answer
   // with it: every character of a run that has to map characters would come out as a box.
   CHECK(fonts.match(request_of("Broken Sans")) == nullptr);
@@ -423,7 +458,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_draws_a_nameless_subset_by_glyph_index
                                                  "Broken Sans", 0);
   REQUIRE(face != nullptr);
   CHECK_EQ(face->family(), std::string("Broken Sans"));
-  CHECK(fonts.embedded(0) == face);
+  CHECK(embedded_at(fonts, 0) == face);
 
   GlyphRunItem run = letter_run("Broken Sans");
   run.embedded_font = 0;
@@ -452,8 +487,8 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_remembers_a_font_it_refused) {
   // after it from loading.
   CHECK(fonts.from_memory(broken, "Broken Sans", 0) == nullptr);
   CHECK(fonts.from_memory(broken, "Broken Sans", 1) == nullptr);
-  CHECK(fonts.embedded(0) == nullptr);
-  CHECK(fonts.embedded(1) == nullptr);
+  CHECK(embedded_at(fonts, 0) == nullptr);
+  CHECK(embedded_at(fonts, 1) == nullptr);
 
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
@@ -461,7 +496,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_remembers_a_font_it_refused) {
     return;
   }
   CHECK(fonts.from_memory(font, "Sound Sans", 2) != nullptr);
-  CHECK(fonts.embedded(2) != nullptr);
+  CHECK(embedded_at(fonts, 2) != nullptr);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_missing_glyphs_use_the_fallback_chain) {
@@ -566,8 +601,8 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_missing_font_file_keeps_going) {
   // Neither name resolves, and neither is remembered as a face.
   CHECK(fonts.match(request_of("Absent Sans")) == nullptr);
   CHECK(fonts.match(request_of("Garbage Sans")) == nullptr);
-  CHECK(fonts.embedded(0) == nullptr);
-  CHECK(fonts.embedded(1) == nullptr);
+  CHECK(embedded_at(fonts, 0) == nullptr);
+  CHECK(embedded_at(fonts, 1) == nullptr);
 
   // The library still answers for a family this machine has: one bad file costs that file and no
   // more.

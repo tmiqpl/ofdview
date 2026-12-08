@@ -3,18 +3,23 @@
 // what a reader of the page sees: there is ink, the advances move the glyphs, the size
 // changes the height. Glyph shapes are never compared, because a font update must not break
 // the build.
+//
+// A run's advances are one value per character with `advances_are_absolute` set, which is what
+// the layout writes. A hand-built list that wants a character measured leaves the list short --
+// or empty -- and the flag false; the shaper reads a written zero as the document's own placement.
+// The old spelling for "measure this one" was a NaN in the list, which the shaper now treats as
+// damage and drops the glyph for.
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <limits>
 #include <string>
 
 #include "ofd/display_list.hpp"
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
-#include "render/font_provider.hpp"
+#include "render/d2d_fonts.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -22,7 +27,6 @@ namespace {
 using ofd::DisplayList;
 using ofd::GlyphRunItem;
 using ofd::test::Bitmap;
-using ofd::test::count_pixels_near;
 using ofd::test::render_display_list;
 
 // 0xAARRGGBB, opaque black.
@@ -32,12 +36,12 @@ constexpr std::uint32_t kBlack = 0xFF000000;
 // neither, and their exact coverage is not what these tests are about.
 constexpr int kInkThreshold = 128;
 
-// One provider for the whole run: it owns a DirectWrite factory, a registered font file loader
+// One library for the whole run: it owns a DirectWrite factory, a registered font file loader
 // and the system font collection, all of which cost more than a test does. A test that registers
-// a font of its own makes its own provider.
-ofd::render::FontProvider& fonts() {
-  static ofd::render::FontProvider provider;
-  return provider;
+// a font of its own makes its own library.
+ofd::render::D2dFontLibrary& fonts() {
+  static ofd::render::D2dFontLibrary library;
+  return library;
 }
 
 void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
@@ -168,16 +172,22 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_hscale_narrows_the_glyph) {
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, render_text_advances_respected) {
-  // The same three capitals twice, with only the second character's advance different. The
-  // second advance is what places the third glyph, so the right-hand edge of the run has to
-  // move by exactly the advance's difference, at twice the scale in pixels.
-  const float unknown = std::numeric_limits<float>::quiet_NaN();
+  // The same three capitals twice, with only the first character's advance different. The second
+  // and third glyphs are measured by the face, so their places follow the first advance, and the
+  // right-hand edge of the run has to move by exactly the advance's difference, at twice the scale
+  // in pixels.
+  //
+  // A hand-built list says "measure this character" the way the display list does: an empty or
+  // short `advances_dip` with `advances_are_absolute` false. The layout always writes one value
+  // per character and sets the flag, so it never leaves a gap; and the shaper treats a non-finite
+  // advance as damage and drops that glyph rather than measuring it, which is why the old NaN
+  // spelling was replaced.
   GlyphRunItem run = text_run("WWW", 16.0f, 10.0f, 60.0f);
-  run.advances_dip = {unknown, 20.0f, unknown};
+  run.advances_dip = {20.0f};
   DisplayList narrow = canvas();
   narrow.items.push_back(run);
 
-  run.advances_dip = {unknown, 40.0f, unknown};
+  run.advances_dip = {40.0f};
   DisplayList wide = canvas();
   wide.items.push_back(run);
 
@@ -196,30 +206,21 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_advances_respected) {
   CHECK(box_b.width() > box_a.width() + 30);
 
   // 表 46: a DeltaX of 0 is the offset the document wrote -- the glyph sits on top of the one
-  // before it, which is how a stamp overprints. Only an advance that is not a number at all (and
-  // an empty list, which says the same for every character) asks the font to measure.
+  // before it, which is how a stamp overprints. A list that stops before a character asks the
+  // face to measure that character instead.
   run.advances_dip = {0.0f, 0.0f, 0.0f};
   DisplayList zeroed = canvas();
   zeroed.items.push_back(run);
-  run.advances_dip = {unknown, unknown, unknown};
-  DisplayList unmeasured = canvas();
-  unmeasured.items.push_back(run);
   run.advances_dip.clear();
-  DisplayList unreported = canvas();
-  unreported.items.push_back(run);
+  DisplayList measured = canvas();
+  measured.items.push_back(run);
 
   const Bounds box_zeroed = ink_bounds(render_display_list(zeroed, 2.0f, &fonts()));
-  const Bounds box_unmeasured = ink_bounds(render_display_list(unmeasured, 2.0f, &fonts()));
-  const Bounds box_unreported = ink_bounds(render_display_list(unreported, 2.0f, &fonts()));
+  const Bounds box_measured = ink_bounds(render_display_list(measured, 2.0f, &fonts()));
   REQUIRE(!box_zeroed.empty());
-  REQUIRE(!box_unmeasured.empty());
-  REQUIRE(!box_unreported.empty());
+  REQUIRE(!box_measured.empty());
   // Three glyphs in one place are one glyph wide; measured, the run is three.
-  CHECK(box_zeroed.width() < box_unmeasured.width() - 20);
-  CHECK_EQ(box_unmeasured.left, box_unreported.left);
-  CHECK_EQ(box_unmeasured.top, box_unreported.top);
-  CHECK_EQ(box_unmeasured.right, box_unreported.right);
-  CHECK_EQ(box_unmeasured.bottom, box_unreported.bottom);
+  CHECK(box_zeroed.width() < box_measured.width() - 20);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, render_text_slants_a_family_that_has_no_italic_face) {
@@ -231,8 +232,8 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_slants_a_family_that_has_no_italic_f
     note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
     return;
   }
-  ofd::render::FontProvider provider;
-  provider.add_embedded_font("Upright Only", font, 0);
+  ofd::render::D2dFontLibrary provider;
+  REQUIRE(provider.from_memory(font, "Upright Only", 0) != nullptr);
 
   DisplayList upright_list = canvas(220.0f, 140.0f);
   upright_list.embedded_fonts.push_back(ofd::EmbeddedFont{"Upright Only", font});
@@ -321,17 +322,6 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_size_scales_height) {
   CHECK(std::abs(large_box.bottom - small_box.bottom) <= 2);
 }
 
-TEST_REQUIRES_BACKEND(Direct2D, render_text_without_provider_draws_nothing) {
-  // The renderer's FontProvider is optional: a caller that has no fonts yet still gets the
-  // paths and clips of the page, and the text is skipped rather than guessed at.
-  DisplayList list = canvas();
-  list.items.push_back(text_run("WWW", 24.0f, 10.0f, 60.0f));
-
-  const Bitmap bitmap = render_display_list(list, 1.0f);
-
-  CHECK_EQ(count_pixels_near(bitmap, 255, 255, 255, 0), bitmap.w * bitmap.h);
-}
-
 TEST_REQUIRES_BACKEND(Direct2D, render_text_run_transform_rotates_about_origin) {
   // The run's origin and size already carry the object CTM, so `transform` holds only the
   // residual linear part. A vertical flip about the origin has to turn the ink above the
@@ -374,9 +364,10 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_embedded_font_draws) {
   list.embedded_fonts.push_back(ofd::EmbeddedFont{family, font});
   list.items.push_back(run);
 
-  // Its own provider: registering a font changes what its family names resolve to, and the
-  // rest of this file shares one provider.
-  ofd::render::FontProvider provider;
+  // Its own library: registering a font changes what its family names resolve to, and the
+  // rest of this file shares one library.
+  ofd::render::D2dFontLibrary provider;
+  CHECK(provider.embedded(0, ofd::render::FontRequest{}) == nullptr);
   const Bitmap bitmap = render_display_list(list, 1.0f, &provider);
 
   // The run drew: ink right of the origin and above the baseline, as for a system font.
@@ -389,18 +380,18 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_embedded_font_draws) {
   CHECK(box.top < 60 - 12);
 
   // Ink alone cannot tell the embedded collection from the system fallback chain, which
-  // answers for an unknown family as well. The provider serving this family from an embedded
-  // font is what proves the renderer registered the list's font -- and shape(), which places
-  // the glyphs, reads the same provider.
-  const ofd::render::FontChoice choice = provider.choose(family, false, false);
-  CHECK(choice.used_embedded);
-  CHECK(!choice.fallback);
-  // Nothing on this page was degraded: the font shipped, loaded and mapped the run.
-  CHECK_EQ(provider.degraded_count(), 0);
+  // answers for an unknown family as well. The face at the position the run names, in the
+  // library the page was drawn with, is what proves paint_page registered the list's font --
+  // and the shaper places the glyphs through that same face.
+  const ofd::render::Typeface* const embedded = provider.embedded(0, ofd::render::FontRequest{});
+  REQUIRE(embedded != nullptr);
+  CHECK_EQ(embedded->family(), std::string("Segoe UI"));
+  CHECK(embedded->has_glyph('W'));
 
-  // Repainting the same page registers the same font again, which must leave the same
-  // picture instead of stacking up a second collection.
+  // Repainting the same page registers the same font again, which must leave the same picture
+  // and the same face rather than stacking up a second collection.
   const Bitmap repaint = render_display_list(list, 1.0f, &provider);
+  CHECK(provider.embedded(0, ofd::render::FontRequest{}) == embedded);
   const Bounds repaint_box = ink_bounds(repaint);
   CHECK_EQ(count_ink(repaint), count_ink(bitmap));
   CHECK_EQ(repaint_box.left, box.left);

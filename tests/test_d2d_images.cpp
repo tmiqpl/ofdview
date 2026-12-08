@@ -158,7 +158,9 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_images_hits_do_not_redecode) {
 
 TEST_REQUIRES_BACKEND(Direct2D, d2d_images_evicts_over_budget) {
   // The cap is soft: the picture a caller is about to draw is never the one thrown away, so a
-  // budget smaller than one picture still draws that picture, and only the older entries go.
+  // budget smaller than one picture still draws that picture, and only the older entries go. The
+  // entry the preceding decode answered is held back too, because the translator decodes a picture
+  // and then its mask before asking for the cut.
   D2dImages images = make_images(1);
   const std::vector<std::byte> png = encode_png_red_4x4();
   REQUIRE(images.decode("img-1", png, DecodeOptions{}) != nullptr);
@@ -167,13 +169,51 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_images_evicts_over_budget) {
   const std::vector<std::byte> jpeg = encode_jpeg_red_8x8();
   const Image* const second = images.decode("img-2", jpeg, DecodeOptions{});
   REQUIRE(second != nullptr);
-
-  // The 4 x 4 entry has been evicted, so the account holds the 8 x 8 one alone.
   CHECK_EQ(second->width(), 8);
-  CHECK_EQ(images.used_bytes(), jpeg_bytes);
+  // Both are resident: img-1 was the preceding decode, so decoding img-2 could not evict it.
+  CHECK_EQ(images.used_bytes(), png_bytes + jpeg_bytes);
 
-  // The evicted resource decodes again on the next ask, and evicts the newer one in turn.
-  REQUIRE(images.decode("img-1", png, DecodeOptions{}) != nullptr);
+  // A third picture pushes img-1 out: it is no longer the one the preceding decode answered.
+  const Image* const third = images.decode("img-3", png, DecodeOptions{});
+  REQUIRE(third != nullptr);
+  CHECK_EQ(third->width(), 4);
+  CHECK_EQ(images.used_bytes(), jpeg_bytes + png_bytes);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, d2d_images_keeps_the_picture_its_mask_is_decoded_against) {
+  // paint_page decodes a picture, then its mask, and only then asks for the cut. With a budget that
+  // cannot hold both, decoding the mask must not evict the picture the cut is about to be made
+  // from -- an evicted entry would leave the picture pointer dangling under masked().
+  D2dImages images = make_images(1);
+  const Image* const base =
+      images.decode("img", ofd::test::encode_png_quadrants_8x8(), DecodeOptions{});
+  REQUIRE(base != nullptr);
+  const Image* const mask =
+      images.decode("mask", ofd::test::encode_png_mask_left_half_8x8(), DecodeOptions{});
+  REQUIRE(mask != nullptr);
+  // The base is still there: the mask's own decode answered it, and the base was the decode before.
+  CHECK_EQ(images.used_bytes(), 2u * 8u * 8u * 4u);
+
+  const Image* const cut = images.masked(*base, *mask);
+  REQUIRE(cut != nullptr);
+  CHECK_EQ(cut->width(), 8);
+  CHECK_EQ(cut->height(), 8);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, d2d_images_reset_drops_every_picture) {
+  D2dImages images = make_images();
+  const std::vector<std::byte> png = encode_png_red_4x4();
+  REQUIRE(images.decode("img", png, DecodeOptions{}) != nullptr);
+  REQUIRE(images.used_bytes() > 0);
+
+  images.reset();
+  CHECK_EQ(images.used_bytes(), std::size_t{0});
+  // Nothing stale is answered: a lookup with no bytes cannot hit the dropped entry ...
+  CHECK(images.decode("img", std::span<const std::byte>{}, DecodeOptions{}) == nullptr);
+  // ... and the next decode of the same resource is a fresh picture.
+  const Image* const again = images.decode("img", png, DecodeOptions{});
+  REQUIRE(again != nullptr);
+  CHECK_EQ(again->width(), 4);
   CHECK_EQ(images.used_bytes(), png_bytes);
 }
 

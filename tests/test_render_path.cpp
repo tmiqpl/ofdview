@@ -15,10 +15,14 @@
 #include "ofd/schema/page.hpp"
 #include "layout_helpers.hpp"
 #include "ofd_fixture.hpp"
+#include "ofd/paint_page.hpp"
 #include "pixel.hpp"
+#include "render/d2d_canvas.hpp"
+#include "render/d2d_device.hpp"
 #include "render/d2d_factory.hpp"
-#include "render/d2d_renderer.hpp"
-#include "render/font_provider.hpp"
+#include "render/d2d_fonts.hpp"
+#include "render/d2d_images.hpp"
+#include "render/render_error.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -47,11 +51,11 @@ DisplayList canvas(float width_dip = 100.0f, float height_dip = 100.0f) {
 }
 
 // An axis-aligned rectangle as one closed subpath: move, three lines, close.
-// One provider for the whole run: a text clip is shaped with it, and building one per test would
+// One library for the whole run: a text clip is shaped with it, and building one per test would
 // re-read the system font collection every time.
-ofd::render::FontProvider& fonts() {
-  static ofd::render::FontProvider provider;
-  return provider;
+ofd::render::D2dFontLibrary& fonts() {
+  static ofd::render::D2dFontLibrary library;
+  return library;
 }
 
 std::vector<PathSeg> rect_segs(float left, float top, float right, float bottom) {
@@ -137,26 +141,33 @@ TEST_REQUIRES_BACKEND(Direct2D, render_factory_creates) {
   CHECK(second.factory() != first.factory());
 }
 
-// The renderer draws through a factory and a target: nothing between it and the page is a
+// The canvas draws through a factory and a target: nothing between it and the page is a
 // device, so it can draw on a window surface and on an exported bitmap alike.
 TEST_REQUIRES_BACKEND(Direct2D, render_draws_with_a_factory_alone) {
   ofd::render::D2dFactory factory = ofd::render::D2dFactory::create();
-  ofd::render::D2dRenderer renderer(*factory.factory());
+  ofd::render::D2dFontLibrary fonts;
+  ofd::render::D2dImages images(factory);
   DisplayList list = canvas();
   list.items.push_back(filled_rect(10, 10, 50, 50, kRed));
   ofd::test::WicTarget target = ofd::test::make_wic_target(factory, 100, 100);
   REQUIRE(target.get() != nullptr);
   target.get()->BeginDraw();
-  renderer.draw(list, target.get(), 1.0f);
+  {
+    ofd::render::D2dCanvas canvas(target.get(), factory.factory(), &fonts, &images);
+    ofd::render::D2dDevice device(canvas, fonts, images, 1.0f);
+    ofd::paint_page(list, device, ofd::PagePlacement{&list, 0.0f, 0.0f, 1.0f});
+  }
   REQUIRE(SUCCEEDED(target.get()->EndDraw()));
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, render_null_target_throws_render_error) {
+  // A canvas without a target is a device that cannot draw at all, which is the one thing a canvas
+  // constructor refuses rather than asking every draw call to check.
   ofd::render::D2dFactory factory = ofd::render::D2dFactory::create();
-  ofd::render::D2dRenderer renderer(*factory.factory());
   bool thrown = false;
   try {
-    renderer.draw(canvas(), nullptr, 1.0f);
+    const ofd::render::D2dCanvas canvas(nullptr, factory.factory(), nullptr, nullptr);
+    static_cast<void>(canvas);
   } catch (const ofd::render::RenderError&) {
     thrown = true;
   }

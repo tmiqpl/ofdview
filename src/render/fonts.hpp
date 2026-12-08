@@ -84,8 +84,11 @@ class FontLibrary {
   // The face registered for `index` -- the position of a display list's embedded font -- or nullptr
   // when the library holds nothing there (the page never offered the file, or this sink rejected
   // it). A run that names its glyph indices must be drawn with the file they address, so the shaper
-  // asks this, never `match`.
-  virtual const Typeface* embedded(std::size_t index) const = 0;
+  // asks this, never `match`. `request` is the run's style: the file's own collection is asked for
+  // that weight and slant, so a subset that ships only the upright face is still drawn slanted
+  // through the rasteriser's simulation, and a file that carries several weights answers the one
+  // the document asked for.
+  virtual const Typeface* embedded(std::size_t index, const FontRequest& request) const = 0;
   // The installed face the request names, or nullptr when the system has none: the caller decides
   // what to fall back to, so this never guesses.
   virtual const Typeface* match(const FontRequest& request) = 0;
