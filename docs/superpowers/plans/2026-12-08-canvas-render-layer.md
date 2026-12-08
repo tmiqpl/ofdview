@@ -74,7 +74,8 @@ YY-Thunks for XP, Direct2D 1.0 + DirectWrite, GDI+, WIC, the in-repo test harnes
   `empty`, `segments()`, `fill_rule()`), `GlyphPlacement` (6 floats, same order as `Matrix`),
   forward declarations `Typeface`/`Image`, and `Canvas` with exactly these pure virtuals:
   `save()`, `restore()`, `set_matrix(const Matrix&)`, `concat(const Matrix&)`,
-  `clip_path(const Path&)`, `draw_path(const Path&, const Paint& fill, const Paint* stroke)`,
+  `clip_path(const Path&)`, `draw_path(const Path& path, const Paint* fill, const Paint* stroke)` --
+  either paint may be null, so a stroke-only path hands over no invisible fill,
   `draw_image(const Image&, const Rect& dest, float opacity)`, `draw_glyphs(const Typeface&,
   float em_dip, std::span<const std::uint16_t>, std::span<const GlyphPlacement>, const Paint&)`,
   `save_layer(float alpha)`, `restore_layer()`. `CapStyle`/`JoinStyle` come from `ofd/types.hpp`.
@@ -284,7 +285,8 @@ Order of operations for one call: `canvas.set_matrix(page_to_device)` where the 
   (`Matrix::transform_point`), `fill_rule` from `even_odd`; `stroke_width` is
   `stroke_width_dip * sqrt(|det|)`, every `dash` entry and `dash_offset_dip` multiplied by the same
   factor; `fill`/`stroke` become `Paint`s whose `Shader` is Solid `*item.fill` / `*item.stroke`
-  (gradients are Task 3). Then `canvas.draw_path(path, fill, stroke ? &stroke : nullptr)`.
+  (gradients are Task 3). Then `canvas.draw_path(path, fill ? &fill : nullptr,
+  stroke ? &stroke : nullptr)` -- only the halves the item actually paints.
 - `ClipItem` -- build the `Path` from `segs` (its own matrix is identity: clip areas are already
   page DIP) and `canvas.clip_path(path)`; keep a depth counter. `ClipItem::texts` is Task 4's; for
   now a clip that carries texts clips only its `segs`.
