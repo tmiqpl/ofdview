@@ -139,6 +139,10 @@ ofd_view_destroy(view);                         // 在你的框架窗口被销�
 宿主像对待其他任何子窗口一样给它尺寸和位置，如果希望滚轮能翻页，就自己把滚轮消息转发过来。
 它从不泵消息、从不创建线程，也从不会销毁自己。
 
+控件背后是文档 API 的模型：包、资源、印章、已排版的页面和大纲都在打开文档时读一次，控件只
+加上属于窗口的那些 —— 设备、滚动位置、缩放、贴合 —— 并用它自己的光栅器把这些页面画出来。
+因此两个门面是同一份代码在排版，而谁都不持有对方的光栅器。
+
 每一次调用都属于拥有控件窗口的那个线程。什么都不抛异常：失败以 `ofd_status` 返回
 （`OFD_OK` 为 0，所有失败都是正数），最近一次失败的可读文本是 `ofd_view_last_error()`，
 UTF-8 编码。
@@ -350,7 +354,9 @@ for (const ofd_outline_info* n = ofd_doc_outline_first(doc); n != NULL; n = n->n
 无法提取；不做编辑，也不保存；印章只被绘制，不做验证。
 
 光栅化器属于线程，由其第一次 `ofd_init` 定下，并可按文档通过 `ofd_doc_backend` 查询；
-`OFD_BACKEND_AUTO` 与控件一样读取 `OFDVIEW_BACKEND`。一个文档及其页面属于打开它们的线程，
+`OFD_BACKEND_AUTO` 与控件一样读取 `OFDVIEW_BACKEND`。它归文档句柄所有：打开文档时建好，之后
+每个页面都通过它绘制。文档模型本身不带光栅器，所以即使一台机器造不出任何光栅化器，包仍然能
+解析、页面仍然能排版。一个文档及其页面属于打开它们的线程，
 可以同时打开多个文档，线程之间除了包格式之外不共享任何东西。
 
 | 函数组 | 作用 |
@@ -546,8 +552,10 @@ for (const ofd_outline_info* n = ofd_doc_outline_first(doc); n != NULL; n = n->n
 include/ofdview/    公开的 C API（ofdview.h）和 C++ 包装（ofdview.hpp）
 src/ofd/schema/     标准的对象模型：每个 schema 文档一个头文件，以及它的解析器
 src/ofd/            与平台无关的 OFD 模型、ZIP/DEFLATE、XML、发现、排版
+src/doc/            文档模型（包、资源、印章、已排版的页面、大纲）与文档 API 的实现 ——
+                    自身不带光栅器
 src/render/         各后端：Direct2D（工厂、目标、渲染器、字体、图像）和 GDI+
-src/view/           控件：窗口、输入、滚动、绘制
+src/view/           控件：窗口、输入、滚动与绘制，建立在一个文档模型之上
 src/api/            C API 的实现：不抛异常的边界
 demo/               Win32 演示宿主
 tests/              测试框架、测试用例和合成的 OFD 测试数据
