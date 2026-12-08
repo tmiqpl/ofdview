@@ -50,7 +50,7 @@ add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.c
                                     src/ofd/layout_path.cpp src/ofd/layout_paint.cpp
                                     src/ofd/layout_image.cpp src/ofd/layout_composite.cpp
                                     src/ofd/display_list.cpp src/ofd/page_layout.cpp
-                                    src/ofd/outline.cpp
+                                    src/ofd/outline.cpp src/doc/outline.cpp
                                     src/ofd/signature.cpp src/render/backend.cpp
                                     src/render/d2d_factory.cpp
                                     src/render/d2d_renderer.cpp src/render/font_provider.cpp
