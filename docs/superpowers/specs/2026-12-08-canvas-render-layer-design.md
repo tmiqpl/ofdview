@@ -156,7 +156,9 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
 ```
 
 矩阵只由 `paint_page` 设一次：
-`page_to_device = translate(x_dip, y_dip) · scale(placement.scale · device.pixels_per_dip())`。
+`page_to_device = scale(placement.scale · device.pixels_per_dip()) · translate(x_dip, y_dip)`
+——先平移后缩放，所以页偏移也按 zoom 与 DPI 放大，与今天两个后端的手势一致（`x_dip` 落在
+`x_dip * scale * dpi / 96` 像素处）。
 离屏导出把导出比例当 `pixels_per_dip`、`placement.scale` 留 1，于是 DPI 不会被折两次。
 
 `Backend::render_page(list, scale, dpi, Bitmap*, error)` 保留为导出便捷函数（`begin_offscreen →

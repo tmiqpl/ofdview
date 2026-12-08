@@ -213,7 +213,8 @@ TEST(a_path_arrives_with_its_object_matrix_baked_into_the_points) {
   item.transform[4] = 10; item.transform[5] = 20;
   item.segs.push_back({ofd::PathSeg::Kind::LineTo, {1.0f, 2.0f}});
   item.fill = 0xFF000000u;
-  ofd::paint_page(page_of({item}), device_of(RecordingDevice{}), placement_of(0, 0, 1));
+  RecordingDevice device;
+  ofd::paint_page(page_of({item}), device, placement_of(0, 0, 1));
   const auto& drawn = only_event_of(device, RecordingCanvas::Kind::DrawPath);
   REQUIRE(drawn.path.segments().size() == 1);
   CHECK(near(drawn.path.segments()[0].x[0], 12.0f, 1e-5f));
@@ -278,7 +279,8 @@ here, and Task 7 removes them from there.
 - [ ] **Step 4: Write `paint_page.cpp` for paths, clips and groups**
 
 Order of operations for one call: `canvas.set_matrix(page_to_device)` where the matrix is
-`translate(x_dip,y_dip) * scale(scale * pixels_per_dip)`; then walk `items` and translate:
+`scale(scale * pixels_per_dip) * translate(x_dip,y_dip)` -- the displacement first, so the page's
+offset is zoomed and DPI-scaled exactly as both backends do it today; then walk `items` and translate:
 
 - `PathItem` -- skip when `segs` empty, `!fill && !stroke`, or any coordinate/transform is not
   finite. Build a `Path` with the item's `transform` folded into every point
