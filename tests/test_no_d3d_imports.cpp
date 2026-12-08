@@ -144,8 +144,9 @@ std::vector<ImportedName> imported_names(const std::filesystem::path& exe) {
     }
     const std::string module = lower(text_at(name_at));
     // The functions of that DLL, walked through its lookup table: by name where the table carries
-    // one, and by ordinal where it does not.
-    const std::size_t lookup = descriptor.OriginalFirstThunk;
+    // one, and by ordinal where it does not. The table's address is an RVA -- the 32-bit field the
+    // descriptor holds -- and `offset_of` is what turns an RVA into a place in the bytes.
+    const std::uint32_t lookup = descriptor.OriginalFirstThunk;
     if (lookup == 0) {
       continue;
     }
