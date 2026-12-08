@@ -47,10 +47,10 @@ struct Frame {
 // Paints one page into `device`: sets the page's matrix once, then walks the list's items in paint
 // order and hands each one to the canvas as primitives in page DIP.
 //
-// The returned count is how many items this translator drew nothing for -- a glyph run or an image
-// a later task draws, a path that paints nothing or carries a coordinate or matrix no rasteriser
-// should see -- which is a diagnosis, not a failure: a document oddity never costs the page. Only
-// the sink's own device-level failure is thrown (RenderError).
+// The returned count is how many items this translator drew nothing for -- a glyph run a later task
+// draws, a path that paints nothing, an image whose bytes or mask the sink cannot use, or a
+// coordinate or matrix no rasteriser should see -- which is a diagnosis, not a failure: a document
+// oddity never costs the page. Only the sink's own device-level failure is thrown (RenderError).
 //
 // `placement.list` is not read; it is the frame's slot, and the caller passes the same page here
 // because a layout that produced a placement may still have produced no list.

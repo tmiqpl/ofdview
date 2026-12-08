@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <initializer_list>
+#include <string>
 #include <variant>
 #include <vector>
 
@@ -19,7 +20,10 @@ using ofd::ClipItem;
 using ofd::ClipPopItem;
 using ofd::DisplayList;
 using ofd::GlyphRunItem;
+using ofd::GradientItem;
+using ofd::GradientStopItem;
 using ofd::ImageItem;
+using ofd::ImageRequest;
 using ofd::OpacityGroup;
 using ofd::PagePlacement;
 using ofd::PathItem;
@@ -88,6 +92,53 @@ std::size_t count_of(const RecordingDevice& device, Kind kind) {
     }
   }
   return count;
+}
+
+// A resource's encoded bytes: one non-zero byte is enough, because the translator only asks whether
+// there are any.
+std::vector<std::byte> bytes_of() { return std::vector<std::byte>(1, std::byte{0}); }
+
+// The canvas's events without the page's own SetMatrix, which every case shares and none of these
+// cases is about.
+std::vector<Kind> drawn_kinds(const RecordingDevice& device) {
+  std::vector<Kind> kinds;
+  for (const RecordingCanvas::Event& event : device.canvas_.events) {
+    if (event.kind != Kind::SetMatrix) {
+      kinds.push_back(event.kind);
+    }
+  }
+  return kinds;
+}
+
+// The Shader a path filled with `ramp` arrives with: the fill of the one DrawPath event a page of
+// that one item records. The ramp sweeps the page rather than the object, so the case needs both the
+// item's gradient index and the list's ramp.
+ofd::render::Shader shader_of(const GradientItem& ramp) {
+  PathItem item = filled_path();
+  item.fill_gradient = 0;
+  DisplayList list = page_of({item});
+  list.gradients.push_back(ramp);
+  RecordingDevice device;
+  ofd::paint_page(list, device, placement_of(0, 0, 1));
+  return draw(device).fill.shader;
+}
+
+// A radial ramp of three stops written the way a document writes one, with the axis, the radii and
+// the Extend value the case is about.
+GradientItem ramp_of(int extend) {
+  GradientItem ramp;
+  ramp.kind = GradientItem::Kind::Radial;
+  ramp.stops.push_back(GradientStopItem{0.0f, 0xFF0000FFu});   // blue
+  ramp.stops.push_back(GradientStopItem{0.5f, 0xFF00FF00u});   // green
+  ramp.stops.push_back(GradientStopItem{1.0f, 0xFFFF0000u});   // red
+  ramp.x0 = 12.0f;
+  ramp.y0 = 12.0f;
+  ramp.r0 = 1.0f;
+  ramp.x1 = 60.0f;
+  ramp.y1 = 60.0f;
+  ramp.r1 = 46.0f;
+  ramp.extend = extend;
+  return ramp;
 }
 
 }  // namespace
@@ -321,4 +372,190 @@ TEST(an_opacity_group_that_runs_past_the_list_still_closes) {
   CHECK(kinds[0] == RecordingCanvas::Kind::SaveLayer);
   CHECK(kinds[1] == RecordingCanvas::Kind::DrawPath);
   CHECK(kinds[2] == RecordingCanvas::Kind::RestoreLayer);
+}
+
+TEST(an_image_is_decoded_then_masked_then_drawn_under_its_matrix) {
+  // ImageItem{image_index=0, mask_index=1} under a mirroring CTM: the picture is decoded, its mask
+  // is decoded through the same cache, the two are combined, and only then does the canvas see the
+  // picture -- inside a save() and the item's own concat()ed matrix, so a document that flipped the
+  // picture gets it flipped.
+  ImageItem item;
+  item.image_index = 0;
+  item.mask_index = 1;
+  item.dest_x = 10.0f;
+  item.dest_y = 20.0f;
+  item.dest_w = 30.0f;
+  item.dest_h = 40.0f;
+  item.opacity = 0.75f;
+  item.transform[0] = -1.0f;  // mirror on x, the matrix a rectangle cannot carry
+  DisplayList list = page_of({item});
+  list.images.push_back(ImageRequest{"img-0", bytes_of(), false});
+  list.images.push_back(ImageRequest{"img-1", bytes_of(), false});
+
+  RecordingDevice device;
+  ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const std::vector<std::string> asked{"decode:img-0", "decode:img-1", "masked:img-0+img-1"};
+  CHECK(device.images_.calls == asked);
+
+  const std::vector<Kind> kinds = drawn_kinds(device);
+  REQUIRE(kinds.size() == 4);
+  CHECK(kinds[0] == Kind::Save);
+  CHECK(kinds[1] == Kind::Concat);
+  CHECK(kinds[2] == Kind::DrawImage);
+  CHECK(kinds[3] == Kind::Restore);
+
+  const auto& concatenated = only_event_of(device, Kind::Concat);
+  CHECK(near(concatenated.matrix.a, -1.0f, 1e-6f));
+  CHECK(near(concatenated.matrix.d, 1.0f, 1e-6f));
+
+  const auto& drawn = only_event_of(device, Kind::DrawImage);
+  REQUIRE(drawn.image != nullptr);
+  CHECK(near(drawn.dest.x, 10.0f, 1e-6f));
+  CHECK(near(drawn.dest.y, 20.0f, 1e-6f));
+  CHECK(near(drawn.dest.w, 30.0f, 1e-6f));
+  CHECK(near(drawn.dest.h, 40.0f, 1e-6f));
+  CHECK(near(drawn.opacity, 0.75f, 1e-6f));
+}
+
+TEST(a_seal_asks_for_the_near_white_key_and_nothing_else_does) {
+  // Two pictures, one of them a seal impression: only the seal keys its near-white paper out, and
+  // the page's own artwork is decoded exactly as it is stored.
+  ImageItem seal;
+  seal.image_index = 0;
+  ImageItem art;
+  art.image_index = 1;
+  DisplayList list = page_of({seal, art});
+  list.images.push_back(ImageRequest{"seal", bytes_of(), true});
+  list.images.push_back(ImageRequest{"art", bytes_of(), false});
+
+  RecordingDevice device;
+  ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const std::vector<std::string> asked{"decode:seal", "decode:art"};
+  CHECK(device.images_.calls == asked);
+  REQUIRE(device.images_.options_seen.size() == 2);
+  CHECK(device.images_.options_seen[0].key_near_white);
+  CHECK(!device.images_.options_seen[1].key_near_white);
+}
+
+TEST(an_image_whose_bytes_are_missing_draws_nothing) {
+  // A request with no bytes is a resource the package does not ship: nothing is asked of the image
+  // cache, no picture is laid down, and the item after it still paints.
+  ImageItem missing;
+  missing.image_index = 0;
+  DisplayList list = page_of({missing, filled_path()});
+  list.images.push_back(ImageRequest{"gone", {}, false});
+
+  RecordingDevice device;
+  const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  CHECK(device.images_.calls.empty());
+  CHECK(count_of(device, Kind::DrawImage) == 0);
+  CHECK(count_of(device, Kind::DrawPath) == 1);
+  CHECK(skipped == 1);
+}
+
+TEST(an_image_the_sink_cannot_decode_draws_nothing) {
+  // The bytes are there but they are not a picture this sink can read: the cache answers null, so
+  // no matrix is pushed, nothing is laid down, and the item after it still paints.
+  ImageItem unreadable;
+  unreadable.image_index = 0;
+  DisplayList list = page_of({unreadable, filled_path()});
+  list.images.push_back(ImageRequest{"broken", bytes_of(), false});
+
+  RecordingDevice device;
+  device.images_.decode_answers_null = true;
+  const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const std::vector<std::string> asked{"decode:broken"};
+  CHECK(device.images_.calls == asked);
+  CHECK(count_of(device, Kind::DrawImage) == 0);
+  CHECK(count_of(device, Kind::Save) == 0);
+  CHECK(count_of(device, Kind::Concat) == 0);
+  CHECK(count_of(device, Kind::DrawPath) == 1);
+  CHECK(skipped == 1);
+}
+
+TEST(an_image_whose_mask_is_missing_draws_unmasked) {
+  // The mask names a resource with no bytes: masked() is never called and the picture is drawn
+  // exactly once, on its own -- a mask that is not there costs the cut-out, never the picture.
+  ImageItem item;
+  item.image_index = 0;
+  item.mask_index = 1;
+  DisplayList list = page_of({item});
+  list.images.push_back(ImageRequest{"img-0", bytes_of(), false});
+  list.images.push_back(ImageRequest{"img-1", {}, false});
+
+  RecordingDevice device;
+  ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const std::vector<std::string> asked{"decode:img-0"};
+  CHECK(device.images_.calls == asked);
+  CHECK(count_of(device, Kind::DrawImage) == 1);
+}
+
+TEST(a_gradient_item_becomes_a_shader_with_its_spread_rule) {
+  // The document's Extend, as the Shader a sink is handed: 0 (none) and 1 (pad) both hold the end
+  // colours still, 2 starts the ramp again, 3 runs it backwards. The kind, the stops and the two
+  // circles travel verbatim, because a ramp sweeps the page and needs no transforming.
+  GradientItem ramp = ramp_of(1);
+  CHECK(shader_of(ramp).spread == ofd::render::Spread::Pad);
+  ramp.extend = 0;
+  CHECK(shader_of(ramp).spread == ofd::render::Spread::Pad);
+  ramp.extend = 2;
+  CHECK(shader_of(ramp).spread == ofd::render::Spread::Repeat);
+  ramp.extend = 3;
+  CHECK(shader_of(ramp).spread == ofd::render::Spread::Reflect);
+
+  ramp.extend = 1;
+  const ofd::render::Shader shader = shader_of(ramp);
+  CHECK(shader.kind == ofd::render::Shader::Kind::Radial);
+  REQUIRE(shader.stops.size() == 3);
+  CHECK_EQ(shader.stops[0].bgra, 0xFF0000FFu);
+  CHECK_EQ(shader.stops[1].bgra, 0xFF00FF00u);
+  CHECK_EQ(shader.stops[2].bgra, 0xFFFF0000u);
+  CHECK(near(shader.stops[0].position, 0.0f, 1e-6f));
+  CHECK(near(shader.stops[1].position, 0.5f, 1e-6f));
+  CHECK(near(shader.stops[2].position, 1.0f, 1e-6f));
+  CHECK(near(shader.x0, 12.0f, 1e-6f));
+  CHECK(near(shader.y0, 12.0f, 1e-6f));
+  CHECK(near(shader.r0, 1.0f, 1e-6f));
+  CHECK(near(shader.x1, 60.0f, 1e-6f));
+  CHECK(near(shader.y1, 60.0f, 1e-6f));
+  CHECK(near(shader.r1, 46.0f, 1e-6f));
+}
+
+TEST(an_unknown_extend_value_pads) {
+  // 7 is not an Extend any reader defines. Padding is what every reader shows for the common case,
+  // so an unknown value falls back to it rather than to a mode that would tile the page.
+  CHECK(shader_of(ramp_of(7)).spread == ofd::render::Spread::Pad);
+}
+
+TEST(a_gradient_stroke_carries_the_ramp_and_the_scaled_width) {
+  // A pen whose colour is a ramp is painted exactly as a solid one: the width scaled by the CTM,
+  // and the ramp in place of the colour. The kind travels one to one, so an axial ramp stays axial.
+  PathItem item;
+  item.transform[0] = 2;
+  item.transform[3] = 2;
+  item.segs.push_back({PathSeg::Kind::MoveTo, {0.0f, 0.0f}});
+  item.segs.push_back({PathSeg::Kind::LineTo, {10.0f, 10.0f}});
+  item.stroke = 0xFF000000u;
+  item.stroke_gradient = 0;
+  item.stroke_width_dip = 1.0f;
+  GradientItem ramp = ramp_of(2);
+  ramp.kind = GradientItem::Kind::Axial;
+  DisplayList list = page_of({item});
+  list.gradients.push_back(ramp);
+
+  RecordingDevice device;
+  ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const auto& drawn = draw(device);
+  REQUIRE(drawn.has_stroke);
+  CHECK(!drawn.has_fill);
+  CHECK(drawn.stroke.shader.kind == ofd::render::Shader::Kind::Axial);
+  CHECK(drawn.stroke.shader.spread == ofd::render::Spread::Repeat);
+  REQUIRE(drawn.stroke.shader.stops.size() == 3);
+  CHECK(near(drawn.stroke.stroke_width, 2.0f, 1e-5f));  // 1 * sqrt(|det| = 4)
 }

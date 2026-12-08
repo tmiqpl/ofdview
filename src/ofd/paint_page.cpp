@@ -2,9 +2,11 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 #include "render/canvas.hpp"
+#include "render/images.hpp"
 
 namespace ofd {
 namespace {
@@ -14,6 +16,50 @@ namespace {
 render::Matrix matrix_from(const float transform[6]) {
   return render::Matrix{transform[0], transform[1], transform[2],
                         transform[3], transform[4], transform[5]};
+}
+
+// OFD's `Extend` as the rule a Shader carries: 2 starts the ramp again and 3 runs it backwards.
+// Everything else -- the 1 a document writes for "pad", the 0 it writes for "none", and any value
+// no reader defines -- holds the end colours still, which is what every reader shows for the common
+// case and is the answer a sink with no mode for it can always paint.
+render::Spread spread_of(int extend) {
+  switch (extend) {
+    case 2:
+      return render::Spread::Repeat;
+    case 3:
+      return render::Spread::Reflect;
+    default:
+      return render::Spread::Pad;
+  }
+}
+
+// The shader one half of an item paints with: the ramp its index names, or the flat colour the item
+// carries. The index is -1 when the item paints a colour, and also when the document asked for a
+// gradient this build could not read -- the layout leaves the colour in place so the item still
+// paints. A ramp's kind, stops and two circles are copied verbatim: they are page DIP already,
+// because OFD's object frame makes the ramp sweep the page while the objects it paints stay where
+// their Boundary puts them, so nothing here transforms them.
+render::Shader shader_of(const DisplayList& list, int gradient, std::uint32_t solid) {
+  render::Shader shader;
+  if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
+    shader.color = solid;
+    return shader;
+  }
+  const GradientItem& ramp = list.gradients[static_cast<std::size_t>(gradient)];
+  shader.kind = ramp.kind == GradientItem::Kind::Radial ? render::Shader::Kind::Radial
+                                                        : render::Shader::Kind::Axial;
+  shader.stops.reserve(ramp.stops.size());
+  for (const GradientStopItem& stop : ramp.stops) {
+    shader.stops.push_back(render::GradientStop{stop.position, stop.bgra});
+  }
+  shader.x0 = ramp.x0;
+  shader.y0 = ramp.y0;
+  shader.x1 = ramp.x1;
+  shader.y1 = ramp.y1;
+  shader.r0 = ramp.r0;
+  shader.r1 = ramp.r1;
+  shader.spread = spread_of(ramp.extend);
+  return shader;
 }
 
 // Malformed input from a damaged document can parse to coordinates no rasteriser should see, so
@@ -87,7 +133,7 @@ void add_figures(const std::vector<PathSeg>& segs, const render::Matrix& transfo
 // paints nothing -- no segments, a coordinate or matrix no rasteriser should see, or neither half
 // paintable -- is skipped instead of being drawn empty, and the answer says so because the caller
 // counts what it skipped.
-bool draw_path_item(render::Canvas& canvas, const PathItem& item) {
+bool draw_path_item(render::Canvas& canvas, const DisplayList& list, const PathItem& item) {
   if (item.segs.empty() || !all_finite(item.segs) || !all_finite(item.transform)) {
     return false;
   }
@@ -115,14 +161,14 @@ bool draw_path_item(render::Canvas& canvas, const PathItem& item) {
   add_figures(item.segs, transform, path);
 
   // A flat colour is a Shader of kind Solid carrying the item's own 0xAARRGGBB word, whose alpha
-  // is what a translucent fill rides in. A gradient fill or stroke is a later task's.
+  // is what a translucent fill rides in; a ramp replaces that word with its stops.
   render::Paint fill;
   if (item.fill) {
-    fill.shader.color = *item.fill;
+    fill.shader = shader_of(list, item.fill_gradient, *item.fill);
   }
   render::Paint stroke;
   if (paints_stroke) {
-    stroke.shader.color = *item.stroke;
+    stroke.shader = shader_of(list, item.stroke_gradient, *item.stroke);
     stroke.stroke_width = stroke_width;
     stroke.dash.reserve(item.dash.size());
     for (const float length : item.dash) {
@@ -137,6 +183,57 @@ bool draw_path_item(render::Canvas& canvas, const PathItem& item) {
   // Only the halves the item paints: a stroke-only outline hands over no fill at all, where a
   // transparent one would make every sink paint an invisible layer for nothing.
   canvas.draw_path(path, item.fill ? &fill : nullptr, paints_stroke ? &stroke : nullptr);
+  return true;
+}
+
+// The request at `index`, or null when it is not one this page carries or names no bytes: a
+// resource the tables know but the package does not ship cannot be decoded, so the cache is not
+// asked for it at all.
+const ImageRequest* request_at(const DisplayList& list, int index) {
+  if (index < 0 || static_cast<std::size_t>(index) >= list.images.size()) {
+    return nullptr;
+  }
+  const ImageRequest& request = list.images[static_cast<std::size_t>(index)];
+  return request.bytes.empty() ? nullptr : &request;
+}
+
+// Hands one image item to the canvas: the picture decoded through the device's own cache, cut out
+// by its mask when it has one, and drawn inside the save() that gives the item's own matrix the
+// scope of one picture -- an image's mirror or turn cannot be baked into a Rect, so it is composed
+// onto the canvas instead. An item that shows no picture -- no resource, bytes no sink can read, or
+// a mask the cache could not apply -- is skipped, which the caller counts.
+bool draw_image_item(render::Canvas& canvas, render::Images& images, const DisplayList& list,
+                     const ImageItem& item) {
+  const ImageRequest* request = request_at(list, item.image_index);
+  if (request == nullptr) {
+    return false;
+  }
+  // A seal impression's paper is keyed out at decode time rather than painted over, so the option
+  // travels with the request and never with the call site.
+  const render::Image* base = images.decode(
+      request->resource_id, request->bytes, render::DecodeOptions{request->white_is_transparent});
+  if (base == nullptr) {
+    return false;
+  }
+
+  if (const ImageRequest* mask = request_at(list, item.mask_index)) {
+    const render::Image* cut = images.decode(
+        mask->resource_id, mask->bytes, render::DecodeOptions{mask->white_is_transparent});
+    // A mask the cache cannot read is no mask, exactly like a mask the package does not ship: the
+    // picture is drawn whole rather than lost with it.
+    if (cut != nullptr) {
+      base = images.masked(*base, *cut);
+      if (base == nullptr) {
+        return false;
+      }
+    }
+  }
+
+  canvas.save();
+  canvas.concat(matrix_from(item.transform));
+  canvas.draw_image(*base, render::Rect{item.dest_x, item.dest_y, item.dest_w, item.dest_h},
+                    item.opacity);
+  canvas.restore();
   return true;
 }
 
@@ -188,7 +285,11 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
 
     const auto& item = list.items[i];
     if (const auto* path = std::get_if<PathItem>(&item)) {
-      if (!draw_path_item(canvas, *path)) {
+      if (!draw_path_item(canvas, list, *path)) {
+        ++skipped;
+      }
+    } else if (const auto* picture = std::get_if<ImageItem>(&item)) {
+      if (!draw_image_item(canvas, device.images(), list, *picture)) {
         ++skipped;
       }
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
@@ -206,7 +307,7 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
       canvas.save_layer(group->opacity);
       group_ends.push_back(i + 1 + group->item_count);
     } else {
-      // A glyph run or an image: a later task draws those.
+      // A glyph run: a later task draws it.
       ++skipped;
     }
   }
