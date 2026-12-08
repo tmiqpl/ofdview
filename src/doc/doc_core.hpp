@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "ofd/outline.hpp"
 #include "ofd/page_layout.hpp"
 #include "ofd/package.hpp"
 #include "ofd/resources.hpp"
@@ -76,6 +77,12 @@ class DocCore {
   // asking the document for the page again.
   int layout_count() const noexcept { return layout_count_; }
 
+  // The document's outline, flattened in document order with every entry's page resolved, read
+  // once when the document opened. Nothing lays a page out for it and it never changes afterwards,
+  // which is why the C API can answer a pointer into it and a bare `title` that lives as long as the
+  // document does.
+  const std::vector<OutlineEntry>& outline() const noexcept { return outline_; }
+
   // The page's laid-out size in points, 1/72 inch: the box its own content was measured with,
   // which beats the `PageArea` Document.xml declares. Lays the page out if it is not laid out
   // yet. Throws PackageError when the page cannot be read.
@@ -105,6 +112,7 @@ class DocCore {
   ResourceSet resources_;
   SealSet seals_;
   std::unique_ptr<render::Backend> backend_;
+  std::vector<OutlineEntry> outline_;
   int layout_count_{0};
   // The last few laid-out pages, newest last, the way the control keeps them: a host that renders
   // one page many times, or asks its size after drawing it, pays for the layout once.

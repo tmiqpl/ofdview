@@ -317,6 +317,13 @@ ofd_shutdown();
 以不透明白色返回、墨迹在其上，而纸张没有覆盖到的一切 —— 包括表面的留白 —— 都原样保留，因此
 可以把多个页面拼接进一张位图。
 
+文档的大纲 —— `Document.xml` 里的 `ofd:Outlines` 树 —— 也属于这套文档 API：打开文档时读一次，
+按索引回答。`ofd_doc_outline_count` 说明有多少个条目，`ofd_doc_outline_info` 把一个条目读进
+`ofd_outline_info`。条目按文档顺序排列（先序遍历：一个条目，然后是它下面的全部内容），所以宿主
+只凭 `parent` 就能重建侧边栏要画的那棵树，`child_count` 说明一个条目有多少个子条目；`page_index` 是条目跳转到的页，条目没有指向任何页时为 -1 —— 例如只是一个
+标题、只打开一个 URI，或者指向本文件没有的页或书签。`title` 是 UTF-8，有效期到文档关闭为止。
+回答它不需要排版任何页面，也不需要打开任何句柄：读完整份大纲只是遍历解析器本来就已经读过的数据。
+
 绘制出的页面就是控件显示的页面：同一个解析器和排版过程，同样的模板与印章处理，在同一个后端
 下就是同样的像素 —— 测试套件会断言它与 `ofd_view_render_to_bitmap` 逐字节一致。两个后端之间
 仍然彼此不同，与它们对控件时完全一样。下面控件的"已知限制"同样适用于这个 API：文字只被绘制，
@@ -331,6 +338,7 @@ ofd_shutdown();
 | `ofd_init` / `ofd_shutdown` / `ofd_init_backend` | 初始化调用线程并定下其后端，由 ofd_init_backend 返回；引用计数按线程计 |
 | `ofd_doc_open` / `ofd_doc_open_memory` / `ofd_doc_close` | 从 UTF-16 路径或从字节打开一个包，并关闭它 |
 | `ofd_doc_page_count` / `ofd_doc_page_size` / `ofd_doc_backend` | 页数、某一页以点计的尺寸，以及绘制它们的光栅化器 |
+| `ofd_doc_outline_count` / `ofd_doc_outline_info` | 文档大纲：有多少个条目，以及一个条目的标题、目标页、父条目和子条目数 |
 | `ofd_page_open` / `ofd_page_close` / `ofd_page_size` | 单个页面，通过句柄为每次渲染持有自己的排版 |
 | `ofd_page_report` | 页面中存在、但未按标准所写的方式读到的内容，措辞与控件一致 |
 | `ofd_page_render` | 把页面画进调用者的表面，落入一个框内，可旋转、可裁剪 |

@@ -130,7 +130,12 @@ DocCore::DocCore(Package package, ResourceSet resources, SealSet seals,
     : package_(std::move(package)),
       resources_(std::move(resources)),
       seals_(std::move(seals)),
-      backend_(std::move(backend)) {}
+      backend_(std::move(backend)) {
+  // The outline is the document's own data, read once: it names pages by `Page@ID`, which the
+  // package resolves here rather than per call, and nothing about it changes while the document is
+  // open.
+  outline_ = load_outline(package_);
+}
 
 DocCore::~DocCore() = default;
 

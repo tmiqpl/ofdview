@@ -132,6 +132,52 @@ int OFD_API ofd_doc_page_count(const ofd_doc* doc);
 ofd_status OFD_API ofd_doc_page_size(const ofd_doc* doc, int index0, double* width_pt,
                                      double* height_pt);
 
+// One entry of a document's outline (its bookmarks tree), as ofd_doc_outline_info() reports it.
+//
+// The outline is the `ofd:Outlines` tree Document.xml declares, read depth first: the entries come
+// back in document order, which is pre-order, so an entry's own children are not the entries that
+// immediately follow it -- a child's children come between it and its next sibling. `parent` is
+// what rebuilds the tree a host draws: an entry whose `parent` is -1 is a top-level heading, and
+// the children of an entry are the entries naming its index, in order. `child_count` is how many
+// there are, so a host can size a subtree without counting first.
+//
+// `page_index` is the page the entry jumps to, counted from 0 like every other index here: it is
+// the page its `Goto` names -- through `Dest@PageID` or through one of the document's named
+// destinations -- and -1 when the entry names no page of this document. An entry that jumps
+// nowhere is not a failure: a heading with no `Goto`, one that only opens a URI, and one whose
+// page or bookmark is missing all come back with -1, and the entry is still part of the outline.
+//
+// `title` is UTF-8 and points at the document's own copy, so it stays valid until the document is
+// closed and is never null -- "" for an entry the document wrote without one. `expanded` is the
+// entry's `Expanded` as 1 or 0, which is what a host opens its tree with; the schema defaults it
+// to true, so only a document that says otherwise answers 0.
+//
+// Unlike ofd_view_options and like ofd_bitmap this structure carries no `struct_size`: it has no
+// field to give away, and a later one that needs another field adds a function for it rather than
+// extending this one.
+typedef struct ofd_outline_info {
+  const char* title;
+  int page_index;
+  int parent;
+  int child_count;
+  int expanded;
+} ofd_outline_info;
+
+// How many entries the document's outline has, all levels of it; 0 for a null or closed document
+// and for a document that declares no outline.
+int OFD_API ofd_doc_outline_count(const ofd_doc* doc);
+
+// Reads outline entry `index`, counted from 0 in document order, into *out. The whole structure is
+// written on success, so a caller may read every field without testing it first, and `title`
+// outlives the call.
+//
+// Reading the outline does not lay any page out: it is the document's own data, and it is read the
+// way the document wrote it whatever the backend is and whatever state the pages are in.
+//
+// Fails with OFD_E_INVALID_ARG, and writes nothing, for a null or closed document, a null `out`,
+// and an index that is not an entry of this document's outline.
+ofd_status OFD_API ofd_doc_outline_info(const ofd_doc* doc, int index, ofd_outline_info* out);
+
 // The rasteriser this document's pages are drawn with: OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS,
 // never OFD_BACKEND_AUTO. A null handle has no document behind it and answers OFD_BACKEND_AUTO --
 // the answer of a query with nothing to report, not a signal -- and a handle that has been closed

@@ -321,6 +321,29 @@ ofd_status OFD_API ofd_doc_page_size(const ofd_doc* doc, int index0, double* wid
   });
 }
 
+int OFD_API ofd_doc_outline_count(const ofd_doc* doc) {
+  DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  return handle != nullptr ? static_cast<int>(handle->document->outline().size()) : 0;
+}
+
+ofd_status OFD_API ofd_doc_outline_info(const ofd_doc* doc, int index, ofd_outline_info* out) {
+  DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  if (handle == nullptr || out == nullptr) {
+    return failure(OFD_E_INVALID_ARG, "no document, or no place to put the outline entry");
+  }
+  const std::vector<ofd::OutlineEntry>& entries = handle->document->outline();
+  if (index < 0 || static_cast<std::size_t>(index) >= entries.size()) {
+    return failure(OFD_E_INVALID_ARG, "outline index out of range");
+  }
+  const ofd::OutlineEntry& entry = entries[static_cast<std::size_t>(index)];
+  out->title = entry.title.c_str();
+  out->page_index = entry.page_index;
+  out->parent = entry.parent;
+  out->child_count = entry.child_count;
+  out->expanded = entry.expanded ? 1 : 0;
+  return success();
+}
+
 ofd_backend OFD_API ofd_doc_backend(const ofd_doc* doc) {
   DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
   if (handle == nullptr) {
