@@ -254,24 +254,33 @@ Gdiplus::Graphics* GdiPlusCanvas::current() noexcept {
   return graphics_;
 }
 
-void GdiPlusCanvas::apply_transform() {
+Matrix GdiPlusCanvas::current_transform() const noexcept {
   // A group's surface holds its content at the page's own coordinates, moved up and left by the
   // corner the group's visible clip starts at: save_layer appended that shift to the matrix it
   // found, and a group inside it appended its own after that. So the transform the current surface
   // draws under is the page matrix plus the negated origins of every open group, outermost inward;
   // with no group open the sum is zero and the transform is the page's alone. Dropping the shift
-  // here would put every item drawn after a save or a concat back at the page origin's distance
-  // from the group, which is not where the surface's (0, 0) is blended from.
-  Gdiplus::REAL origin_x = 0.0f;
-  Gdiplus::REAL origin_y = 0.0f;
+  // would put every item drawn after a save or a concat back at the page origin's distance from
+  // the group, which is not where the surface's (0, 0) is blended from.
+  float origin_x = 0.0f;
+  float origin_y = 0.0f;
   for (const Layer& layer : layers_) {
     if (layer.opened) {
-      origin_x += static_cast<Gdiplus::REAL>(layer.bounds.X);
-      origin_y += static_cast<Gdiplus::REAL>(layer.bounds.Y);
+      origin_x += static_cast<float>(layer.bounds.X);
+      origin_y += static_cast<float>(layer.bounds.Y);
     }
   }
-  Gdiplus::Matrix transform = to_gdi(matrix_);
-  transform.Translate(-origin_x, -origin_y, Gdiplus::MatrixOrderAppend);
+  Matrix transform = matrix_;
+  transform.e -= origin_x;
+  transform.f -= origin_y;
+  return transform;
+}
+
+void GdiPlusCanvas::apply_transform() {
+  // Set rather than composed: however many items a page drew after the last call, the surface's
+  // transform is one value, and current_transform() is the page's place on it. The helper is what
+  // keeps a group's shift from being added twice, here and in draw_glyphs.
+  const Gdiplus::Matrix transform = to_gdi(current_transform());
   static_cast<void>(current()->SetTransform(&transform));
 }
 
@@ -578,8 +587,10 @@ void GdiPlusCanvas::draw_glyphs(const Typeface& typeface, float em_dip,
   for (std::size_t index = 0; index < glyphs.size(); ++index) {
     // The glyph is drawn at the origin and its own matrix carries it -- the pen, a turn, a sideways
     // lift and a squeeze are all resolved before the call, and the page's matrix is what turns page
-    // DIP into pixels.
-    const Matrix placed = matrix_ * matrix_of(placements[index]);
+    // DIP into pixels. That transform is the surface's, so it is composed with the shift of every
+    // open group, the same one apply_transform() puts on the surface: this call sets the transform
+    // itself and must therefore ask the same question.
+    const Matrix placed = current_transform() * matrix_of(placements[index]);
     const Gdiplus::Matrix glyph_transform = to_gdi(placed);
     static_cast<void>(graphics.SetTransform(&glyph_transform));
     static_cast<void>(graphics.DrawDriverString(glyphs.data() + index, 1, font, brush.get(), &origin,

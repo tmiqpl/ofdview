@@ -394,6 +394,44 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_places_a_glyph_run) {
   CHECK_EQ(ink_in(bitmap, 0, 60, kWidth, kHeight), 0);
 }
 
+TEST_REQUIRES_BACKEND(GdiPlus, a_glyph_in_a_shifted_group_lands_where_its_placement_says) {
+  // A group whose visible clip starts at (50, 50) is drawn on a surface moved up and left by that
+  // corner. draw_glyphs sets each glyph's transform itself rather than going through the page's
+  // apply_transform(), so it has to ask for the same shift: the glyph placed at page (60, 60) is
+  // inside the group, and read at the surface's own origin it would be blended a corner away, at
+  // (110, 110) -- beside where its placement put it. The glyph is a 'g' so that ink falls on both
+  // sides of the pen: the body above the baseline, which the clip cuts at y = 50, and the tail
+  // below it.
+  ensure_gdiplus();
+  GdiPlusFontLibrary fonts;
+  const FontRequest request{"Segoe UI", false, false, 400, false, false};
+  const ofd::render::Typeface* const face = fonts.match(request);
+  if (face == nullptr || !face->has_glyph('g')) {
+    note_skip("Segoe UI is not installed");
+    return;
+  }
+  const std::uint16_t glyph = face->glyph_id('g');
+  const Paint fill = opaque_black();
+  const Bitmap bitmap = drawn(
+      [&](Canvas& canvas) {
+        canvas.clip_path(rect_path(50.0f, 50.0f, 150.0f, 120.0f));
+        canvas.save_layer(1.0f);
+        const std::vector<std::uint16_t> glyphs{glyph};
+        const std::vector<GlyphPlacement> placements{
+            GlyphPlacement{1.0f, 0.0f, 0.0f, 1.0f, 60.0f, 60.0f}};
+        canvas.draw_glyphs(*face, 40.0f, glyphs, placements, fill);
+        canvas.restore_layer();
+      },
+      &fonts);
+  // Ink is where the pen says: the body inside the clip above the baseline, the tail below it.
+  CHECK(ink_in(bitmap, 60, 50, 90, 60) > 0);
+  CHECK(ink_in(bitmap, 60, 60, 90, 90) > 0);
+  // And none of it is at the corner away, where a group that dropped its shift would put the same
+  // glyph: its body and its tail both land in that box pre-fix, and none of it does now. The page
+  // ends at y = 120, so the box stops there rather than at 140.
+  CHECK_EQ(ink_in(bitmap, 110, 80, 140, 120), 0);
+}
+
 TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_paints_a_radial_shader) {
   // A concentric radial ramp from black at its centre to white at its circle: GDI+ paints it with a
   // path gradient, which drains from the circle's edge inwards, so the ramp is what says the stops

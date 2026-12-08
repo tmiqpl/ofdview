@@ -110,6 +110,11 @@ class GdiPlusCanvas final : public Canvas {
   // The graphics the next call draws on: the surface the page was given, or the group opened
   // innermost.
   Gdiplus::Graphics* current() noexcept;
+  // The transform the current surface draws under: the page matrix composed with the negation of
+  // every open group's visible-clip origin. It is the one definition of where a page point lands on
+  // that surface, so a call that sets a transform itself -- draw_glyphs, which gives each glyph its
+  // own -- asks this question rather than composing the page matrix again on its own.
+  Matrix current_transform() const noexcept;
   // The surface the group at `depth` draws into, at least `bounds` big and cleared; null when GDI+
   // will not make one.
   Gdiplus::Graphics* layer_surface(std::size_t depth, const Gdiplus::Rect& bounds);
@@ -119,6 +124,7 @@ class GdiPlusCanvas final : public Canvas {
   // Blends that group, or nothing when there is no area to blend.
   void blend(const Layer& layer);
 
+  // Puts current_transform() on the surface the next call draws on.
   void apply_transform();
 
   // The brush one paint draws with, its opacity folded into the colours it carries: GDI+ has no
