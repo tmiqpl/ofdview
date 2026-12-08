@@ -169,9 +169,9 @@ git commit -m "feat(render): a platform-free canvas interface and a value-semant
 
 **Interfaces:**
 - Produces `ofd::render::FontMetrics{em,ascent,descent}`; `FontRequest{family,bold,italic,weight,serif,fixed_width}`;
-  `Typeface` (`family() const noexcept`, `has_glyph(uint32_t)`, `glyph_id(uint32_t) -> uint16_t`,
-  `metrics(float em_dip) -> FontMetrics`, `advance(float em_dip, uint16_t) -> float`,
-  `glyph_outline(float em_dip, uint16_t, Path&) const`); `FontLibrary` (`from_memory(span<const byte>,
+  `Typeface` (every member `const`: `family() const noexcept`, `has_glyph(uint32_t) const`,
+  `glyph_id(uint32_t) const -> uint16_t`, `metrics(float em_dip) const -> FontMetrics`,
+  `advance(float em_dip, uint16_t) const -> float`, `glyph_outline(float em_dip, uint16_t, Path&) const`); `FontLibrary` (`from_memory(span<const byte>,
   string_view name, size_t index) -> const Typeface*`, `match(const FontRequest&) -> const Typeface*`,
   `fallback_for(uint32_t codepoint, const FontRequest&) -> const Typeface*`, `reset()`).
 - Produces `ofd::render::DecodeOptions{key_near_white}`; `Image` (`width()`, `height()`); `Images`
