@@ -173,9 +173,10 @@ class Canvas {
 
   // Intersects the clip with `region`.
   virtual void clip_path(const Path& region) = 0;
-  // Paints `path` with `fill`, and with `stroke` too when it is not null. An item may ask for
-  // either or both; a stroke-only one hands over a fill whose shader is transparent.
-  virtual void draw_path(const Path& path, const Paint& fill, const Paint* stroke) = 0;
+  // Paints `path` with `fill`, and with `stroke` too when it is not null. Either paint may be null,
+  // and the one that is null means that half of the path is not painted -- a stroke-only outline
+  // passes a null fill rather than a transparent one.
+  virtual void draw_path(const Path& path, const Paint* fill, const Paint* stroke) = 0;
   // `image` at `dest`, in the current matrix. A mirrored or turned image is drawn by concat()ing
   // its transform first, because a rectangle cannot carry the rotation.
   virtual void draw_image(const Image& image, const Rect& dest, float opacity) = 0;

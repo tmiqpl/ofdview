@@ -58,3 +58,32 @@ TEST(a_path_carries_its_own_fill_rule) {
   path.set_fill_rule(FillRule::EvenOdd);
   CHECK(path.fill_rule() == FillRule::EvenOdd);
 }
+
+TEST(matrix_defaults_to_the_identity) {
+  const Matrix m;
+  float x = 0, y = 0;
+  m.transform_point(1.0f, 1.0f, x, y);
+  CHECK(near(x, 1.0f, 1e-6f));
+  CHECK(near(y, 1.0f, 1e-6f));
+  CHECK(near(m.determinant(), 1.0f, 1e-6f));
+}
+
+TEST(matrix_composes_across_entries) {
+  // A quarter turn applied to a (2,3) scale: b and c are the entries the diagonal never touches,
+  // so each one has to land in the other's place for the result to be a turn and a scale.
+  const Matrix m = Matrix{0, 1, -1, 0, 0, 0} * Matrix{2, 0, 0, 3, 0, 0};
+  float x = 0, y = 0;
+  m.transform_point(1.0f, 1.0f, x, y);
+  CHECK(near(x, -3.0f, 1e-5f));
+  CHECK(near(y, 2.0f, 1e-5f));
+}
+
+TEST(close_leaves_its_coordinates_empty) {
+  Path path;
+  path.move_to(1, 2);
+  path.close();
+  REQUIRE(path.segments().size() == 2);
+  const Path::Segment& close = path.segments()[1];
+  CHECK(close.kind == Path::Segment::Kind::Close);
+  for (float coordinate : close.x) CHECK(coordinate == 0.0f);
+}
