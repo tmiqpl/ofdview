@@ -35,8 +35,8 @@
 #include <stdint.h>
 #include <windows.h>
 
-#include "ofdview/ofd_status.h"
 #include "ofdview/ofd_outline.h"
+#include "ofdview/ofd_status.h"
 
 #ifdef __cplusplus
 extern "C" {

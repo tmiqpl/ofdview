@@ -323,8 +323,9 @@ class DemoApp {
   void sync_page_combo();
   void set_page_text(const std::wstring& text);
   // Rebuilds the outline pane from the document on show: empty and hidden when there is nothing
-  // to outline, otherwise one item per entry with its page in `lParam`. Rebuilds only when the
-  // entry count changed, so a page change costs a walk of the tree, not a walk of the document.
+  // to outline, otherwise one item per entry with its page in `lParam`. Rebuilds when the entry
+  // count changed -- and after every open, which the count alone cannot see -- so a page change
+  // costs a walk of the tree, not a walk of the document.
   void sync_outline();
   // Moves the tree's selection to the first entry that names `page`, leaving it where it is when
   // no entry does.
