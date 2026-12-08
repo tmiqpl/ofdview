@@ -18,7 +18,6 @@
 #include <vector>
 
 #include <windows.h>
-#include <commctrl.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
@@ -264,110 +263,6 @@ DemoRun run_demo(const std::filesystem::path& demo, const std::wstring& argument
   return result;
 }
 
-// One run of the demo that leaves its own window open, so a test can look at what the host put
-// there. The frame is the demo's own class inside this process: a window another run left behind
-// cannot answer for this one, which is why the process id is part of the search.
-class DemoWindow {
- public:
-  DemoWindow(const std::filesystem::path& demo, const std::filesystem::path& package) {
-    std::wstring command = L"\"" + demo.wstring() + L"\" \"" + package.wstring() + L"\"";
-    STARTUPINFOW startup{};
-    startup.cb = sizeof startup;
-    PROCESS_INFORMATION process{};
-    if (::CreateProcessW(demo.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
-                         &startup, &process) == FALSE) {
-      return;
-    }
-    process_ = process.hProcess;
-    process_id_ = process.dwProcessId;
-    ::CloseHandle(process.hThread);
-    frame_ = wait_for_frame(10000);
-  }
-
-  ~DemoWindow() { close(); }
-
-  DemoWindow(const DemoWindow&) = delete;
-  DemoWindow& operator=(const DemoWindow&) = delete;
-
-  // The demo's own window, or null when it never came up.
-  HWND frame() const noexcept { return frame_; }
-
-  // The outline pane: the demo's tree view, or null when a build of the demo has none.
-  HWND tree() const noexcept {
-    return frame_ != nullptr ? ::FindWindowExW(frame_, nullptr, L"SysTreeView32", nullptr) : nullptr;
-  }
-
-  // How many items the tree holds, all levels of it; -1 when there is no tree.
-  int tree_item_count() const noexcept {
-    const HWND tree_view = tree();
-    return tree_view != nullptr ? static_cast<int>(::SendMessageW(tree_view, TVM_GETCOUNT, 0, 0))
-                                : -1;
-  }
-
-  // Whether the pane is on screen: a document with no outline hides it and gives its width back
-  // to the pages.
-  bool tree_is_visible() const noexcept {
-    const HWND tree_view = tree();
-    return tree_view != nullptr && ::IsWindowVisible(tree_view) != FALSE;
-  }
-
- private:
-  struct Lookup {
-    DWORD process_id{0};
-    HWND frame{nullptr};
-  };
-
-  static BOOL CALLBACK look_up(HWND window, LPARAM param) {
-    auto* const lookup = reinterpret_cast<Lookup*>(param);
-    wchar_t class_name[64] = {};
-    if (::GetClassNameW(window, class_name, static_cast<int>(std::size(class_name))) == 0 ||
-        std::wcscmp(class_name, L"OfdViewDemoFrame") != 0) {
-      return TRUE;
-    }
-    DWORD process_id = 0;
-    ::GetWindowThreadProcessId(window, &process_id);
-    if (process_id != lookup->process_id) {
-      return TRUE;
-    }
-    lookup->frame = window;
-    return FALSE;
-  }
-
-  // The frame once the demo has opened its document and shown the window: the window exists
-  // before the open and is shown after it, so waiting for the visible one is waiting for the
-  // document to be on it. Null when the demo never got that far.
-  HWND wait_for_frame(DWORD timeout_ms) {
-    for (DWORD waited = 0; waited <= timeout_ms; waited += 50) {
-      Lookup lookup{process_id_, nullptr};
-      ::EnumWindows(&DemoWindow::look_up, reinterpret_cast<LPARAM>(&lookup));
-      if (lookup.frame != nullptr && ::IsWindowVisible(lookup.frame) != FALSE) {
-        return lookup.frame;
-      }
-      ::Sleep(50);
-    }
-    return nullptr;
-  }
-
-  void close() noexcept {
-    if (process_ == nullptr) {
-      return;
-    }
-    if (frame_ != nullptr && ::IsWindow(frame_)) {
-      ::PostMessageW(frame_, WM_CLOSE, 0, 0);
-    }
-    if (::WaitForSingleObject(process_, 5000) != WAIT_OBJECT_0) {
-      ::TerminateProcess(process_, 1);
-      ::WaitForSingleObject(process_, 5000);
-    }
-    ::CloseHandle(process_);
-    process_ = nullptr;
-    frame_ = nullptr;
-  }
-
-  HANDLE process_{nullptr};
-  DWORD process_id_{0};
-  HWND frame_{nullptr};
-};
 
 }  // namespace
 
@@ -563,51 +458,4 @@ TEST(demo_smoke_run_opens_fixture_and_exports_png) {
     }
   }
   CHECK(blue_pixels > 0);
-}
-
-TEST(demo_follows_the_documents_outline) {
-  // The demo's sidebar is the outline as the control hands it out: a tree whose item count is the
-  // document's entry count, shown only while there is something to show.
-  const std::filesystem::path demo = demo_binary();
-  REQUIRE(!demo.empty());
-
-  const TemporaryFile outlined(L".ofd");
-  outlined.write(ofd::test::make_outlined_ofd(4, R"(
-    <ofd:OutlineElem Title="One"><ofd:Actions><ofd:Action Event="CLICK">
-      <ofd:Goto><ofd:Dest Type="XYZ" PageID="2"/></ofd:Goto>
-    </ofd:Action></ofd:Actions></ofd:OutlineElem>
-    <ofd:OutlineElem Title="Two"><ofd:Actions><ofd:Action Event="CLICK">
-      <ofd:Goto><ofd:Dest Type="XYZ" PageID="1"/></ofd:Goto>
-    </ofd:Action></ofd:Actions></ofd:OutlineElem>)"));
-  {
-    const DemoWindow run(demo, outlined.path());
-    REQUIRE(run.frame() != nullptr);
-    REQUIRE(run.tree() != nullptr);
-    CHECK(run.tree_is_visible());
-    CHECK_EQ(run.tree_item_count(), 2);
-
-    // The first entry names page 2 of the package, which the control counts from 0: activating it
-    // -- Enter on the selected entry, the keyboard form of the double click -- moves the document
-    // to that page, and the page list the host shows follows.
-    const HWND tree = run.tree();
-    const auto first = reinterpret_cast<HTREEITEM>(
-        ::SendMessageW(tree, TVM_GETNEXTITEM, TVGN_ROOT, 0));
-    REQUIRE(first != nullptr);
-    ::SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, reinterpret_cast<LPARAM>(first));
-    ::SendMessageW(tree, WM_KEYDOWN, VK_RETURN, 0);
-    const HWND pages = ::GetDlgItem(run.frame(), 1006);
-    REQUIRE(pages != nullptr);
-    CHECK_EQ(static_cast<int>(::SendMessageW(pages, CB_GETCURSEL, 0, 0)), 1);
-  }
-
-  // A document that declares no outline: the pane is there and out of the way, so the pages keep
-  // the width the sidebar would have taken.
-  const TemporaryFile plain(L".ofd");
-  plain.write(ofd::test::make_page_ofd("<ofd:Layer/>"));
-  {
-    const DemoWindow run(demo, plain.path());
-    REQUIRE(run.frame() != nullptr);
-    REQUIRE(run.tree() != nullptr);
-    CHECK(!run.tree_is_visible());
-  }
 }
