@@ -352,19 +352,28 @@ cover -- the surface's padding included -- is left exactly as it was, so pages c
 one bitmap.
 
 The document's outline -- the `ofd:Outlines` tree `Document.xml` carries -- is the same document
-API's, read once when the document opens and answered by index: `ofd_doc_outline_count` says how
-many entries there are, and `ofd_doc_outline_info` reads one into `ofd_outline_info`. Entries come
-in document order (pre-order: an entry, then everything under it), so `parent` is what rebuilds
-the tree a sidebar draws and `child_count` sizes it; `page_index` is the page an entry jumps to,
-or -1 when it names none -- a heading, a URI, or a page or bookmark this document does not have.
-`title` is UTF-8 and lives until the document is closed. Nothing is laid out to answer it, and no
-handle is opened, so reading the whole outline costs one pass over data the parser already had.
+API's, read once when the document opens and handed out as the document's own nodes: every
+`ofd_outline_info` links to the rest of the tree by `child`, `next` and `parent`, so a sidebar is
+one walk and no bookkeeping.
 
-What activating an entry does is `ofd_doc_outline_action`'s: the jump's `Dest@Type` -- one of
-`OFD_DEST_XYZ`, `OFD_DEST_FIT`, `OFD_DEST_FITH`, `OFD_DEST_FITV`, `OFD_DEST_FITR` -- the box that
-type gives meaning to (`left`, `top`, `right`, `bottom`, in points, 0 where the document wrote
-none, which is what 表54 defaults them to), the `zoom` (1.0 is 100%, and 0 means "keep the zoom
-the reader has"), or the `uri` an entry opens instead of jumping.
+```c
+for (const ofd_outline_info* n = ofd_doc_outline_first(doc); n != NULL; n = n->next) {
+  puts(n->title);                             /* UTF-8, valid until the document is closed */
+  if (n->page_index >= 0) { show_page(n->page_index); }
+  for (const ofd_outline_info* c = n->child; c != NULL; c = c->next) { /* ... */ }
+}
+```
+
+The nodes point into the document, so they live until it is closed and nothing has to be freed --
+`ofd_doc_outline_count` and `ofd_doc_outline_at` are the same nodes numbered in document order
+(pre-order: an entry, then everything under it) for a host whose bindings would rather walk an
+array. `page_index` is the page an entry jumps to, or -1 when it names none -- a heading, a URI, or
+a page or bookmark this document does not have -- and each node also says what activating the
+entry does: the jump's `Dest@Type` (one of `OFD_DEST_XYZ`, `OFD_DEST_FIT`, `OFD_DEST_FITH`,
+`OFD_DEST_FITV`, `OFD_DEST_FITR`), the box that type gives meaning to (`left`, `top`, `right`,
+`bottom`, in points, 0 where the document wrote none, which is what 表54 defaults them to), the
+`zoom` (1.0 is 100%, and 0 means "keep the zoom the reader has"), and the `uri` an entry opens
+instead of jumping.
 
 The page drawn is the page the control shows: the same parser and layout pass, the same template
 and seal handling, and on the same backend the same pixels -- the suite asserts a byte-for-byte
@@ -382,8 +391,7 @@ nothing is shared between threads but the package format.
 | `ofd_init` / `ofd_shutdown` / `ofd_init_backend` | initialises the calling thread and settles its backend, which ofd_init_backend answers; the reference is counted per thread |
 | `ofd_doc_open` / `ofd_doc_open_memory` / `ofd_doc_close` | opens a package from a UTF-16 path or from bytes, and closes it |
 | `ofd_doc_page_count` / `ofd_doc_page_size` / `ofd_doc_backend` | the pages, a page's size in points, and the rasteriser drawing them |
-| `ofd_doc_outline_count` / `ofd_doc_outline_info` | the document's outline: how many entries, and one entry's title, page, parent and children |
-| `ofd_doc_outline_action` | what activating an entry does: the jump's destination type, box and zoom, or the URI it opens |
+| `ofd_doc_outline_first` / `ofd_doc_outline_count` / `ofd_doc_outline_at` | the document's outline as linked nodes -- title, page, destination, parent, child and next -- or numbered in document order |
 | `ofd_page_open` / `ofd_page_close` / `ofd_page_size` | one page, holding its own layout for every render through the handle |
 | `ofd_page_report` | what the page has that was not read as the standard writes it, in the control's wording |
 | `ofd_page_render` | draws the page into a caller's surface, into a box, turned and clipped |

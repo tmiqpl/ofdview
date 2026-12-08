@@ -43,102 +43,101 @@ So this is a plumbing problem with one real decision in it: what the C surface l
 
 ## Approaches
 
-1. **A pdfium-shaped handle tree** -- `ofd_doc_outline_first`, `ofd_outline_first_child`,
-   `ofd_outline_next`, `ofd_outline_title`, ... Seven functions, one opaque `ofd_outline*` per
-   node, and a lifetime question the pages already solved once: a handle that outlives its
-   document. Walking a tree through pointers is what a pdfium host knows, and it allocates nothing
-   -- but it is seven entry points, an opaque handle that must be validated against a liveness flag
-   on every call, and a shape bindings have to wrap one function at a time.
-2. **A flat snapshot, addressed by index** -- `ofd_doc_outline_count()` and
-   `ofd_doc_outline_info(doc, index, out)`. Two functions, no handle, no ownership; validity is the
-   document's, checked the way `ofd_doc_page_size` checks its index. The tree is rebuilt from
-   `parent` and `child_count` (document order is pre-order, so a parent's children are contiguous),
-   which is one loop a host writing a sidebar writes anyway.
-3. **A struct holding the whole tree, allocated by the library** -- one call, one free, and every
-   later field is a struct change. Rejected: it needs a free function and a second ownership rule
-   for something that never changes after open.
+1. **A pdfium-shaped set of getters** -- `ofd_outline_title(node)`, `ofd_outline_page(node)`, ...
+   one call per field over an opaque handle. Small functions, but the handle is opaque, so a host
+   that wants its own copy of anything pays a call per field and a second allocation for the
+   strings.
+2. **A struct filled by index** -- `ofd_doc_outline_info(doc, index, out)`, with `parent` and
+   `child_count` to rebuild the tree. No handle, but the tree is rebuilt by arithmetic a host has
+   to write, and a struct handed out by value cannot carry pointers into the document without
+   pointing somewhere other than at itself.
+3. **The document's own nodes, linked** -- `ofd_outline_info` with `child`, `next` and `parent`,
+   handed out as `const ofd_outline_info*` pointing into the document. A sidebar is one walk; the
+   strings and the geometry live in the node, so nothing is copied and nothing is freed;
+   `ofd_doc_outline_count` and `ofd_doc_outline_at` keep the indexed view for bindings that want an
+   array.
 
-**Chosen: 2.** The API already answers questions by index (`ofd_doc_page_size`,
-`ofd_doc_page_count`), and the outline is immutable from open to close, so a handle buys nothing
-the index does not already give. It is also the smallest surface to keep documented and exported.
+**Chosen: 3, over 2.** The tree never changes after open, so a walk over pointers into it costs
+nothing and is the shape a C host wants; the index form survives beside it for random access. The
+cost is one rule to document -- the nodes are the document's and die with it, like the pointers
+`ofd_page_report` answers.
 
 ## The design
 
-`src/ofd/outline.hpp/.cpp` -- the shared, window-free layer, next to `page_layout.hpp`:
+`src/ofd/outline.hpp/.cpp` -- the shared, window-free layer, next to `page_layout.hpp` -- keeps the
+flat, pre-order view it resolves:
 
 ```cpp
 namespace ofd {
+enum class DestType { None, Xyz, Fit, FitH, FitV, FitR };
 struct OutlineEntry {
-  std::string title;      // as written, UTF-8, possibly ""
-  int page_index{-1};     // resolved target; -1 when no page could be named
-  int parent{-1};         // index of the parent entry; -1 at the top level
-  int child_count{0};     // how many entries name this one as their parent
-  bool expanded{true};    // `Expanded`, whose schema default is true
+  std::string title;         // as written, UTF-8, possibly ""
+  std::string uri;           // the address a URI action opens, "" otherwise
+  int page_index{-1};        // resolved target; -1 when no page could be named
+  int parent{-1};            // index of the parent entry; -1 at the top level
+  int child_count{0};        // how many entries name this one as their parent
+  bool expanded{true};       // `Expanded`, whose schema default is true
+  DestType dest_type{DestType::None};
+  float left, top, right, bottom;  // DIP; 表54's 0 where the document wrote none
+  float zoom{0.0f};                // 1.0 is 100%, 0 keeps the reader's zoom
 };
 std::vector<OutlineEntry> load_outline(const Package& package);
 }
 ```
 
-`load_outline` walks `ofd:Outlines` in document order (pre-order), takes each entry's first
-`Goto`, and resolves it: a `Dest` through `Page@ID`, a `Bookmark@Name` through
-`ofd:Bookmarks/Bookmark@Name`'s own `Dest`. A `PageID` no page declares, an entry with no `Goto`,
-and an action of another kind all leave `page_index` at -1 -- an entry that jumps nowhere is a
-heading in a document, not an error. Duplicate page IDs resolve to the first page, which is what
-`pages()` order gives.
+`load_outline` walks `ofd:Outlines` in document order (pre-order), takes each entry's first action
+this layer can follow, and resolves it: a `Dest` through `Page@ID`, a `Bookmark@Name` through
+`ofd:Bookmarks`, a `URI` as the address it opens. A `PageID` no page declares, an entry with no
+action, and an action of a kind a reader here cannot carry out all leave `page_index` at -1 -- an
+entry that jumps nowhere is a heading in a document, not an error. Duplicate page IDs resolve to
+the first page, which is what `pages()` order gives.
 
-`Package` gains two narrow accessors -- `outlines()` and `bookmarks()` -- returning the parsed
-schema vectors. `DocCore` builds the flat vector once in its constructor, from the package it just
-opened, and exposes `const std::vector<OutlineEntry>& outline() const noexcept`.
+`src/doc/doc_core.cpp` turns that into the C API's own nodes once, at open: a `deque<OutlineNode>`
+(a deque because the nodes link to each other by address and a deque never moves what it holds),
+each node holding its two strings and the `ofd_outline_info` the API hands out, with the boxes
+converted from millimetres to the points the API answers page geometry in. A second pass sets the
+pointers, which is when the addresses are final.
 
-`ofd_doc.h` gains the struct and the two functions:
-
-```c
-typedef struct ofd_outline_info {
-  const char* title;   // UTF-8; valid until the document is closed; "" when none was written
-  int page_index;      // 0-based; -1 when the entry names no page of this document
-  int parent;          // index of the parent entry; -1 for a top-level one
-  int child_count;     // how many entries name this one as their parent
-  int expanded;        // 1 unless the document wrote Expanded="false"
-} ofd_outline_info;
-
-int OFD_API ofd_doc_outline_count(const ofd_doc* doc);
-ofd_status OFD_API ofd_doc_outline_info(const ofd_doc* doc, int index, ofd_outline_info* out);
-```
-
-- `ofd_doc_outline_count` answers 0 for a null or closed document, like `ofd_doc_page_count`.
-- `ofd_doc_outline_info` answers `OFD_E_INVALID_ARG`, with the thread's error text, for a null or
-  closed document, a null `out`, or an index outside `[0, count)`; on success it writes every
-  field, and `title` is never null.
-- The struct carries no `struct_size`: like `ofd_bitmap`, a later field becomes a function of its
-  own rather than an extension of this one.
-
-and, for what activating an entry does (表17: `Actions` is "the action carried out when the entry is
-activated"), a second call rather than more fields on the first:
+`ofd_doc.h`:
 
 ```c
 typedef enum ofd_dest_type {
   OFD_DEST_NONE = 0, OFD_DEST_XYZ, OFD_DEST_FIT, OFD_DEST_FITH, OFD_DEST_FITV, OFD_DEST_FITR
 } ofd_dest_type;
 
-typedef struct ofd_action {
+typedef struct ofd_outline_info {
+  const char* title;      /* UTF-8; until close; never null */
+  const char* uri;        /* "" unless the action opens one */
+  int page_index;         /* 0-based; -1 when the entry names no page of this document */
+  int child_count;
+  int expanded;
   ofd_dest_type dest_type;
-  int page_index;
-  double left, top, right, bottom;  /* points; 表54 defaults each to 0 */
-  double zoom;                      /* 1.0 is 100%; 0 = keep the reader's zoom */
-  const char* uri;                  /* "" unless the action opens one */
-} ofd_action;
+  double left, top, right, bottom;   /* points; 表54 defaults each to 0 */
+  double zoom;                       /* 1.0 is 100%; 0 = keep the reader's zoom */
+  const struct ofd_outline_info* parent;  /* null at the top level */
+  const struct ofd_outline_info* child;   /* first child, null when none */
+  const struct ofd_outline_info* next;    /* next sibling, null at the end */
+} ofd_outline_info;
 
-ofd_status OFD_API ofd_doc_outline_action(const ofd_doc* doc, int index, ofd_action* out);
+int OFD_API ofd_doc_outline_count(const ofd_doc* doc);
+const ofd_outline_info* OFD_API ofd_doc_outline_first(const ofd_doc* doc);
+const ofd_outline_info* OFD_API ofd_doc_outline_at(const ofd_doc* doc, int index);
 ```
 
-Why the payload is reported with 表54's defaults instead of "written / not written" flags: the
+- `ofd_doc_outline_first` answers the first top-level entry, or null when the document declares no
+  outline -- which is an empty outline, not a failure: the thread's last error stays `OFD_OK`.
+- `ofd_doc_outline_at` answers null with `OFD_E_INVALID_ARG` for a null or closed document and an
+  index outside `[0, count)`.
+- The nodes, and the strings and boxes inside them, are the document's: valid until it is closed,
+  invalid after.
+- The structure carries no `struct_size`: like `ofd_bitmap`, a later field becomes a function of
+  its own rather than an extension of this one, and the three pointers are what a copy of this
+  structure may not do.
+
+Why the destination is reported with 表54's defaults instead of "written / not written" flags: the
 standard gives every coordinate the default 0 and gives `Zoom` the meaning "keep the current zoom"
 when it is 0 or absent, so an attribute the document left out and one it wrote as 0 mean the same
 thing. `Dest@Type` is what says which of the four coordinates matter.
-
-Units: the document writes the box in millimetres, the layer above the schema works in DIP, and
-this API answers page geometry in points (`ofd_doc_page_size`), so the box is converted on the way
-out -- `ofd/units.hpp` already carries both factors.
 
 ## Left out, and why
 
@@ -153,9 +152,10 @@ out -- `ofd/units.hpp` already carries both factors.
 - `ofd::load_outline` against a fixture package: order, nesting, titles, `Expanded`, a numeric
   `PageID` resolved through `Page@ID`, a `PageID` no page declares, a named destination, an entry
   with no action, and a document with no `ofd:Outlines` (empty vector, no throw).
-- The two exported functions through `ofd_doc_open_memory`: count, order, `parent`/`child_count`
-  reconstructing the tree, null and closed-document and out-of-range answers, and a title pointer
-  that is `""` rather than null.
+- The three exported functions through `ofd_doc_open_memory`: count, the pointer walk
+  (`child`/`next`/`parent`) against the index walk, null and closed-document and out-of-range
+  answers, an outline-free document answering null with no error, and `title`/`uri` pointers that
+  are `""` rather than null.
 - The action: each `Dest@Type`, a box with an attribute missing (表54's 0), a `Zoom` absent (0), a
   `FitR` box, a `URI` action, a `Type` this build does not know, and the points the API answers
   millimetres in.

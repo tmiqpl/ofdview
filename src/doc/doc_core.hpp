@@ -9,6 +9,7 @@
 // ofd/page_layout.hpp, so a page laid out here is the page the control lays out.
 
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -20,8 +21,17 @@
 #include "ofd/package.hpp"
 #include "ofd/resources.hpp"
 #include "render/backend.hpp"
+#include "ofdview/ofd_doc.h"
 
 namespace ofd::doc {
+
+// One outline entry as the C API hands it out: the node the document owns, with its two strings
+// beside it so that the pointers inside `info` never point at a temporary.
+struct OutlineNode {
+  std::string title;
+  std::string uri;
+  ofd_outline_info info{};
+};
 
 // The file could not be read at all -- absent, not a file, no access, truncated on the way in.
 // Kept apart from PackageError, which means the bytes were read and are not a package, because the
@@ -77,11 +87,16 @@ class DocCore {
   // asking the document for the page again.
   int layout_count() const noexcept { return layout_count_; }
 
-  // The document's outline, flattened in document order with every entry's page resolved, read
-  // once when the document opened. Nothing lays a page out for it and it never changes afterwards,
-  // which is why the C API can answer a pointer into it and a bare `title` that lives as long as the
-  // document does.
-  const std::vector<OutlineEntry>& outline() const noexcept { return outline_; }
+  // The document's outline, read once when the document opened: one linked node per entry, in
+  // document order, with every entry's page and destination resolved. Nothing lays a page out for
+  // it and nothing about it changes afterwards, which is why the C API hands out pointers into it
+  // rather than copies -- they are valid until the document is closed.
+  int outline_count() const noexcept { return static_cast<int>(outline_.size()); }
+  const ofd_outline_info* outline_first() const noexcept {
+    return outline_.empty() ? nullptr : &outline_.front().info;
+  }
+  // The entry `index` in document order, or null when there is no such entry.
+  const ofd_outline_info* outline_at(int index) const noexcept;
 
   // The page's laid-out size in points, 1/72 inch: the box its own content was measured with,
   // which beats the `PageArea` Document.xml declares. Lays the page out if it is not laid out
@@ -112,7 +127,9 @@ class DocCore {
   ResourceSet resources_;
   SealSet seals_;
   std::unique_ptr<render::Backend> backend_;
-  std::vector<OutlineEntry> outline_;
+  // Pre-order, so `outline_[index]` is the entry `ofd_doc_outline_at` counts to. A deque and not a
+  // vector: the nodes link to each other by address, and a deque never moves what it holds.
+  std::deque<OutlineNode> outline_;
   int layout_count_{0};
   // The last few laid-out pages, newest last, the way the control keeps them: a host that renders
   // one page many times, or asks its size after drawing it, pays for the layout once.

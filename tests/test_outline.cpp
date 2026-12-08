@@ -181,50 +181,158 @@ TEST(outline_reports_a_uri_action_and_a_typed_destination) {
   CHECK_EQ(entries[1].page_index, 0);
   CHECK_EQ(entries[1].uri, std::string());
 }
+TEST(doc_outline_walks_the_tree_by_pointer_and_by_index) {
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  const std::vector<std::byte> bytes = ofd::test::make_outlined_ofd(2, R"(
+    <ofd:OutlineElem Title="One"><ofd:Actions><ofd:Action Event="CLICK">
+      <ofd:Goto><ofd:Dest Type="XYZ" PageID="2" Left="20.1919" Top="84.1195" Zoom="1.7435"/></ofd:Goto>
+    </ofd:Action></ofd:Actions>
+      <ofd:OutlineElem Title="One.A"><ofd:Actions><ofd:Action Event="CLICK">
+        <ofd:Goto><ofd:Dest Type="XYZ" PageID="1"/></ofd:Goto>
+      </ofd:Action></ofd:Actions></ofd:OutlineElem>
+    </ofd:OutlineElem>
+    <ofd:OutlineElem Title="Two"/>)");
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  REQUIRE(document != nullptr);
+  CHECK_EQ(ofd_doc_outline_count(document), 3);
 
-TEST(doc_outline_action_answers_the_destination_in_points) {
+  // The document's own nodes, linked: `child` into the tree, `next` across it, `parent` back up.
+  const ofd_outline_info* const one = ofd_doc_outline_first(document);
+  REQUIRE(one != nullptr);
+  CHECK_EQ(std::string(one->title), std::string("One"));
+  CHECK(one->parent == nullptr);
+  CHECK_EQ(one->page_index, 1);
+  CHECK_EQ(one->child_count, 1);
+  CHECK_EQ(one->expanded, 1);
+  CHECK(one->dest_type == OFD_DEST_XYZ);
+  // Millimetres in the document, points out: 20.1919 mm is 20.1919 * 72 / 25.4.
+  CHECK(std::fabs(one->left - 57.23) < 0.01);
+  CHECK(std::fabs(one->top - 238.45) < 0.01);
+  CHECK(std::fabs(one->zoom - 1.7435) < 0.0001);
+  CHECK_EQ(std::string(one->uri), std::string());
+
+  const ofd_outline_info* const child = one->child;
+  REQUIRE(child != nullptr);
+  CHECK_EQ(std::string(child->title), std::string("One.A"));
+  CHECK(child->parent == one);
+  CHECK(child->child == nullptr);
+  CHECK_EQ(child->page_index, 0);
+  CHECK(child->next == nullptr);
+
+  const ofd_outline_info* const two = one->next;
+  REQUIRE(two != nullptr);
+  CHECK_EQ(std::string(two->title), std::string("Two"));
+  CHECK(two->parent == nullptr);
+  CHECK(two->child == nullptr);
+  CHECK(two->next == nullptr);
+  CHECK_EQ(two->page_index, -1);
+  CHECK(two->dest_type == OFD_DEST_NONE);
+
+  // The same entries by index, in document order: 0 One, 1 One.A, 2 Two.
+  CHECK(ofd_doc_outline_at(document, 0) == one);
+  CHECK(ofd_doc_outline_at(document, 1) == child);
+  CHECK(ofd_doc_outline_at(document, 2) == two);
+
+  CHECK(ofd_doc_outline_at(document, 3) == nullptr);
+  CHECK_EQ(ofd_last_error(), OFD_E_INVALID_ARG);
+  CHECK(ofd_doc_outline_at(document, -1) == nullptr);
+  CHECK(ofd_doc_outline_at(nullptr, 0) == nullptr);
+  CHECK_EQ(ofd_doc_outline_count(nullptr), 0);
+  CHECK(ofd_doc_outline_first(nullptr) == nullptr);
+
+  // A closed document answers the null case rather than reading what it deleted.
+  ofd_doc_close(document);
+  CHECK_EQ(ofd_doc_outline_count(document), 0);
+  CHECK(ofd_doc_outline_first(document) == nullptr);
+  CHECK(ofd_doc_outline_at(document, 0) == nullptr);
+  ofd_shutdown();
+}
+
+TEST(doc_outline_answers_an_empty_tree_and_a_title_that_is_never_null) {
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  const std::vector<std::byte> bare = ofd::test::make_outlined_ofd(1, {});
+  ofd_doc* empty = nullptr;
+  REQUIRE(ofd_doc_open_memory(bare.data(), bare.size(), &empty) == OFD_OK);
+  CHECK_EQ(ofd_doc_outline_count(empty), 0);
+  // A document with no outline is not a failure: nothing is where the first entry would have been.
+  CHECK(ofd_doc_outline_first(empty) == nullptr);
+  CHECK_EQ(ofd_last_error(), OFD_OK);
+  ofd_doc_close(empty);
+
+  // `Title` is required by the schema but not enforced by it, so a heading without one reads as ""
+  // rather than as a null pointer a host would have to test for.
+  const std::vector<std::byte> untitled =
+      ofd::test::make_outlined_ofd(1, R"(<ofd:OutlineElem/>)");
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(untitled.data(), untitled.size(), &document) == OFD_OK);
+  const ofd_outline_info* const entry = ofd_doc_outline_first(document);
+  REQUIRE(entry != nullptr);
+  REQUIRE(entry->title != nullptr);
+  REQUIRE(entry->uri != nullptr);
+  CHECK_EQ(std::string(entry->title), std::string());
+  CHECK_EQ(entry->page_index, -1);
+  ofd_doc_close(document);
+  ofd_shutdown();
+}
+
+TEST(doc_outline_reports_a_uri_action_on_the_node) {
+  // The choice under `Actions/Action` is exactly one of Goto/URI/GotoA/Sound/Movie (CT_Action), so
+  // an entry either jumps or opens a URI, and the node says which.
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  const std::vector<std::byte> bytes = ofd::test::make_outlined_ofd(1, R"(
+    <ofd:OutlineElem Title="Site"><ofd:Actions><ofd:Action Event="CLICK">
+      <ofd:URI URI="https://example.com/ofd"/>
+    </ofd:Action></ofd:Actions></ofd:OutlineElem>)");
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  const ofd_outline_info* const entry = ofd_doc_outline_first(document);
+  REQUIRE(entry != nullptr);
+  CHECK(entry->dest_type == OFD_DEST_NONE);
+  CHECK_EQ(entry->page_index, -1);
+  CHECK_EQ(std::string(entry->uri), std::string("https://example.com/ofd"));
+  ofd_doc_close(document);
+  ofd_shutdown();
+}
+
+TEST(doc_outline_answers_each_destination_type_in_points) {
   REQUIRE(ofd_init(nullptr) == OFD_OK);
   const std::vector<std::byte> bytes = ofd::test::make_outlined_ofd(2, R"(
     <ofd:OutlineElem Title="Placed"><ofd:Actions><ofd:Action Event="CLICK">
       <ofd:Goto><ofd:Dest Type="XYZ" PageID="2" Left="20.1919" Top="84.1195" Zoom="1.7435"/></ofd:Goto>
     </ofd:Action></ofd:Actions></ofd:OutlineElem>
-    <ofd:OutlineElem Title="Site"><ofd:Actions><ofd:Action Event="CLICK">
-      <ofd:URI URI="https://example.com/ofd"/>
+    <ofd:OutlineElem Title="Fit width"><ofd:Actions><ofd:Action Event="CLICK">
+      <ofd:Goto><ofd:Dest Type="FitH" PageID="1" Top="42"/></ofd:Goto>
     </ofd:Action></ofd:Actions></ofd:OutlineElem>
-    <ofd:OutlineElem Title="Heading"/>)");
+    <ofd:OutlineElem Title="Odd type"><ofd:Actions><ofd:Action Event="CLICK">
+      <ofd:Goto><ofd:Dest Type="Cursor" PageID="1"/></ofd:Goto>
+    </ofd:Action></ofd:Actions></ofd:OutlineElem>)");
   ofd_doc* document = nullptr;
   REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
   REQUIRE(document != nullptr);
 
-  ofd_action action{};
-  REQUIRE(ofd_doc_outline_action(document, 0, &action) == OFD_OK);
-  CHECK(action.dest_type == OFD_DEST_XYZ);
-  CHECK_EQ(action.page_index, 1);
-  // Millimetres in the document, points out: 20.1919 mm is 20.1919 * 72 / 25.4.
-  CHECK(std::fabs(action.left - 57.23) < 0.01);
-  CHECK(std::fabs(action.top - 238.45) < 0.01);
-  CHECK(std::fabs(action.zoom - 1.7435) < 0.0001);
-  CHECK_EQ(action.right, 0.0);
-  CHECK_EQ(std::string(action.uri), std::string());
+  const ofd_outline_info* const placed = ofd_doc_outline_at(document, 0);
+  REQUIRE(placed != nullptr);
+  CHECK(placed->dest_type == OFD_DEST_XYZ);
+  CHECK_EQ(placed->page_index, 1);
+  CHECK(std::fabs(placed->left - 57.23) < 0.01);
+  CHECK(std::fabs(placed->top - 238.45) < 0.01);
+  CHECK_EQ(placed->right, 0.0);
+  CHECK_EQ(placed->bottom, 0.0);
 
-  REQUIRE(ofd_doc_outline_action(document, 1, &action) == OFD_OK);
-  CHECK(action.dest_type == OFD_DEST_NONE);
-  CHECK_EQ(action.page_index, -1);
-  CHECK_EQ(std::string(action.uri), std::string("https://example.com/ofd"));
+  const ofd_outline_info* const fit_width = ofd_doc_outline_at(document, 1);
+  REQUIRE(fit_width != nullptr);
+  CHECK(fit_width->dest_type == OFD_DEST_FITH);
+  CHECK_EQ(fit_width->left, 0.0);
+  CHECK(std::fabs(fit_width->top - 119.06) < 0.01);
+  CHECK_EQ(fit_width->zoom, 0.0);
 
-  // A heading: an action with nothing behind it, which is what a zeroed structure would say.
-  REQUIRE(ofd_doc_outline_action(document, 2, &action) == OFD_OK);
-  CHECK(action.dest_type == OFD_DEST_NONE);
-  CHECK_EQ(action.page_index, -1);
-  REQUIRE(action.uri != nullptr);
-  CHECK_EQ(std::string(action.uri), std::string());
-
-  ofd_action none{};
-  CHECK_EQ(ofd_doc_outline_action(document, 3, &none), OFD_E_INVALID_ARG);
-  CHECK_EQ(ofd_last_error(), OFD_E_INVALID_ARG);
-  CHECK_EQ(ofd_doc_outline_action(nullptr, 0, &none), OFD_E_INVALID_ARG);
-  CHECK_EQ(ofd_doc_outline_action(document, 0, nullptr), OFD_E_INVALID_ARG);
+  // A `Type` this build does not know is no description at all, but the page it names is still the
+  // page: the entry leads somewhere even when the box cannot be placed.
+  const ofd_outline_info* const odd = ofd_doc_outline_at(document, 2);
+  REQUIRE(odd != nullptr);
+  CHECK(odd->dest_type == OFD_DEST_NONE);
+  CHECK_EQ(odd->page_index, 0);
   ofd_doc_close(document);
-  CHECK_EQ(ofd_doc_outline_action(document, 0, &none), OFD_E_INVALID_ARG);
   ofd_shutdown();
 }

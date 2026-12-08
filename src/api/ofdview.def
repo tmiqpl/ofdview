@@ -41,8 +41,8 @@ EXPORTS
   ofd_doc_page_size
   ofd_doc_backend
   ofd_doc_outline_count
-  ofd_doc_outline_info
-  ofd_doc_outline_action
+  ofd_doc_outline_first
+  ofd_doc_outline_at
   ofd_page_open
   ofd_page_close
   ofd_page_size

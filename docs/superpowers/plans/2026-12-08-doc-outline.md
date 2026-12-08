@@ -324,7 +324,9 @@ git commit -m "feat(doc): answer a document's outline by index"
   `tests/test_outline.cpp`, `README.md`, `README.zh-CN.md`
 
 **Interfaces:**
-- Produces: `ofd::DestType{None, Xyz, Fit, FitH, FitV, FitR}`; `OutlineEntry::dest_type`, `left`,
+- Produces (revised on the same branch: the by-value `ofd_doc_outline_info(doc, index, out)` was
+  replaced by linked nodes, `ofd_doc_outline_first`/`_at`, so that the tree can be walked by
+  pointer and nothing is copied): `ofd::DestType{None, Xyz, Fit, FitH, FitV, FitR}`; `OutlineEntry::dest_type`, `left`,
   `top`, `right`, `bottom` (DIP, 0 when the document wrote none), `zoom` (0 = keep the reader's),
   `uri`; and the exported `ofd_doc_outline_action(const ofd_doc*, int, ofd_action*)` filling
   `ofd_action{dest_type, page_index, left, top, right, bottom, zoom, uri}` with the box in points.
