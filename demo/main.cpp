@@ -646,6 +646,9 @@ void DemoApp::open_file(const wchar_t* path) {
     // The control is left showing the previous document, so the demo does too.
     show_error(L"The document could not be opened.", error);
   }
+  // Whatever the document is now, its outline is not the tree that is up: even a document with
+  // as many entries as the last one has its own titles and its own pages.
+  outline_entries_ = -1;
   update_page_text();
 }
 

@@ -96,8 +96,13 @@ TEST(view_outline_is_empty_before_a_document_is_opened) {
   const View view(host.get());
   CHECK_EQ(ofd_view_outline_count(view.get()), 0);
   CHECK(ofd_view_outline_first(view.get()) == nullptr);
-  CHECK(view.get() != nullptr);
   CHECK_EQ(std::string(ofd_view_last_error(view.get())), std::string());
+
+  // A handle that is not a control has no outline and nowhere to record why: the answers are the
+  // empty ones, not a crash.
+  CHECK_EQ(ofd_view_outline_count(nullptr), 0);
+  CHECK(ofd_view_outline_first(nullptr) == nullptr);
+  CHECK(ofd_view_outline_at(nullptr, 0) == nullptr);
 }
 
 TEST(view_outline_reads_the_document_it_opened) {
@@ -229,6 +234,24 @@ TEST(view_outline_stays_when_a_later_open_fails) {
   const ofd_outline_info* const first = ofd_view_outline_first(view.get());
   REQUIRE(first != nullptr);
   CHECK_EQ(text_of(first->title), std::string("One"));
+}
+
+TEST(view_outline_keeps_an_entry_whose_page_is_unknown) {
+  // The page an entry names is not always a page of this document. The heading is still part of
+  // the outline -- a sidebar shows it and activating it jumps nowhere -- and `page_index` is -1.
+  const MessageWindow host;
+  const View view(host.get());
+  const TemporaryPackage package(ofd::test::make_outlined_ofd(2, R"(
+    <ofd:OutlineElem Title="Gone"><ofd:Actions><ofd:Action Event="CLICK">
+      <ofd:Goto><ofd:Dest Type="XYZ" PageID="99"/></ofd:Goto>
+    </ofd:Action></ofd:Actions></ofd:OutlineElem>)"));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  REQUIRE(ofd_view_outline_count(view.get()) == 1);
+  const ofd_outline_info* const gone = ofd_view_outline_first(view.get());
+  REQUIRE(gone != nullptr);
+  CHECK_EQ(text_of(gone->title), std::string("Gone"));
+  CHECK_EQ(gone->page_index, -1);
 }
 
 TEST(view_outline_replaces_the_previous_documents) {
