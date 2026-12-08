@@ -2,8 +2,8 @@
 
 // The render backend: everything the control and the export path need from a rasteriser,
 // without knowing which one it is. A backend owns the window surface, the recovery behind a
-// device that leaves it, and the offscreen page export; the caller only says which pages go
-// where on one frame.
+// device that leaves it, and the offscreen page export; the caller opens a frame, paints its
+// pages through the device it is handed, and ends it.
 //
 // A backend is fixed for the life of the control: it is chosen once, and there is no way to
 // switch one for another afterwards, because everything drawn through it -- fonts, decoded
@@ -23,12 +23,12 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "ofd/display_list.hpp"
+#include "render/device.hpp"
 
 namespace ofd::render {
 
@@ -37,31 +37,6 @@ enum class BackendKind { Direct2D, GdiPlus };
 // The name a kind is reported under, "direct2d" or "gdiplus": lower case, because it is what a
 // host reads in a message and what a test run names its backend with.
 std::string_view to_string(BackendKind kind) noexcept;
-
-// One page of a frame: where its top-left goes and how much it is scaled.
-struct PagePlacement {
-  // The laid-out page. A null list paints nothing, so a caller may keep a slot for a page it
-  // failed to lay out and still paint the pages around it.
-  const ofd::DisplayList* list{nullptr};
-  // Where the page's top-left goes, in the document's DIP: the units `scale` is a ratio of, so it
-  // is drawn at `x_dip * scale * dpi / 96` pixels -- the same transform the page's own coordinates
-  // get -- and pages keep their relative placement at every DPI.
-  float x_dip{0.0f};
-  float y_dip{0.0f};
-  // The page's zoom in DIP-to-DIP terms. The backend multiplies it by the surface's DPI scale,
-  // so the page is rasterised at `scale * dpi / 96` pixels per display-list DIP.
-  float scale{1.0f};
-};
-
-// One frame of the window surface: the pages to paint, in paint order, and the colour behind
-// them.
-struct Frame {
-  std::span<const PagePlacement> pages;
-  // 0xAARRGGBB, the order the display list carries, which is B,G,R,A once it is a pixel in
-  // the surface. Opaque white by default. The alpha is not used: both backends present an opaque
-  // surface, so a caller that leaves the byte zero still gets the colour behind its pages.
-  std::uint32_t background_bgra{0xFFFFFFFFu};
-};
 
 // One page rasterised for export: 4 bytes per pixel in premultiplied B,G,R,A -- the order an
 // 0xAARRGGBB word stores -- with rows `stride` bytes apart. `stride` is always width * 4, so a
@@ -89,7 +64,7 @@ class Backend {
   // Makes the window surface for `hwnd`, `width_px` by `height_px` pixels, at `dpi`. Returns
   // false when the surface cannot be made; a surface that already exists is replaced. An empty
   // client area is not a failure -- there is nothing to present to yet -- and an empty surface
-  // only stops paint() from drawing.
+  // only stops a frame from drawing.
   virtual bool attach(HWND hwnd, int width_px, int height_px, unsigned dpi) = 0;
   // Gives the window back: the surface presents to it and must not outlive it. Whatever was
   // built for the window goes with it, so a control that is destroyed and attached again starts
@@ -100,19 +75,31 @@ class Backend {
   // lost() and recover() are for.
   virtual bool resize(int width_px, int height_px, unsigned dpi) = 0;
 
-  // Paints one frame into the window surface and presents it. Returns 0 when the frame was
-  // painted -- a backend with HRESULTs maps every success to zero, positive statuses included,
-  // because a frame that presented is not a failure -- and a non-zero code of its own otherwise,
-  // which is what lost() reads. Never throws.
-  virtual std::int32_t paint(const Frame& frame) = 0;
+  // Starts one frame on the window surface for the client area the caller reports -- `width_px` by
+  // `height_px` pixels at `dpi` -- and clears it with `background`, 0xAARRGGBB in the order the
+  // display list carries. Returns the device to paint the frame's pages through, which stays valid
+  // until end_frame(), or null when there is nothing to present to: no window, or an empty client
+  // area, which is not a failure. A surface that cannot be made is null too, and end_frame()
+  // answers its failure then, because a window left blank by every frame after it would be worse
+  // than one reported as failed.
+  virtual Device* begin_frame(int width_px, int height_px, unsigned dpi,
+                              std::uint32_t background) = 0;
+  // Ends the frame begin_frame() started and presents it. Called exactly once after every
+  // begin_frame(), even when painting threw, because both rasterisers pair their begin and end
+  // calls. Returns 0 when the frame was presented -- a backend with HRESULTs maps every success to
+  // zero, positive statuses included, because a frame that presented is not a failure -- and a
+  // non-zero code of its own otherwise, which is what lost() reads. An end_frame() with no frame in
+  // flight answers 0: there is nothing left to present, and a caller that breaks the pairing must
+  // not leave the backend broken. Never throws.
+  virtual std::int32_t end_frame() = 0;
   // Whether `status` means the device behind the surface is gone: the caller recovers and
   // paints again. Direct2D answers that with D2DERR_RECREATE_TARGET; a rasteriser with no such
   // notion answers false for everything. Anything else the caller reports rather than retries.
   virtual bool lost(std::int32_t status) const noexcept = 0;
   // Throws the surface and everything built on it away and builds them again -- the pictures
   // cached for it included. What is not the surface's -- the fonts a document registered -- is
-  // kept, so a lost surface does not cost a font parse. The next paint() is on a fresh surface; a
-  // rebuild that fails leaves nothing to paint on, and that paint reports the failure the way it
+  // kept, so a lost surface does not cost a font parse. The next frame is on a fresh surface; a
+  // rebuild that fails leaves nothing to paint on, and that frame reports the failure the way it
   // reports any other.
   virtual void recover() = 0;
 

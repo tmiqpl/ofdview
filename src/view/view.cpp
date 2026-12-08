@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "ofd/layout.hpp"
+#include "ofd/paint_page.hpp"
 #include "ofd/schema/page.hpp"
 #include "ofd/schema/read.hpp"
 #include "ofd/signature.hpp"
@@ -725,12 +726,12 @@ std::int32_t ViewCore::paint_frame() {
   const float scale = zoom * dpi_scale();
   const float view_top = scroll_y_dip;
   const float view_bottom = view_top + static_cast<float>(client_height) / scale;
-  std::vector<render::PagePlacement> pages;
+  std::vector<ofd::PagePlacement> pages;
   // The frame's pages are owned here rather than borrowed from the page cache: laying out one page
   // reallocates the cache, and a cache at its limit drops the oldest page and moves the rest down,
   // so a reference taken for an earlier page is freed -- or points at another page's list -- by the
-  // time the frame is handed to the backend. reserve() keeps the addresses of the pages already
-  // collected stable, which is what the placements below point at.
+  // time the frame paints it. reserve() keeps the addresses of the pages already collected stable,
+  // which is what the placements below point at.
   std::vector<ofd::DisplayList> frame_pages;
   bool page_failed = false;
   try {
@@ -758,11 +759,11 @@ std::int32_t ViewCore::paint_frame() {
         page_failed = true;
         continue;
       }
-      // The scale is the zoom itself, in DIP: the backend multiplies it by its surface's
+      // The scale is the zoom itself, in DIP: the device multiplies it by its surface's
       // dpi / 96, so handing it `zoom * dpi_scale()` here would scale a 150% display's pages
-      // twice. The offset is passed in document DIP, and the backend scales it with the page's own
+      // twice. The offset is passed in document DIP, and the device scales it with the page's own
       // coordinates -- the control does not pre-scale it.
-      pages.push_back(render::PagePlacement{&frame_pages.back(), 0.0f, top - view_top, zoom});
+      pages.push_back(ofd::PagePlacement{&frame_pages.back(), 0.0f, top - view_top, zoom});
     }
   } catch (const std::exception& error) {
     // Collecting the pages failed -- a layout that could not lay the document out at all, or the
@@ -771,9 +772,39 @@ std::int32_t ViewCore::paint_frame() {
     return E_FAIL;
   }
 
-  // The frame is one span of the pages just collected, and the colour behind them is the one the
-  // host created the control with.
-  const std::int32_t status = backend->paint(render::Frame{pages, options.background_argb});
+  // The frame is the pages just collected, and the colour behind them is the one the host created
+  // the control with. The backend hands back the target to paint them through, or nothing when
+  // there is no window or no client area to present to -- a frame with nothing to say, not one
+  // that failed.
+  render::Device* const device =
+      backend->begin_frame(client_width, client_height, dpi, options.background_argb);
+  std::string paint_error;
+  if (device != nullptr) {
+    try {
+      for (const ofd::PagePlacement& page : pages) {
+        ofd::paint_page(*page.list, *device,
+                        ofd::PagePlacement{page.list, page.x_dip, page.y_dip, page.scale});
+      }
+    } catch (const std::exception& error) {
+      // The translator's one failure is the device's, so the frame stops here and is reported
+      // rather than thrown: what escaped from here would arrive in the host's window procedure. A
+      // page that could not be laid out has already had the first word, and it is kept.
+      paint_error = error.what();
+    }
+  }
+  // Exactly one end per begin, whatever happened between them: a Direct2D target that began a frame
+  // and never ended it answers D2DERR_WRONG_STATE for that frame and every one after it.
+  std::int32_t status = backend->end_frame();
+  if (!paint_error.empty()) {
+    if (!page_failed) {
+      last_error = paint_error;
+    }
+    if (status == 0) {
+      // A frame that could not finish drawing is a failed frame even when the surface took it: the
+      // generic failure both backends answered a canvas that threw with, before the seam.
+      status = E_FAIL;
+    }
+  }
   if (page_failed) {
     // Reported once the frame is done with, so the callback cannot be handed a frame that is half
     // drawn.

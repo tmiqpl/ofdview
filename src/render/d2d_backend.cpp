@@ -43,9 +43,9 @@ void check(HRESULT hr, const char* what) {
 // code, so it is widened and narrowed here rather than spelled out at every return.
 std::int32_t status_of(HRESULT hr) noexcept { return static_cast<std::int32_t>(hr); }
 
-// The status paint() hands the caller: 0 for a frame that painted, and the failing HRESULT itself
-// otherwise, which is what lost() reads. Direct2D 1.0's EndDraw presents the frame and reports the
-// first failure in it, so a failure here is a frame that did not reach the window.
+// The status end_frame() hands the caller: 0 for a frame that presented, and the failing HRESULT
+// itself otherwise, which is what lost() reads. Direct2D 1.0's EndDraw presents the frame and
+// reports the first failure in it, so a failure here is a frame that did not reach the window.
 std::int32_t frame_status(HRESULT hr) noexcept {
   return SUCCEEDED(hr) ? 0 : static_cast<std::int32_t>(hr);
 }
@@ -131,6 +131,11 @@ bool D2dBackend::make_target() noexcept {
 }
 
 void D2dBackend::release_target() noexcept {
+  // The frame's view of the target goes with it: a canvas painting into a target that has been
+  // released is a call into a target that is gone.
+  canvas_.reset();
+  device_.reset();
+  drawing_ = false;
   target_.Reset();
   if (images_ != nullptr) {
     // The pictures were made on the target that is going: a Direct2D 1.0 bitmap is only usable by
@@ -182,16 +187,23 @@ bool D2dBackend::resize(int width_px, int height_px, unsigned dpi) {
   return true;
 }
 
-std::int32_t D2dBackend::paint(const Frame& frame) {
-  if (hwnd_ == nullptr || width_ <= 0 || height_ <= 0) {
+Device* D2dBackend::begin_frame(int width_px, int height_px, unsigned dpi,
+                                std::uint32_t background) {
+  frame_failure_ = 0;
+  if (hwnd_ == nullptr || width_px <= 0 || height_px <= 0) {
     // Nothing to paint to: a control whose window is gone, or whose client area is empty, has no
     // frame to present and says so the way a frame with nothing on it does.
-    return 0;
+    return nullptr;
   }
+  width_ = width_px;
+  height_ = height_px;
+  dpi_ = dpi != 0 ? dpi : kBaseDpi;
   if (!target_ && !make_target()) {
     // A surface that cannot be made is a failed frame, never a blank one presented as success --
-    // that would leave the window white for every frame after.
-    return frame_status(E_FAIL);
+    // that would leave the window white for every frame after. There is no target to hand back,
+    // so the failure waits for end_frame(), which the caller still makes.
+    frame_failure_ = frame_status(E_FAIL);
+    return nullptr;
   }
   if (fonts_ == nullptr || images_ == nullptr) {
     // A document that was closed and could not be rebuilt leaves nothing to draw the pages with;
@@ -199,7 +211,8 @@ std::int32_t D2dBackend::paint(const Frame& frame) {
     try {
       create_render_objects();
     } catch (const std::exception&) {
-      return frame_status(E_FAIL);
+      frame_failure_ = frame_status(E_FAIL);
+      return nullptr;
     }
   }
   ID2D1HwndRenderTarget* const target = target_.Get();
@@ -208,39 +221,46 @@ std::int32_t D2dBackend::paint(const Frame& frame) {
   images_->set_target(target);
 
   target->BeginDraw();
-  target->Clear(color_from_word(frame.background_bgra));
+  // From here the target owes an EndDraw() whatever happens below: a session with no EndDraw is a
+  // target that answers D2DERR_WRONG_STATE for this frame and every one after it.
+  drawing_ = true;
+  target->Clear(color_from_word(background));
 
-  HRESULT drawn = S_OK;
   try {
-    // The canvas is a view of this target, and the page's offset, zoom and DPI travel in the
-    // placement rather than on the target's transform. It is destroyed before EndDraw: a page that
-    // ends with a layer open has it popped by the canvas going away, while the session is still
-    // open.
-    D2dCanvas canvas(target, factory_->factory(), fonts_.get(), images_.get());
-    D2dDevice device(canvas, *fonts_, *images_, dpi_scale());
-    for (const PagePlacement& page : frame.pages) {
-      if (page.list == nullptr) {
-        continue;
-      }
-      ofd::paint_page(*page.list, device,
-                      ofd::PagePlacement{page.list, page.x_dip, page.y_dip, page.scale});
-    }
+    // The canvas is a view of this target, and the page's offset, zoom and DPI travel in each
+    // page's placement rather than on the target's transform. It is stored -- not a temporary --
+    // because it is what the caller draws through until end_frame().
+    canvas_ = std::make_unique<D2dCanvas>(target, factory_->factory(), fonts_.get(), images_.get());
+    device_ = std::make_unique<D2dDevice>(*canvas_, *fonts_, *images_, dpi_scale());
   } catch (const std::exception&) {
-    // The canvas leaves a target it failed on half drawn, so the frame ends here. EndDraw below
-    // reports the state the target is in, which is what the caller checks for.
-    drawn = E_FAIL;
+    // A target that cannot be drawn on is a failed frame; the session it began is still ended, by
+    // end_frame(), so the surface is usable for the next one.
+    frame_failure_ = frame_status(E_FAIL);
+    return nullptr;
   }
+  return device_.get();
+}
 
+std::int32_t D2dBackend::end_frame() {
+  if (!drawing_) {
+    // No frame in flight: there is nothing left to present, and the surface is left as it is. The
+    // contract is one end_frame() per begin_frame(); a caller that breaks it is answered rather
+    // than left with a backend that cannot paint the next pair.
+    return frame_failure_;
+  }
+  drawing_ = false;
+  // The canvas goes before EndDraw: a page that ended with a layer open has it popped by the canvas
+  // going away, while the session is still open, and EndDraw on a target with a layer still pushed
+  // fails the frame it is ending.
+  canvas_.reset();
+  device_.reset();
   // EndDraw flushes the frame and presents it: there is no Present() of a swap chain here, and a
   // target that has lost its device says so in this result.
-  const HRESULT ended = target->EndDraw();
+  const HRESULT ended = target_->EndDraw();
   if (FAILED(ended)) {
     return frame_status(ended);
   }
-  if (FAILED(drawn)) {
-    return frame_status(drawn);
-  }
-  return 0;
+  return frame_failure_;
 }
 
 bool D2dBackend::lost(std::int32_t status) const noexcept {

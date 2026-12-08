@@ -124,6 +124,10 @@ std::unique_ptr<GdiPlusBackend::GdiPlusSurface> GdiPlusBackend::make_surface(int
 
 void GdiPlusBackend::rebuild_surface() noexcept {
   surface_.reset();
+  // The frame's view of the surface goes with it, for the same reason.
+  canvas_.reset();
+  device_.reset();
+  drawing_ = false;
   if (width_ <= 0 || height_ <= 0) {
     return;
   }
@@ -139,6 +143,9 @@ bool GdiPlusBackend::attach(HWND hwnd, int width_px, int height_px, unsigned dpi
     return false;
   }
   surface_.reset();
+  canvas_.reset();
+  device_.reset();
+  drawing_ = false;
   hwnd_ = hwnd;
   width_ = width_px > 0 ? width_px : 0;
   height_ = height_px > 0 ? height_px : 0;
@@ -153,6 +160,10 @@ bool GdiPlusBackend::attach(HWND hwnd, int width_px, int height_px, unsigned dpi
 
 void GdiPlusBackend::detach() noexcept {
   surface_.reset();
+  // A canvas drawing into a surface that has gone is a call into freed memory.
+  canvas_.reset();
+  device_.reset();
+  drawing_ = false;
   hwnd_ = nullptr;
   width_ = 0;
   height_ = 0;
@@ -180,18 +191,24 @@ bool GdiPlusBackend::resize(int width_px, int height_px, unsigned dpi) {
   return surface_ != nullptr;
 }
 
-std::int32_t GdiPlusBackend::paint(const Frame& frame) {
-  if (hwnd_ == nullptr || width_ <= 0 || height_ <= 0) {
+Device* GdiPlusBackend::begin_frame(int width_px, int height_px, unsigned dpi,
+                                    std::uint32_t background) {
+  frame_failure_ = 0;
+  if (hwnd_ == nullptr || width_px <= 0 || height_px <= 0) {
     // Nothing to present to: a control whose window is gone, or whose client area is empty, has
     // no frame to present and says so the way a frame with nothing on it does.
-    return 0;
+    return nullptr;
   }
+  width_ = width_px;
+  height_ = height_px;
+  dpi_ = dpi != 0 ? dpi : kBaseDpi;
   if (surface_ == nullptr) {
     // A surface GDI+ would not make on the way in is tried again here, the way any other failed
     // build is: a failed frame, never a blank one presented as success.
     rebuild_surface();
     if (surface_ == nullptr) {
-      return status_of(Gdiplus::GenericError);
+      frame_failure_ = status_of(Gdiplus::GenericError);
+      return nullptr;
     }
   }
 
@@ -202,42 +219,56 @@ std::int32_t GdiPlusBackend::paint(const Frame& frame) {
     // background is cleared opaque whatever alpha the frame carries, because the surface is
     // presented with its alpha ignored (the Direct2D target ignores it too): a host that zeroed
     // its options struct would otherwise present nothing, or blend stale content in.
-    status = graphics.Clear(Gdiplus::Color(frame.background_bgra | 0xFF000000u));
+    status = graphics.Clear(Gdiplus::Color(background | 0xFF000000u));
   }
   if (status != Gdiplus::Ok) {
-    return status_of(status);
+    frame_failure_ = status_of(status);
+    return nullptr;
   }
 
   try {
-    // The canvas is a view of this surface and the page's offset, zoom and DPI travel in the
-    // placement rather than on the graphics. It is destroyed before the blit: a page that ends with
-    // a group open has it blended by the canvas going away, while the frame is still being drawn.
-    GdiPlusCanvas canvas(graphics, &fonts_);
-    GdiPlusDevice device(canvas, fonts_, images_, dpi_scale());
-    for (const PagePlacement& page : frame.pages) {
-      // A null page is a slot the caller kept for one it could not lay out, and a zoom no
-      // rasteriser can apply is dropped the same way: the pages around it still paint.
-      if (page.list == nullptr || !(page.scale > 0.0f) || !std::isfinite(page.scale)) {
-        continue;
-      }
-      ofd::paint_page(*page.list, device,
-                      ofd::PagePlacement{page.list, page.x_dip, page.y_dip, page.scale});
-    }
+    // The canvas is a view of this surface and the page's offset, zoom and DPI travel in each
+    // page's placement rather than on the graphics. It is stored -- not a temporary -- because it
+    // is what the caller draws through until end_frame().
+    canvas_ = std::make_unique<GdiPlusCanvas>(graphics, &fonts_);
+    device_ = std::make_unique<GdiPlusDevice>(*canvas_, fonts_, images_, dpi_scale());
   } catch (const std::exception&) {
-    // A canvas allocates a path, a brush and a pen per item and a surface per open group, so a
-    // failure in one leaves the frame half drawn. The frame is the boundary for it -- what escaped
-    // from here would arrive in the host's window procedure -- and a frame that cannot finish
-    // drawing fails instead of presenting what got that far. The Direct2D backend catches the same
-    // way and reports the same generic failure.
-    return status_of(Gdiplus::GenericError);
+    // A surface that cannot be drawn on is a failed frame, and one end_frame() still ends: the
+    // caller's next frame builds the surface again rather than being painted onto a canvas that
+    // does not exist.
+    canvas_.reset();
+    device_.reset();
+    frame_failure_ = status_of(Gdiplus::GenericError);
+    return nullptr;
   }
+  drawing_ = true;
+  return device_.get();
+}
+
+std::int32_t GdiPlusBackend::end_frame() {
+  if (!drawing_) {
+    // No frame in flight: there is nothing left to present, and the surface is left as it is. The
+    // contract is one end_frame() per begin_frame(); a caller that breaks it is answered rather
+    // than left with a backend that cannot paint the next pair.
+    return frame_failure_;
+  }
+  drawing_ = false;
+  // The canvas goes before the blit: a page that ended with a group open has it blended back by the
+  // canvas going away, while the surface it blends into is still there. A canvas allocates a path,
+  // a brush and a pen per item and a surface per open group, so a page that threw partway through
+  // leaves the frame half drawn -- the frame is the boundary for it, and the caller's error is what
+  // says so.
+  canvas_.reset();
+  device_.reset();
 
   const HDC hdc = ::GetDC(hwnd_);
   if (hdc == nullptr) {
     return status_of(Gdiplus::Win32Error);
   }
+  Gdiplus::Status status = Gdiplus::Ok;
   {
-    // One blit is the whole of presenting: the window never shows a frame that is half drawn.
+    // One blit is the whole of presenting: the window shows the buffer as it stands, never the
+    // individual drawing calls as they land.
     Gdiplus::Graphics screen(hdc);
     status = screen.GetLastStatus();
     if (status == Gdiplus::Ok) {

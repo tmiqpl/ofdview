@@ -17,6 +17,8 @@
 
 #include "ofd/display_list.hpp"
 #include "render/backend.hpp"
+#include "render/d2d_canvas.hpp"
+#include "render/d2d_device.hpp"
 #include "render/d2d_factory.hpp"
 #include "render/d2d_fonts.hpp"
 #include "render/d2d_images.hpp"
@@ -37,7 +39,9 @@ class D2dBackend final : public Backend {
   void detach() noexcept override;
   bool resize(int width_px, int height_px, unsigned dpi) override;
 
-  std::int32_t paint(const Frame& frame) override;
+  Device* begin_frame(int width_px, int height_px, unsigned dpi,
+                      std::uint32_t background) override;
+  std::int32_t end_frame() override;
   bool lost(std::int32_t status) const noexcept override;
   void recover() override;
 
@@ -98,6 +102,19 @@ class D2dBackend final : public Backend {
   // The test seams above; false is the production behaviour.
   bool rebuild_fails_for_testing_{false};
   bool target_fails_for_testing_{false};
+  // The frame between begin_frame() and end_frame(): the canvas painting into the target and the
+  // device the caller paints through, made together and dropped by end_frame() -- the canvas first,
+  // because a page that left a layer open has it popped by the canvas going away while the target's
+  // drawing session is still open. Declared last, so both are gone before the target they belong
+  // to. `drawing_` is whether a BeginDraw() is waiting for its EndDraw(): a frame that failed after
+  // it began still has to end, and a frame that never began has nothing to end.
+  std::unique_ptr<D2dCanvas> canvas_;
+  std::unique_ptr<D2dDevice> device_;
+  bool drawing_{false};
+  // The status the first half of the frame failed with, answered by end_frame(): non-zero when the
+  // surface could not be made or repaired, zero otherwise. A frame with nothing to present to is
+  // zero, because it is not a failure.
+  std::int32_t frame_failure_{0};
 };
 
 }  // namespace ofd::render
