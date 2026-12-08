@@ -203,8 +203,8 @@ TEST(paint_page_sets_one_matrix_for_the_page_placement) {
   CHECK(first.kind == RecordingCanvas::Kind::SetMatrix);
   CHECK(near(first.matrix.a, 6.0f, 1e-5f));    // placement.scale * pixels_per_dip
   CHECK(near(first.matrix.d, 6.0f, 1e-5f));
-  CHECK(near(first.matrix.e, 5.0f, 1e-5f));
-  CHECK(near(first.matrix.f, 7.0f, 1e-5f));
+  CHECK(near(first.matrix.e, 30.0f, 1e-5f));   // the offset is scaled with the page (5*6)
+  CHECK(near(first.matrix.f, 42.0f, 1e-5f));   // (7*6), as both backends do it today
 }
 
 TEST(a_path_arrives_with_its_object_matrix_baked_into_the_points) {
@@ -283,7 +283,8 @@ Order of operations for one call: `canvas.set_matrix(page_to_device)` where the 
 offset is zoomed and DPI-scaled exactly as both backends do it today; then walk `items` and translate:
 
 - `PathItem` -- skip when `segs` empty, `!fill && !stroke`, or any coordinate/transform is not
-  finite. Build a `Path` with the item's `transform` folded into every point
+  finite. A stroke is painted only when its scaled width is finite and `> 0` (a zero width, or a
+  degenerate CTM, is no stroke at all -- what both backends already do). Build a `Path` with the item's `transform` folded into every point
   (`Matrix::transform_point`), `fill_rule` from `even_odd`; `stroke_width` is
   `stroke_width_dip * sqrt(|det|)`, every `dash` entry and `dash_offset_dip` multiplied by the same
   factor; `fill`/`stroke` become `Paint`s whose `Shader` is Solid `*item.fill` / `*item.stroke`
