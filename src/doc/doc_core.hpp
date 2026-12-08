@@ -60,6 +60,9 @@ class DocCore {
   ~DocCore();
 
   int page_count() const noexcept;
+  // The package the document was read from. Handed out for what only a test reads of it -- the
+  // entry cache and what it extracted -- and never parsed through again.
+  const Package& package() const noexcept { return package_; }
   // How many pages this document has laid out since it opened. Nothing draws differently for it: it
   // is the one number that says whether a page handle reused the layout it opened with instead of
   // asking the document for the page again.
@@ -85,7 +88,21 @@ class DocCore {
   // The report is the page's whole message: what the schema layer could not read as the standard
   // writes it, and the text that fell back to a system font, in the words the control raises for
   // the same page.
-  const DisplayList& page_list(int index0, std::string* report = nullptr);
+  // `laid_out_now`, when it is not null, says whether this call laid the page out (true) or
+  // answered from the cache (false): the control raises a page's report only for a fresh layout,
+  // which is what makes it one report per page rather than one per frame.
+  const DisplayList& page_list(int index0, std::string* report = nullptr,
+                               bool* laid_out_now = nullptr);
+
+  // The page's box in DIP without laying anything out: the laid-out box when the page is cached,
+  // the `PageArea` Document.xml declares otherwise. Throws std::out_of_range for an index the
+  // document does not have.
+  void page_box_dip(int index0, float* width_dip, float* height_dip) const;
+
+  // Whether the page is among the ones laid out and kept (the cache holds the last three).
+  bool holds_layout(int index0) const noexcept;
+  // Forgets every laid-out page: a test's "lay it out again", with the same store the model uses.
+  void drop_cached_layouts() noexcept;
 
  private:
   DocCore(Package package, ResourceSet resources, SealSet seals);

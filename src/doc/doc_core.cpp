@@ -157,6 +157,28 @@ std::unique_ptr<DocCore> DocCore::open_memory(std::vector<std::byte> bytes) {
 
 int DocCore::page_count() const noexcept { return static_cast<int>(package_.pages().size()); }
 
+void DocCore::page_box_dip(int index0, float* width_dip, float* height_dip) const {
+  if (index0 < 0 || index0 >= page_count()) {
+    throw std::out_of_range("page index out of range");
+  }
+  if (const CachedPage* const cached = cached_page(index0)) {
+    if (cached->list.width_dip > 0.0f && cached->list.height_dip > 0.0f) {
+      *width_dip = cached->list.width_dip;
+      *height_dip = cached->list.height_dip;
+      return;
+    }
+  }
+  // The declared box until the page has been measured: a fit or a page offset that read through a
+  // layout would make opening a long document lay all of it out.
+  const PageInfo& page = package_.pages()[static_cast<std::size_t>(index0)];
+  *width_dip = mm_to_dip(page.width_mm);
+  *height_dip = mm_to_dip(page.height_mm);
+}
+
+bool DocCore::holds_layout(int index0) const noexcept { return cached_page(index0) != nullptr; }
+
+void DocCore::drop_cached_layouts() noexcept { cache_.clear(); }
+
 const DocCore::CachedPage* DocCore::cached_page(int index0) const noexcept {
   for (const CachedPage& cached : cache_) {
     if (cached.index == index0) {
@@ -166,9 +188,12 @@ const DocCore::CachedPage* DocCore::cached_page(int index0) const noexcept {
   return nullptr;
 }
 
-const DisplayList& DocCore::page_list(int index0, std::string* report) {
+const DisplayList& DocCore::page_list(int index0, std::string* report, bool* laid_out_now) {
   if (report != nullptr) {
     report->clear();
+  }
+  if (laid_out_now != nullptr) {
+    *laid_out_now = false;
   }
   if (index0 < 0 || index0 >= page_count()) {
     throw std::out_of_range("page index out of range");
@@ -199,6 +224,9 @@ const DisplayList& DocCore::page_list(int index0, std::string* report) {
   cache_.push_back(CachedPage{index0, std::move(message), std::move(list)});
   if (report != nullptr) {
     *report = cache_.back().report;
+  }
+  if (laid_out_now != nullptr) {
+    *laid_out_now = true;
   }
   return cache_.back().list;
 }

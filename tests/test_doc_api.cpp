@@ -18,6 +18,7 @@
 #include "ofdview/ofd_doc.h"
 #include "ofdview/ofdview.h"
 #include "ofd/page_layout.hpp"
+#include "ofd/units.hpp"
 #include "ofd/package.hpp"
 #include "ofd/resources.hpp"
 #include "ofd_fixture.hpp"
@@ -940,4 +941,51 @@ TEST(doc_open_refuses_without_a_rasteriser_after_the_parse) {
            OFD_E_BACKEND_UNAVAILABLE);
   CHECK(document == nullptr);
   ofd_shutdown();
+}
+
+TEST(doc_page_box_is_declared_until_the_page_is_laid_out) {
+  // Document.xml says 210 x 297, the page's own box says 100 x 50. Reading a box must not cost a
+  // layout: a fit measured over every page of a long document would otherwise lay it all out.
+  const std::vector<std::byte> bytes = page_ofd("0 0 210 297", "0 0 100 50", "");
+  std::unique_ptr<ofd::doc::DocCore> document =
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
+  REQUIRE(document != nullptr);
+
+  float width_dip = 0.0f;
+  float height_dip = 0.0f;
+  document->page_box_dip(0, &width_dip, &height_dip);
+  CHECK(std::fabs(width_dip - ofd::mm_to_dip(210.0f)) < 0.01f);
+  CHECK(std::fabs(height_dip - ofd::mm_to_dip(297.0f)) < 0.01f);
+  CHECK_EQ(document->layout_count(), 0);
+
+  // The page's own box beats the declared one once the content has been measured: it is the box
+  // the paint fills.
+  document->page_list(0);
+  document->page_box_dip(0, &width_dip, &height_dip);
+  CHECK(std::fabs(width_dip - ofd::mm_to_dip(100.0f)) < 0.01f);
+  CHECK(std::fabs(height_dip - ofd::mm_to_dip(50.0f)) < 0.01f);
+
+  CHECK(ofd::test::throws<std::out_of_range>(
+      [&] { document->page_box_dip(1, &width_dip, &height_dip); }));
+}
+
+TEST(doc_page_list_says_when_it_laid_the_page_out) {
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", "");
+  std::unique_ptr<ofd::doc::DocCore> document =
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
+  REQUIRE(document != nullptr);
+
+  bool laid_out_now = false;
+  document->page_list(0, nullptr, &laid_out_now);
+  CHECK(laid_out_now);
+  document->page_list(0, nullptr, &laid_out_now);
+  CHECK(!laid_out_now);
+  CHECK(document->holds_layout(0));
+
+  // What a host clears when it wants the page laid out again -- the seam the control's tests read
+  // instead of the cache they used to own.
+  document->drop_cached_layouts();
+  CHECK(!document->holds_layout(0));
+  document->page_list(0, nullptr, &laid_out_now);
+  CHECK(laid_out_now);
 }
