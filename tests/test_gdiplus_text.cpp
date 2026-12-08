@@ -1,8 +1,15 @@
-// Tests for the text half of the GDI+ backend: embedded fonts read out of memory, the chain a run's
-// family is resolved through, and where each character lands. Every pixel test draws a hand-built
-// display list and reads the ink back, so the assertions describe what a reader of the page sees --
-// there is ink, the advances move the glyphs, the size changes the height -- and never a glyph's
-// shape, because a font update must not break the build.
+// Tests for the text half of the GDI+ backend: embedded fonts read out of memory, the faces a run's
+// family is resolved to, and where each character lands. Every pixel test draws a hand-built display
+// list and reads the ink back, so the assertions describe what a reader of the page sees -- there is
+// ink, the advances move the glyphs, the size changes the height -- and never a glyph's shape,
+// because a font update must not break the build.
+//
+// A run's faces and advances are settled by ofd::shape_run -- the one consumer of a FontLibrary --
+// so a case asserts what a page would be drawn with and not an implementation detail of its own. A
+// run's advances are one value per character with `advances_are_absolute` set, which is what the
+// layout writes; a hand-built list that wants a character measured leaves the list short -- or empty
+// -- and the flag false. The old spelling for "measure this one" was a NaN in the list, which the
+// shaper now treats as damage and drops that glyph for.
 
 #include <cmath>
 #include <cstddef>
@@ -10,15 +17,18 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "ofd/display_list.hpp"
+#include "ofd/text_shape.hpp"
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
 #include "render/backend.hpp"
+#include "render/fonts.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
 #include "render/gdiplus/gdiplus_fonts.hpp"
 #include "test_framework.hpp"
@@ -27,9 +37,13 @@ namespace {
 
 using ofd::DisplayList;
 using ofd::GlyphRunItem;
+using ofd::ShapedRun;
 using ofd::render::BackendKind;
+using ofd::render::FontRequest;
 using ofd::render::GdiPlusBackend;
-using ofd::render::GdiPlusFonts;
+using ofd::render::GdiPlusFontLibrary;
+using ofd::render::GdiPlusTypeface;
+using ofd::render::Typeface;
 using ofd::test::Bitmap;
 using ofd::test::read_installed_font;
 using ofd::test::render_page_with;
@@ -152,17 +166,22 @@ Bitmap render_with(GdiPlusBackend& backend, const DisplayList& list, float scale
   return out;
 }
 
-// The family name a face was resolved to, so a test can say which face the chain answered with.
-std::wstring family_of(Gdiplus::Font* face) {
-  Gdiplus::FontFamily family;
-  if (face == nullptr || face->GetFamily(&family) != Gdiplus::Ok) {
-    return {};
-  }
-  WCHAR name[LF_FACESIZE]{};
-  if (family.GetFamilyName(name) != Gdiplus::Ok) {
-    return {};
-  }
-  return std::wstring(name);
+// The request a run is shaped with: the same family, weight and slant the shaper builds from an
+// item, so a case asks the library what the page asks it.
+FontRequest request_of(const GlyphRunItem& run) {
+  FontRequest request;
+  request.family = run.font_family;
+  request.bold = run.bold;
+  request.italic = run.italic;
+  request.weight = run.weight;
+  request.serif = run.serif;
+  request.fixed_width = run.fixed_width;
+  return request;
+}
+
+// The face a shaped run opens with, or null when nothing could be drawn with it.
+const Typeface* first_face_of(const ShapedRun& shaped) {
+  return shaped.segments.empty() ? nullptr : shaped.segments.front().face;
 }
 
 // A big-endian 16-bit field of an sfnt file.
@@ -282,24 +301,25 @@ std::vector<std::byte> make_gdi_refused_font(const std::vector<std::byte>& font,
   return bytes;
 }
 
-// A store that holds `bytes` as `family`, retried until the registration takes. GDI+ answers Ok and
-// adds no family often enough to matter -- measured at roughly one attempt in five once the process
-// has taken a few faces, and occasionally for a face it has never seen -- so a test that asserts the
-// store *holds* a document's file has to let the store try again. The store itself retries too; this
-// is the test being explicit that what it pins is what a registration that took looks like, not
-// GDI+'s mood.
-std::unique_ptr<GdiPlusFonts> store_holding(std::string_view family,
-                                            const std::vector<std::byte>& bytes,
-                                            const GlyphRunItem& run, bool glyphs_are_explicit,
-                                            std::size_t index = 0) {
+// A library that holds `bytes` as `family` and draws `run` with it, retried until the registration
+// takes. GDI+ answers Ok and adds no family often enough to matter -- measured at roughly one
+// attempt in five once the process has taken a few faces, and occasionally for a face it has never
+// seen -- so a test that asserts the library *holds* a document's file has to let it try again. The
+// library retries too; this is the test being explicit that what it pins is what a registration that
+// took looks like, not GDI+'s mood.
+std::unique_ptr<GdiPlusFontLibrary> library_holding(const std::vector<std::byte>& bytes,
+                                                    std::string_view family,
+                                                    const GlyphRunItem& run,
+                                                    std::size_t index = 0) {
   constexpr int kAttempts = 32;
   for (int attempt = 0; attempt < kAttempts; ++attempt) {
-    auto store = std::make_unique<GdiPlusFonts>();
-    store->add_embedded(family, bytes, index);
-    bool fell_back = true;
-    if (store->face_for(run, run.utf8, &fell_back, glyphs_are_explicit) != nullptr && !fell_back &&
-        store->degraded_count() == std::size_t{0}) {
-      return store;
+    auto library = std::make_unique<GdiPlusFontLibrary>();
+    if (library->from_memory(bytes, family, index) == nullptr) {
+      continue;
+    }
+    const ShapedRun shaped = ofd::shape_run(run, *library);
+    if (first_face_of(shaped) != nullptr && shaped.degraded == 0) {
+      return library;
     }
   }
   return nullptr;
@@ -342,11 +362,11 @@ TEST(gdiplus_text_draws_ink) {
   const Bounds box = ink_bounds(bitmap);
   REQUIRE(!box.empty());
   // The run starts at its origin and sits on its baseline: ink from x=10, above y=60 and not below it.
-  // GDI+ insets a glyph by a sixth of the em inside the box it lays it out in, so the first character's
-  // left edge is the origin plus that inset and its own side bearing -- a renderer that left the inset
-  // in would start the run four pixels further right at this size, which is what the narrow left bound
-  // is for. The baseline is pinned the same way: without the face's ascent the ink would sit a line
-  // lower, and the run would be drawn from the top of its cell rather than from its baseline.
+  // A glyph is drawn at its own origin now, not inside the padded box DrawString lays a string out
+  // in, so the first character's left edge is the origin plus its own side bearing -- which is what
+  // the narrow left bound pins: a renderer that still carried that sixth-of-an-em inset would start
+  // the run four pixels further right at this size. The baseline is pinned the same way: a run laid
+  // out from the top of its cell rather than from its baseline would sit a line lower.
   CHECK(box.left >= 9);
   CHECK(box.left <= 12);
   CHECK(box.bottom <= 60);
@@ -414,24 +434,50 @@ TEST(gdiplus_text_slants_a_family_that_has_no_italic_face) {
   REQUIRE(!slanted_box.empty());
   CHECK(slanted_box.right > upright_box.right + 3);
   CHECK(std::abs(slanted_box.left - upright_box.left) <= 4);
+
+  // The library asks the file's own collection for the request's style, so the face an exact-file
+  // run is drawn with is slanted too rather than the subset's upright face: GDI+ moves the glyph to
+  // a Font made with the italic style, which is what synthesises the slant.
+  ensure_gdiplus_started();
+  GdiPlusFontLibrary library;
+  REQUIRE(library.from_memory(font, "Upright Only", 0) != nullptr);
+  const auto* const upright_face =
+      dynamic_cast<const GdiPlusTypeface*>(library.embedded(0, FontRequest{}));
+  REQUIRE(upright_face != nullptr);
+  const auto* const slanted_face =
+      dynamic_cast<const GdiPlusTypeface*>(library.embedded(0, request_of(slanted)));
+  REQUIRE(slanted_face != nullptr);
+  CHECK_EQ(upright_face->style(), 0);
+  CHECK((slanted_face->style() & Gdiplus::FontStyleItalic) != 0);
+  REQUIRE(slanted_face->font_at(80.0f) != nullptr);
+  CHECK((slanted_face->font_at(80.0f)->GetStyle() & Gdiplus::FontStyleItalic) != 0);
 }
 
 TEST(gdiplus_text_stands_in_a_fixed_width_face_for_a_missing_family) {
   // 表 44's `FixedWidth` is what a stand-in has to match: the document set an amount column in a
   // monospaced face, so a proportional substitute breaks the alignment the column depends on.
   ensure_gdiplus_started();
-  GdiPlusFonts store;
+  GdiPlusFontLibrary library;
   GlyphRunItem run = text_run("1234", 16.0f, 10.0f, 40.0f);
   run.font_family = "NoSuchFontXYZ";
   run.fixed_width = true;
 
-  bool fell_back = false;
-  Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
+  // The name the document wrote is not installed, and the shape it declared is what stands in: the
+  // library answers the request with a face of that shape, and the run is drawn in that face rather
+  // than in whatever lies further down the chain.
+  //
+  // A stand-in chosen for the shape a resource declares is not a degradation the shaper counts: the
+  // library picks it in `match` (render/fonts.hpp -- the caller decides what a run in a family this
+  // machine does not have falls back to), so the shaper never walks its chain for such a run. The
+  // old store reported `fell_back` here because that walk was its own; the shaper's own answer is
+  // what pins the same thing now.
+  const Typeface* const face = library.match(request_of(run));
   REQUIRE(face != nullptr);
-  CHECK(fell_back);
-  const std::wstring family = family_of(face);
-  CHECK(family == std::wstring(L"Consolas") || family == std::wstring(L"Courier New") ||
-        family == std::wstring(L"Lucida Console"));
+  const std::string family(face->family());
+  CHECK(family == "Consolas" || family == "Courier New" || family == "Lucida Console");
+  const ShapedRun shaped = ofd::shape_run(run, library);
+  CHECK(first_face_of(shaped) == face);
+  CHECK_EQ(shaped.degraded, 0);
 }
 
 TEST(gdiplus_text_dashes_the_pen_a_hollow_run_asks_for) {
@@ -505,33 +551,31 @@ TEST(gdiplus_text_advances_are_respected) {
   CHECK(box_b.width() > box_a.width() + 30);
 
   // 表 46: a DeltaX of 0 is the offset the document wrote -- the glyph sits on top of the one
-  // before it, which is how a stamp overprints. Only an advance that is not a number at all (and
-  // an empty list, which is the same thing for every character) asks the font to measure.
+  // before it, which is how a stamp overprints. A list that stops before a character asks the face
+  // to measure that character instead, which is the display list's own spelling: an empty or short
+  // `advances_dip` and `advances_are_absolute` false. The old spelling for "measure this one" was a
+  // NaN in the list, and the shaper now reads a non-finite advance as damage and drops that glyph,
+  // so a run of them paints nothing at all -- which is what the case below pins.
   run.advances_dip = {0.0f, 0.0f, 0.0f};
   DisplayList zeroed = canvas();
   zeroed.items.push_back(run);
+  run.advances_dip.clear();
+  DisplayList measured = canvas();
+  measured.items.push_back(run);
+
+  const Bounds box_zeroed = ink_bounds(render_page_with(BackendKind::GdiPlus, zeroed, 2.0f));
+  const Bounds box_measured = ink_bounds(render_page_with(BackendKind::GdiPlus, measured, 2.0f));
+  REQUIRE(!box_zeroed.empty());
+  REQUIRE(!box_measured.empty());
+  // Three glyphs in one place are one glyph wide; measured, the run is three.
+  CHECK(box_zeroed.width() < box_measured.width() - 20);
+
   run.advances_dip = {std::numeric_limits<float>::quiet_NaN(),
                       std::numeric_limits<float>::quiet_NaN(),
                       std::numeric_limits<float>::quiet_NaN()};
-  DisplayList unmeasured = canvas();
-  unmeasured.items.push_back(run);
-  run.advances_dip.clear();
-  DisplayList unreported = canvas();
-  unreported.items.push_back(run);
-
-  const Bounds box_zeroed = ink_bounds(render_page_with(BackendKind::GdiPlus, zeroed, 2.0f));
-  const Bounds box_unmeasured = ink_bounds(render_page_with(BackendKind::GdiPlus, unmeasured, 2.0f));
-  const Bounds box_unreported =
-      ink_bounds(render_page_with(BackendKind::GdiPlus, unreported, 2.0f));
-  REQUIRE(!box_zeroed.empty());
-  REQUIRE(!box_unmeasured.empty());
-  REQUIRE(!box_unreported.empty());
-  // Three glyphs in one place are one glyph wide; measured, the run is three.
-  CHECK(box_zeroed.width() < box_unmeasured.width() - 20);
-  CHECK_EQ(box_unmeasured.left, box_unreported.left);
-  CHECK_EQ(box_unmeasured.top, box_unreported.top);
-  CHECK_EQ(box_unmeasured.right, box_unreported.right);
-  CHECK_EQ(box_unmeasured.bottom, box_unreported.bottom);
+  DisplayList damaged = canvas();
+  damaged.items.push_back(run);
+  CHECK_EQ(count_ink(render_page_with(BackendKind::GdiPlus, damaged, 2.0f)), 0);
 }
 
 TEST(gdiplus_text_measured_advance_survives_page_scale) {
@@ -540,8 +584,10 @@ TEST(gdiplus_text_measured_advance_survives_page_scale) {
   // honoured the world transform -- would return an advance already multiplied by the page scale, and
   // every advance would then be multiplied a second time: the run at scale 2 would be four times as
   // wide as the one at scale 1 rather than twice.
+  // A hand-built list asks for a measurement the way the display list does: no advance written at
+  // all, and `advances_are_absolute` false -- a written 0 is a position, not a request to measure.
   GlyphRunItem run = text_run("WWW", 16.0f, 0.0f, 60.0f);
-  run.advances_dip = {0.0f, 0.0f, 0.0f};
+  run.advances_dip.clear();
   DisplayList list = canvas();
   list.items.push_back(run);
 
@@ -613,17 +659,18 @@ TEST(gdiplus_text_embedded_font_renders) {
   CHECK(box.bottom <= 61);
 
   // Ink alone cannot tell the embedded collection from the fallback chain, which answers for an
-  // unknown family as well -- and answers for it by drawing tofu, which is ink too. The store
+  // unknown family as well -- and answers for it by drawing tofu, which is ink too. The library
   // resolving the family to the face the file carries, without falling back and without counting a
   // degradation, is what proves the font was registered and used.
   ensure_gdiplus_started();
-  const std::unique_ptr<GdiPlusFonts> store = store_holding(family, font, run, false);
-  REQUIRE(store != nullptr);
-  bool fell_back = true;
-  Gdiplus::Font* const face = store->face_for(run, run.utf8, &fell_back);
+  const std::unique_ptr<GdiPlusFontLibrary> library = library_holding(font, family, run);
+  REQUIRE(library != nullptr);
+  const ShapedRun shaped = ofd::shape_run(run, *library);
+  const Typeface* const face = first_face_of(shaped);
   REQUIRE(face != nullptr);
-  CHECK(!fell_back);
-  CHECK_EQ(store->degraded_count(), std::size_t{0});
+  CHECK_EQ(shaped.degraded, 0);
+  // The file the run names is what answered, not a system family of the same spelling.
+  CHECK(face == library->embedded(0, request_of(run)));
 
   // Repainting the same page registers the same font again, which must leave the same picture
   // instead of stacking up a second collection.
@@ -656,15 +703,15 @@ TEST(gdiplus_text_covered_embedded_face_is_used) {
   run.font_family = family;
   run.embedded_font = 0;
 
-  const std::unique_ptr<GdiPlusFonts> store = store_holding(family, font, run, false);
-  REQUIRE(store != nullptr);
-  bool fell_back = true;
-  Gdiplus::Font* const face = store->face_for(run, run.utf8, &fell_back);
+  const std::unique_ptr<GdiPlusFontLibrary> library = library_holding(font, family, run);
+  REQUIRE(library != nullptr);
+  const Typeface* const face = library->embedded(0, request_of(run));
   REQUIRE(face != nullptr);
-  // The document's face answered: a check that could not see an embedded font, or that asked a
-  // substitute about it, would have rejected this one and moved down the chain.
-  CHECK(!fell_back);
-  CHECK_EQ(store->degraded_count(), std::size_t{0});
+  // The document's face answered: the shaper's own answer, with nothing counted, is what says the
+  // registration was found and used.
+  const ShapedRun shaped = ofd::shape_run(run, *library);
+  CHECK(first_face_of(shaped) == face);
+  CHECK_EQ(shaped.degraded, 0);
 
   DisplayList list = canvas();
   list.embedded_fonts.push_back(ofd::EmbeddedFont{family, font});
@@ -672,12 +719,17 @@ TEST(gdiplus_text_covered_embedded_face_is_used) {
   CHECK(count_ink(render_page_with(BackendKind::GdiPlus, list, 1.0f)) > 200);
 
   // And the answer came from the registration rather than from a system font that happened to match:
-  // with the registration dropped, the same family is unknown and the chain answers for it.
-  store->reset();
-  fell_back = false;
-  REQUIRE(store->face_for(run, run.utf8, &fell_back) != nullptr);
-  CHECK(fell_back);
-  CHECK(store->degraded_count() > std::size_t{0});
+  // with the registration dropped, the same family is unknown and the chain answers for it. The
+  // face itself goes with the registration -- a reset drops the Typefaces the library owned -- so
+  // what is compared is the family it reported, and never its address, which a face made afterwards
+  // can reuse.
+  const std::string embedded_family(face->family());
+  library->reset();
+  CHECK(library->embedded(0, request_of(run)) == nullptr);
+  const ShapedRun after_reset = ofd::shape_run(run, *library);
+  REQUIRE(first_face_of(after_reset) != nullptr);
+  CHECK(std::string(first_face_of(after_reset)->family()) != embedded_family);
+  CHECK(after_reset.degraded > 0);
 }
 
 TEST(gdiplus_fonts_a_refused_file_is_decided_once) {
@@ -691,22 +743,22 @@ TEST(gdiplus_fonts_a_refused_file_is_decided_once) {
   run.font_family = family;
   run.embedded_font = 0;
 
-  GdiPlusFonts store;
-  store.add_embedded(family, junk, 0);
-  CHECK_EQ(store.decided_files_for_testing(), std::size_t{1});
-  bool fell_back = false;
-  Gdiplus::Font* const first = store.face_for(run, run.utf8, &fell_back);
-  REQUIRE(first != nullptr);
-  CHECK(fell_back);  // the chain answered: the file drew nothing
-  const std::size_t degraded = store.degraded_count();
+  GdiPlusFontLibrary library;
+  CHECK(library.from_memory(junk, family, 0) == nullptr);
+  CHECK_EQ(library.decided_files_for_testing(), std::size_t{1});
+  const ShapedRun first = ofd::shape_run(run, library);
+  const Typeface* const first_face = first_face_of(first);
+  REQUIRE(first_face != nullptr);
+  CHECK(first.degraded > 0);  // the chain answered: the file drew nothing
+  CHECK(library.embedded(0, request_of(run)) == nullptr);
 
-  // Offered again -- a repaint of the same page: no second decision, no different face. The count
-  // grows by one because it counts runs, and this is a second run drawn by the chain.
-  store.add_embedded(family, junk, 0);
-  CHECK_EQ(store.decided_files_for_testing(), std::size_t{1});
-  CHECK(store.face_for(run, run.utf8, &fell_back) == first);
-  CHECK(fell_back);
-  CHECK_EQ(store.degraded_count(), degraded + 1);
+  // Offered again -- a repaint of the same page: no second decision, no different face, and the
+  // same count, because the same file was refused for the same run.
+  CHECK(library.from_memory(junk, family, 0) == nullptr);
+  CHECK_EQ(library.decided_files_for_testing(), std::size_t{1});
+  const ShapedRun again = ofd::shape_run(run, library);
+  CHECK(first_face_of(again) == first_face);
+  CHECK_EQ(again.degraded, first.degraded);
 }
 
 TEST(gdiplus_text_glyph_less_embedded_subset_falls_back) {
@@ -732,16 +784,16 @@ TEST(gdiplus_text_glyph_less_embedded_subset_falls_back) {
     run.font_family = family;
     run.embedded_font = 0;
 
-    GdiPlusFonts store;
-    store.add_embedded(family, bytes, 0);
-    bool fell_back = false;
-    Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
+    GdiPlusFontLibrary library;
+    static_cast<void>(library.from_memory(bytes, family, 0));
+    const ShapedRun shaped = ofd::shape_run(run, library);
 
     DisplayList list = canvas();
     list.embedded_fonts.push_back(ofd::EmbeddedFont{family, bytes});
     list.items.push_back(run);
     const Bitmap bitmap = render_page_with(BackendKind::GdiPlus, list, 1.0f);
-    return Answer{face != nullptr, fell_back, store.degraded_count(), count_ink(bitmap)};
+    return Answer{!shaped.segments.empty(), shaped.degraded > 0,
+                  static_cast<std::size_t>(shaped.degraded), count_ink(bitmap)};
   };
 
   // This fixture is a file GDI+ does not register as a family at all -- a collection that is handed it
@@ -808,19 +860,16 @@ TEST(gdiplus_text_draws_a_nameless_subset_by_glyph_index) {
   run.advances_dip = {40.0f};
   run.advances_are_absolute = true;
 
-  GdiPlusFonts store;
-  store.add_embedded(run.font_family, font, 0);
-  bool fell_back = false;
-  bool exact_file = false;
-  Gdiplus::Font* const face =
-      store.face_for(run, run.utf8, &fell_back, /*glyphs_are_explicit=*/true, &exact_file);
+  GdiPlusFontLibrary library;
+  REQUIRE(library.from_memory(font, run.font_family, 0) != nullptr);
+  const Typeface* const face = library.embedded(0, request_of(run));
   REQUIRE(face != nullptr);
   // The document's own file answered, not a substitute, and nothing was counted as degraded.
-  CHECK(exact_file);
-  CHECK(!fell_back);
-  CHECK_EQ(store.degraded_count(), std::size_t{0});
+  const ShapedRun shaped = ofd::shape_run(run, library);
+  CHECK(first_face_of(shaped) == face);
+  CHECK_EQ(shaped.degraded, 0);
   // A family GDI+ added but cannot measure would leave the run with nowhere to sit.
-  CHECK(store.ascent_dip(face) > 20.0f);
+  CHECK(face->metrics(40.0f).ascent > 20.0f);
 
   DisplayList list = canvas();
   list.embedded_fonts.push_back(ofd::EmbeddedFont{run.font_family, font});
@@ -847,17 +896,18 @@ TEST(gdiplus_text_missing_glyphs_fall_back) {
   // the coverage check the run would be drawn as tofu in the face the document asked for; the chain
   // has to move to a face that maps every character, and say that it did.
   ensure_gdiplus_started();
-  GdiPlusFonts store;
+  GdiPlusFontLibrary library;
   GlyphRunItem run = text_run("\xE4\xB8\xAD\xE6\x96\x87", 24.0f, 10.0f, 60.0f);  // U+4E2D U+6587
   run.font_family = "Consolas";  // installed, and Latin-only
 
-  bool fell_back = false;
-  Gdiplus::Font* const face = store.face_for(run, run.utf8, &fell_back);
+  const ShapedRun shaped = ofd::shape_run(run, library);
+  const Typeface* const face = first_face_of(shaped);
   REQUIRE(face != nullptr);
-  CHECK(fell_back);
-  CHECK(store.degraded_count() > std::size_t{0});
+  CHECK(shaped.degraded > 0);
   // The face that answered is not the one the run asked for.
-  CHECK(family_of(face) != std::wstring(L"Consolas"));
+  CHECK(face->family() != std::string("Consolas"));
+  // And it really maps the characters, which is the difference between the run and two boxes.
+  CHECK(face->has_glyph(0x4E2D));
 
   // And the run paints: the page keeps its text rather than losing it to a missing face.
   DisplayList list = canvas();
@@ -935,45 +985,47 @@ TEST(gdiplus_text_survives_reset_document) {
   };
 
   {
-    GdiPlusFonts store;
-    store.add_embedded(store_family, store_font, 0);
-    bool fell_back = true;
-    REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
+    GdiPlusFontLibrary library;
+    REQUIRE(library.from_memory(store_font, store_family, 0) != nullptr);
+    const ShapedRun shaped = ofd::shape_run(run_of(store_family), library);
+    REQUIRE(first_face_of(shaped) != nullptr);
     // The document's face when GDI+ takes the bytes, the chain's face when it does not; the count says
     // which, and the run is drawn either way.
-    CHECK_EQ(fell_back, store.degraded_count() > std::size_t{0});
+    CHECK_EQ(first_face_of(shaped) == library.embedded(0, request_of(run_of(store_family))),
+             shaped.degraded == 0);
 
     // Dropped, not merely forgotten: the family is unknown again, so the chain answers for it and the
     // run is counted -- which is also the check that nothing was left pointing at the destroyed
     // collection.
-    store.reset();
-    CHECK_EQ(store.degraded_count(), std::size_t{0});
-    fell_back = false;
-    REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
-    CHECK(fell_back);
-    CHECK(store.degraded_count() > std::size_t{0});
+    library.reset();
+    CHECK(library.embedded(0, FontRequest{}) == nullptr);
+    const ShapedRun gone = ofd::shape_run(run_of(store_family), library);
+    REQUIRE(first_face_of(gone) != nullptr);
+    CHECK(gone.degraded > 0);
 
     // The next document's font registers like the first one did, with nothing left of the first.
-    store.reset();
-    store.add_embedded(next_family, next_font, 0);
-    fell_back = true;
-    REQUIRE(store.face_for(run_of(next_family), "WWW", &fell_back) != nullptr);
-    CHECK_EQ(fell_back, store.degraded_count() > std::size_t{0});
+    library.reset();
+    REQUIRE(library.from_memory(next_font, next_family, 0) != nullptr);
+    const ShapedRun next = ofd::shape_run(run_of(next_family), library);
+    REQUIRE(first_face_of(next) != nullptr);
+    CHECK_EQ(first_face_of(next) == library.embedded(0, request_of(run_of(next_family))),
+             next.degraded == 0);
   }
 
   // Registering a family again after a reset still draws, whether or not GDI+ adds the family a second
-  // time. The second add is what the store is asked about here: render_page_with builds a backend of
-  // its own, so its page says nothing about this store's state.
+  // time. The second registration is what the library is asked about here: render_page_with builds a
+  // backend of its own, so its page says nothing about this library's state.
   {
-    GdiPlusFonts store;
-    store.add_embedded(store_family, store_font, 0);
-    store.reset();
-    store.add_embedded(store_family, store_font, 0);
-    bool fell_back = true;
-    REQUIRE(store.face_for(run_of(store_family), "WWW", &fell_back) != nullptr);
+    GdiPlusFontLibrary library;
+    static_cast<void>(library.from_memory(store_font, store_family, 0));
+    library.reset();
+    REQUIRE(library.from_memory(store_font, store_family, 0) != nullptr);
+    const ShapedRun shaped = ofd::shape_run(run_of(store_family), library);
+    REQUIRE(first_face_of(shaped) != nullptr);
     // The document's face when GDI+ takes the bytes a second time, the chain's when it does not; the
     // count says which, and the run is drawn either way.
-    CHECK_EQ(fell_back, store.degraded_count() > std::size_t{0});
+    CHECK_EQ(first_face_of(shaped) == library.embedded(0, request_of(run_of(store_family))),
+             shaped.degraded == 0);
     // A process that has registered a good many embedded fonts is one where GDI+ sometimes declines a
     // draw for a face it has just taken; the store's own answers above are this test's subject.
     if (count_ink(render_page_with(BackendKind::GdiPlus, page_of(store_family, store_font),
@@ -1067,31 +1119,38 @@ TEST(gdiplus_glyph_indices_answer_with_the_run_s_own_file) {
   run.embedded_font = 0;
   run.glyph_ids = {1, 2};
 
-  const std::unique_ptr<GdiPlusFonts> store = store_holding(family, font, run, true);
-  REQUIRE(store != nullptr);
-
-  bool fell_back = true;
-  bool exact_file = false;
-  Gdiplus::Font* const face =
-      store->face_for(run, run.utf8, &fell_back, /*glyphs_are_explicit=*/true, &exact_file);
+  const std::unique_ptr<GdiPlusFontLibrary> library = library_holding(font, family, run);
+  REQUIRE(library != nullptr);
+  const Typeface* const face = library->embedded(0, request_of(run));
   REQUIRE(face != nullptr);
-  CHECK(exact_file);
-  CHECK(!fell_back);
+  // The run's glyph indices are drawn with the file the run names, and nothing is counted as
+  // degraded: any other face would put those indices on the wrong outlines.
+  const ShapedRun shaped = ofd::shape_run(run, *library);
+  REQUIRE(first_face_of(shaped) == face);
+  CHECK_EQ(shaped.degraded, 0);
+  REQUIRE(shaped.segments.front().glyphs.size() == 2);
+  CHECK_EQ(static_cast<int>(shaped.segments.front().glyphs[0]), 1);
 
   // The same file on the next paint, not a second registration of it.
-  bool again_exact = false;
-  REQUIRE(store->face_for(run, run.utf8, &fell_back, true, &again_exact) == face);
-  CHECK(again_exact);
+  REQUIRE(library->from_memory(font, family, 0) != nullptr);
+  CHECK(library->embedded(0, request_of(run)) == face);
+  CHECK(first_face_of(ofd::shape_run(run, *library)) == face);
 
-  // Slot zero on the next page names a different (unloadable) subset. Never draw its
-  // glyph indices through the previous page's file, even when the family names match.
+  // Slot zero on the next page names a different (unloadable) subset. Never draw its glyph indices
+  // through the previous page's file, even when the family names match.
   const std::vector<std::byte> refused;
-  store->add_embedded(family, refused, 0);
-  REQUIRE(store->face_for(run, run.utf8, &fell_back, true, &again_exact) != nullptr);
-  CHECK(!again_exact);
-  store->add_embedded(family, font, 0);
-  CHECK(store->face_for(run, run.utf8, &fell_back, true, &again_exact) == face);
-  CHECK(again_exact);
+  CHECK(library->from_memory(refused, family, 0) == nullptr);
+  CHECK(library->embedded(0, request_of(run)) == nullptr);
+  const ShapedRun replaced = ofd::shape_run(run, *library);
+  REQUIRE(first_face_of(replaced) != nullptr);
+  CHECK(first_face_of(replaced) != face);
+  CHECK(replaced.degraded > 0);
+
+  // The page's own file again, and the run is drawn with it once more.
+  REQUIRE(library->from_memory(font, family, 0) != nullptr);
+  const Typeface* const again = library->embedded(0, request_of(run));
+  REQUIRE(again != nullptr);
+  CHECK(first_face_of(ofd::shape_run(run, *library)) == again);
 }
 
 TEST(gdiplus_hollow_text_strokes_the_outline_instead_of_filling) {
@@ -1122,3 +1181,10 @@ TEST(gdiplus_hollow_text_strokes_the_outline_instead_of_filling) {
   CHECK(std::abs(filled_box.top - hollow_box.top) <= 3);
   CHECK(std::abs(filled_box.bottom - hollow_box.bottom) <= 3);
 }
+
+
+
+
+
+
+

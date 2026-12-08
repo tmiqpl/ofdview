@@ -63,9 +63,10 @@ add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.c
                                     src/render/d2d_device.cpp src/render/d2d_fonts.cpp
                                     src/render/d2d_images.cpp
                                     src/render/gdiplus/gdiplus_backend.cpp
+                                    src/render/gdiplus/gdiplus_canvas.cpp
+                                    src/render/gdiplus/gdiplus_device.cpp
                                     src/render/gdiplus/gdiplus_images.cpp
                                     src/render/gdiplus/gdiplus_fonts.cpp
-                                    src/render/gdiplus/gdiplus_renderer.cpp
                                     src/doc/doc_core.cpp
                                     src/view/view.cpp src/api/ofdview_api.cpp
                                     src/api/ofd_doc_api.cpp)
@@ -144,7 +145,8 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_gdiplus_text.cpp tests/test_font_name.cpp
                            tests/test_no_d3d_imports.cpp tests/test_doc_api.cpp
                            tests/test_canvas_path.cpp tests/test_paint_page.cpp
-                           tests/test_d2d_canvas.cpp tests/test_text_shape.cpp
+                           tests/test_d2d_canvas.cpp tests/test_gdiplus_canvas.cpp
+                           tests/test_text_shape.cpp
                            tests/test_outline.cpp tests/test_view_outline.cpp
                            tests/test_exports.cpp
                            tests/doc_header_is_c.c)

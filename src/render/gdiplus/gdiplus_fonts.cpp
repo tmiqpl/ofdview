@@ -1,32 +1,29 @@
 #include "render/gdiplus/gdiplus_fonts.hpp"
 
-#include "render/font_name.hpp"
-#include "render/font_style.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <string>
 #include <utility>
 
+#include "render/font_name.hpp"
+#include "render/font_style.hpp"
+
 namespace ofd::render {
 namespace {
 
-// The families tried when the one the document asked for cannot draw the run, in order. A document
-// whose font went missing is far more likely to be Chinese than not, so the Chinese faces come first
-// and a Latin face last, where something always answers. The chain is fixed rather than discovered:
-// GDI+ has no system fallback service to ask, and a list this short is what the check below can walk
-// on every run without costing the frame.
+// The families tried when the one the document asked for cannot draw the character, in order. A
+// document whose font went missing is far more likely to be Chinese than not, so the Chinese faces
+// come first and a Latin face last, where something always answers. The chain is fixed rather than
+// discovered: GDI+ has no system fallback service to ask, and a list this short is what the check
+// below can walk per character without costing the frame.
 constexpr const wchar_t* kFallbackFamilies[] = {L"Microsoft YaHei", L"SimSun", L"Segoe UI"};
 
-// The height a candidate face is selected at when its coverage is checked. Which characters a font
-// maps does not depend on the height, and a page's largest size would only make the check dearer.
-constexpr int kCheckFontHeight = 12;
-
-// How many (family, text) coverage answers are kept. A repaint of the same page asks the same
-// questions; a document with more distinct runs than this re-asks the rest, which is why the cache is
-// a repaint accelerator and not a store.
-constexpr std::size_t kMaxCoverageEntries = 4096;
+// The height a face is selected at when GDI is asked about one of its glyphs. An outline, an
+// advance and a character map do not depend on the height, so one height serves every size a page
+// asks for and each answer is scaled out of it: large enough that a design unit is no longer lost
+// to the integer a GDI metric is, and small enough that an outline's buffer stays modest.
+constexpr int kMeasureHeight = 1024;
 
 // What GetGlyphIndicesW writes for a character the selected font has no glyph for.
 constexpr WORD kNoGlyph = 0xFFFF;
@@ -51,8 +48,9 @@ bool equals_icase(std::string_view a, std::string_view b) {
   return true;
 }
 
-// Two family names spelled the same way but for case are one family, and a name written in Chinese is
-// compared as written: the ordinal comparison is what a font table's own names are, not a locale's.
+// Two family names spelled the same way but for case are one family, and a name written in Chinese
+// is compared as written: the ordinal comparison is what a font table's own names are, not a
+// locale's.
 bool equals_icase(std::wstring_view a, std::wstring_view b) {
   if (a.size() != b.size()) {
     return false;
@@ -64,11 +62,10 @@ bool equals_icase(std::wstring_view a, std::wstring_view b) {
                                 static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
 }
 
-}  // namespace
-
-RunText decode_run_text(std::string_view utf8) {
-  RunText decoded;
-  decoded.starts.push_back(0);
+// A family name as UTF-16, which is what every GDI and GDI+ call takes. A name the document wrote
+// in a script outside the basic plane is two units, like any other character of it.
+std::wstring widen(std::string_view utf8) {
+  std::wstring wide;
   const auto* bytes = reinterpret_cast<const unsigned char*>(utf8.data());
   std::size_t i = 0;
   while (i < utf8.size()) {
@@ -87,10 +84,7 @@ RunText decode_run_text(std::string_view utf8) {
       code_point = lead & 0x07u;
       extra = 3;
     } else {
-      // A byte that cannot start a sequence: it stands for one replacement character, so the code
-      // points before and after it keep their own places in the advances and offsets.
-      decoded.text.push_back(L'\uFFFD');
-      decoded.starts.push_back(static_cast<std::uint32_t>(decoded.text.size()));
+      wide.push_back(L'\uFFFD');
       ++i;
       continue;
     }
@@ -103,78 +97,524 @@ RunText decode_run_text(std::string_view utf8) {
       }
     }
     if (!valid || code_point > 0x10FFFF) {
-      decoded.text.push_back(L'\uFFFD');
-      decoded.starts.push_back(static_cast<std::uint32_t>(decoded.text.size()));
+      wide.push_back(L'\uFFFD');
       ++i;
       continue;
     }
     i += extra + 1;
     if (code_point >= 0x10000) {
       code_point -= 0x10000;
-      decoded.text.push_back(static_cast<wchar_t>(0xD800 + (code_point >> 10)));
-      decoded.text.push_back(static_cast<wchar_t>(0xDC00 + (code_point & 0x3FF)));
+      wide.push_back(static_cast<wchar_t>(0xD800 + (code_point >> 10)));
+      wide.push_back(static_cast<wchar_t>(0xDC00 + (code_point & 0x3FF)));
     } else {
-      decoded.text.push_back(static_cast<wchar_t>(code_point));
+      wide.push_back(static_cast<wchar_t>(code_point));
     }
-    decoded.starts.push_back(static_cast<std::uint32_t>(decoded.text.size()));
   }
-  return decoded;
+  return wide;
 }
 
-bool GdiPlusFonts::FaceKey::operator<(const FaceKey& other) const {
+// A family name as UTF-8, which is what a page reports and what a document writes.
+std::string narrow(std::wstring_view wide) {
+  std::string text;
+  text.reserve(wide.size());
+  for (std::size_t i = 0; i < wide.size(); ++i) {
+    std::uint32_t code_point = static_cast<std::uint32_t>(wide[i]);
+    if (code_point >= 0xD800 && code_point <= 0xDBFF && i + 1 < wide.size()) {
+      const std::uint32_t low = static_cast<std::uint32_t>(wide[i + 1]);
+      if (low >= 0xDC00 && low <= 0xDFFF) {
+        code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
+        ++i;
+      }
+    }
+    if (code_point < 0x80) {
+      text.push_back(static_cast<char>(code_point));
+    } else if (code_point < 0x800) {
+      text.push_back(static_cast<char>(0xC0 | (code_point >> 6)));
+      text.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+    } else if (code_point < 0x10000) {
+      text.push_back(static_cast<char>(0xE0 | (code_point >> 12)));
+      text.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
+      text.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+    } else {
+      text.push_back(static_cast<char>(0xF0 | (code_point >> 18)));
+      text.push_back(static_cast<char>(0x80 | ((code_point >> 12) & 0x3F)));
+      text.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
+      text.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+    }
+  }
+  return text;
+}
+
+// The weight and slant a request asks a family for. GDI+ knows four faces of a family -- regular,
+// bold, italic and bold italic -- so the document's 100..900 weight, which the layout has already
+// folded into `bold`, is answered from that flag alone.
+int style_of(const FontRequest& request) noexcept {
+  return (request.bold ? Gdiplus::FontStyleBold : 0) |
+         (request.italic ? Gdiplus::FontStyleItalic : 0);
+}
+
+// A `FIXED` as the value it stands for: a signed whole part and a fraction that follows its sign.
+float fixed_to_float(const FIXED& value) noexcept {
+  return static_cast<float>(value.value) + static_cast<float>(value.fract) / 65536.0f;
+}
+
+// One point of a glyph's outline in the em asked for, with the y axis turned the way a canvas
+// draws: GDI writes an outline with y upward from the baseline, and a page has y downward.
+struct OutlinePoint {
+  float x{0};
+  float y{0};
+};
+
+OutlinePoint point_of(const POINTFX& point, float scale) noexcept {
+  return OutlinePoint{fixed_to_float(point.x) * scale, -fixed_to_float(point.y) * scale};
+}
+
+// The cubic that draws the same shape as the quadratic from `from` through `control` to `to`: its
+// two control points are a third of the way along each of the quadratic's legs.
+void add_quadratic(Path& out, const OutlinePoint& from, const OutlinePoint& control,
+                   const OutlinePoint& to) {
+  out.cubic_to(from.x + 2.0f / 3.0f * (control.x - from.x),
+               from.y + 2.0f / 3.0f * (control.y - from.y),
+               to.x + 2.0f / 3.0f * (control.x - to.x),
+               to.y + 2.0f / 3.0f * (control.y - to.y), to.x, to.y);
+}
+
+// Appends the contours of a GGO_NATIVE buffer to `out`, every coordinate scaled from the height
+// the face was measured at to the em the caller asked for, in the four record kinds a TrueType
+// outline is written as. A quadratic spline is the one kind that needs converting: a canvas's Path
+// carries cubics, and the quadratic's control point is a third of the way along each leg of the
+// one that draws it. A contour is always closed, because a glyph's contour is.
+void append_outline(const std::vector<std::byte>& buffer, float scale, Path& out) {
+  const auto* const begin = reinterpret_cast<const std::byte*>(buffer.data());
+  const std::byte* const end = begin + buffer.size();
+  const std::byte* at = begin;
+  while (at + sizeof(TTPOLYGONHEADER) <= end) {
+    const auto* const header = reinterpret_cast<const TTPOLYGONHEADER*>(at);
+    if (header->cb < sizeof(TTPOLYGONHEADER) || at + header->cb > end) {
+      return;
+    }
+    const std::byte* const contour_end = at + header->cb;
+    OutlinePoint current = point_of(header->pfxStart, scale);
+    out.move_to(current.x, current.y);
+    const std::byte* curve_at = at + sizeof(TTPOLYGONHEADER);
+    while (curve_at + sizeof(TTPOLYCURVE) <= contour_end) {
+      const auto* const curve = reinterpret_cast<const TTPOLYCURVE*>(curve_at);
+      const std::size_t points = curve->cpfx;
+      // A curve record is its two words and one point per coordinate: `TTPOLYCURVE` spells the
+      // first of them inline, so the count is taken from the words rather than from `sizeof`.
+      const std::size_t record = 2 * sizeof(WORD) + points * sizeof(POINTFX);
+      if (points == 0 || curve_at + record > contour_end) {
+        return;
+      }
+      if (curve->wType == TT_PRIM_LINE) {
+        for (std::size_t point = 0; point < points; ++point) {
+          current = point_of(curve->apfx[point], scale);
+          out.line_to(current.x, current.y);
+        }
+      } else if (curve->wType == TT_PRIM_QSPLINE) {
+        // A run of control points: every point but the last is an off-curve control, the point
+        // after it an end, and consecutive controls imply the midpoint between them. The last
+        // point of the run is an end of its own.
+        for (std::size_t point = 0; point + 1 < points; ++point) {
+          const OutlinePoint control = point_of(curve->apfx[point], scale);
+          const OutlinePoint next = point_of(curve->apfx[point + 1], scale);
+          const OutlinePoint to = point + 1 == points - 1
+                                      ? next
+                                      : OutlinePoint{(control.x + next.x) / 2.0f,
+                                                     (control.y + next.y) / 2.0f};
+          add_quadratic(out, current, control, to);
+          current = to;
+        }
+      } else if (curve->wType == TT_PRIM_CSPLINE) {
+        for (std::size_t point = 0; point + 3 <= points; point += 3) {
+          const OutlinePoint control1 = point_of(curve->apfx[point], scale);
+          const OutlinePoint control2 = point_of(curve->apfx[point + 1], scale);
+          const OutlinePoint to = point_of(curve->apfx[point + 2], scale);
+          out.cubic_to(control1.x, control1.y, control2.x, control2.y, to.x, to.y);
+          current = to;
+        }
+      } else {
+        return;
+      }
+      curve_at += record;
+    }
+    out.close();
+    at = contour_end;
+  }
+}
+
+// Whether GDI itself has the installed family `name`. A name it does not have is answered with a
+// substitute, whose glyph indices, advances and outlines are not the document's -- so a measurement
+// is only taken from a family GDI really holds. The name is matched against the font table, which
+// is the only answer that survives localisation: GDI reports a family in the system's own language
+// (微软雅黑 for Microsoft YaHei), and a face read back from the device context by name would refuse
+// every one of them. An embedded file is not asked about here: its bytes are handed to GDI as a
+// memory font, which the font table does not list, so the handle AddFontMemResourceEx answered (or
+// refused to) is what says whether GDI has that face -- see GdiPlusFontLibrary::wrap.
+int CALLBACK count_face(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM found) {
+  *reinterpret_cast<int*>(found) = 1;
+  return 0;  // one is the answer: the family is there, and nothing after it matters
+}
+
+bool gdi_has_family(HDC dc, const std::wstring& name) {
+  if (dc == nullptr || name.empty() || name.size() >= LF_FACESIZE) {
+    return false;
+  }
+  LOGFONTW request{};
+  request.lfCharSet = DEFAULT_CHARSET;
+  std::copy(name.begin(), name.end(), request.lfFaceName);
+  request.lfFaceName[name.size()] = L'\0';
+  int found = 0;
+  ::EnumFontFamiliesExW(dc, &request, count_face, reinterpret_cast<LPARAM>(&found), 0);
+  return found != 0;
+}
+
+// The GDI font that measures `name` at the one height every measurement is taken at, or null when
+// there is no name: a face GDI has never been handed is one it answers about with a substitute.
+HFONT make_measure_font(HDC dc, const std::wstring& name, int style) {
+  if (dc == nullptr || name.empty()) {
+    return nullptr;
+  }
+  LOGFONTW request{};
+  request.lfHeight = -kMeasureHeight;
+  request.lfWeight = (style & Gdiplus::FontStyleBold) != 0 ? FW_BOLD : FW_NORMAL;
+  request.lfItalic = (style & Gdiplus::FontStyleItalic) != 0 ? TRUE : FALSE;
+  request.lfCharSet = DEFAULT_CHARSET;
+  request.lfOutPrecision = OUT_TT_PRECIS;
+  request.lfClipPrecision = CLIP_DEFAULT_PRECIS;
+  request.lfQuality = ANTIALIASED_QUALITY;
+  request.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
+  if (name.size() >= LF_FACESIZE) {
+    return nullptr;
+  }
+  std::copy(name.begin(), name.end(), request.lfFaceName);
+  request.lfFaceName[name.size()] = L'\0';
+  const HFONT font = ::CreateFontIndirectW(&request);
+  if (font == nullptr) {
+    return nullptr;
+  }
+  return font;
+}
+
+}  // namespace
+
+GdiPlusTypeface::GdiPlusTypeface(std::wstring name, std::string family,
+                                 Gdiplus::PrivateFontCollection* collection, int style,
+                                 HDC measure_dc, std::wstring measure_name)
+    : measure_dc_(measure_dc), family_(std::move(family)), name_(std::move(name)),
+      collection_(collection), style_(style) {
+  // The family the face is drawn from: the registration an embedded file lives in, so its own
+  // design is what is measured and drawn, or the installed family of that name.
+  auto design = std::make_unique<Gdiplus::FontFamily>(name_.c_str(), collection_);
+  if (design->GetLastStatus() == Gdiplus::Ok) {
+    design_ = std::move(design);
+  }
+  measure_font_ = make_measure_font(measure_dc_, measure_name, style_);
+}
+
+GdiPlusTypeface::~GdiPlusTypeface() {
+  // The fonts go before the family they were made from, and the GDI face is this class's own.
+  fonts_.clear();
+  if (measure_font_ != nullptr) {
+    ::DeleteObject(measure_font_);
+    measure_font_ = nullptr;
+  }
+}
+
+float GdiPlusTypeface::ascent_ratio() const noexcept {
+  if (design_ == nullptr) {
+    return 0.0f;
+  }
+  const UINT16 em = design_->GetEmHeight(style_);
+  return em == 0 ? 0.0f : static_cast<float>(design_->GetCellAscent(style_)) / em;
+}
+
+float GdiPlusTypeface::descent_ratio() const noexcept {
+  if (design_ == nullptr) {
+    return 0.0f;
+  }
+  const UINT16 em = design_->GetEmHeight(style_);
+  return em == 0 ? 0.0f : static_cast<float>(design_->GetCellDescent(style_)) / em;
+}
+
+Gdiplus::Font* GdiPlusTypeface::font_at(float em_dip) const {
+  if (!(em_dip > 0.0f) || name_.empty()) {
+    return nullptr;
+  }
+  const std::map<float, std::unique_ptr<Gdiplus::Font>>::iterator known = fonts_.find(em_dip);
+  if (known != fonts_.end()) {
+    return known->second.get();
+  }
+  auto font = std::make_unique<Gdiplus::Font>(name_.c_str(), em_dip, style_, Gdiplus::UnitPixel,
+                                              collection_);
+  if (font->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  Gdiplus::Font* const made = font.get();
+  fonts_.emplace(em_dip, std::move(font));
+  return made;
+}
+
+FontMetrics GdiPlusTypeface::metrics(float em_dip) const {
+  FontMetrics answer;
+  answer.em = em_dip;
+  if (!(em_dip > 0.0f)) {
+    return answer;
+  }
+  // Where the baseline sits inside the em, which is the face's own proportion and not the size
+  // the caller asked for.
+  answer.ascent = em_dip * ascent_ratio();
+  answer.descent = em_dip * descent_ratio();
+  return answer;
+}
+
+std::uint16_t GdiPlusTypeface::glyph_id(std::uint32_t codepoint) const {
+  const std::map<std::uint32_t, std::uint16_t>::iterator known = glyphs_.find(codepoint);
+  if (known != glyphs_.end()) {
+    return known->second;
+  }
+  std::uint16_t answer = 0;
+  // GDI's character map is asked in UTF-16, so a character outside the basic plane is the pair
+  // that spells it there. One glyph index per code unit is written, and a pair GDI has a glyph
+  // for answers both of its units with it; a unit it cannot map answers the notdef marker.
+  wchar_t text[2] = {L'\0', L'\0'};
+  int length = 0;
+  if (codepoint >= 0x10000 && codepoint <= 0x10FFFF) {
+    const std::uint32_t pair = codepoint - 0x10000;
+    text[0] = static_cast<wchar_t>(0xD800 + (pair >> 10));
+    text[1] = static_cast<wchar_t>(0xDC00 + (pair & 0x3FF));
+    length = 2;
+  } else if (codepoint <= 0xFFFF && (codepoint < 0xD800 || codepoint > 0xDFFF)) {
+    text[0] = static_cast<wchar_t>(codepoint);
+    length = 1;
+  }
+  if (measure_font_ != nullptr && measure_dc_ != nullptr && length > 0) {
+    const HGDIOBJ previous = ::SelectObject(measure_dc_, measure_font_);
+    WORD glyphs[2] = {kNoGlyph, kNoGlyph};
+    const int mapped =
+        ::GetGlyphIndicesW(measure_dc_, text, length, glyphs, GGI_MARK_NONEXISTING_GLYPHS);
+    if (mapped > 0 && glyphs[0] != kNoGlyph &&
+        (length == 1 || glyphs[1] == glyphs[0] || glyphs[1] == 0)) {
+      answer = glyphs[0];
+    }
+    ::SelectObject(measure_dc_, previous);
+  }
+  glyphs_.emplace(codepoint, answer);
+  return answer;
+}
+
+bool GdiPlusTypeface::has_glyph(std::uint32_t codepoint) const {
+  return glyph_id(codepoint) != 0;
+}
+
+float GdiPlusTypeface::advance(float em_dip, std::uint16_t glyph) const {
+  if (!(em_dip > 0.0f) || measure_font_ == nullptr || measure_dc_ == nullptr) {
+    return 0.0f;
+  }
+  // GDI measures a glyph's advance from the outline it has for it: the cell increment is the
+  // distance the pen moves, in the logical units the face was selected at, so it is scaled out of
+  // that height into the em asked for. There is no call that takes a glyph index and a string's
+  // width -- GetTextExtentPoint32W measures characters, which a Typeface is never asked about --
+  // and the index is only read as one because GGO_GLYPH_INDEX says so: without it GDI takes the
+  // number for a character code and answers about the wrong glyph entirely.
+  const HGDIOBJ previous = ::SelectObject(measure_dc_, measure_font_);
+  GLYPHMETRICS metrics{};
+  MAT2 identity{};
+  identity.eM11.value = 1;
+  identity.eM22.value = 1;
+  float advance = 0.0f;
+  if (::GetGlyphOutlineW(measure_dc_, glyph, GGO_METRICS | GGO_GLYPH_INDEX, &metrics, 0, nullptr,
+                         &identity) != GDI_ERROR) {
+    advance = static_cast<float>(metrics.gmCellIncX) * (em_dip / static_cast<float>(kMeasureHeight));
+  }
+  ::SelectObject(measure_dc_, previous);
+  return advance > 0.0f ? advance : 0.0f;
+}
+
+void GdiPlusTypeface::glyph_outline(float em_dip, std::uint16_t glyph, Path& out) const {
+  if (!(em_dip > 0.0f) || measure_font_ == nullptr || measure_dc_ == nullptr) {
+    return;
+  }
+  // The native outline, unhinted: a glyph is filled at whatever scale the page is being drawn at,
+  // and a grid-fitted outline is fitted to one size and wrong at every other. GDI writes it in the
+  // logical units the face was selected at, so it is scaled out of that height into the em.
+  const float scale = em_dip / static_cast<float>(kMeasureHeight);
+  const HGDIOBJ previous = ::SelectObject(measure_dc_, measure_font_);
+  MAT2 identity{};
+  identity.eM11.value = 1;
+  identity.eM22.value = 1;
+  GLYPHMETRICS metrics{};
+  // GGO_GLYPH_INDEX is what makes the number an index rather than a character code; without it
+  // GDI answers with the outline of whatever character that number spells.
+  const DWORD format = GGO_NATIVE | GGO_GLYPH_INDEX | GGO_UNHINTED;
+  std::vector<std::byte> buffer;
+  const DWORD size =
+      ::GetGlyphOutlineW(measure_dc_, glyph, format, &metrics, 0, nullptr, &identity);
+  if (size != GDI_ERROR && size > 0) {
+    buffer.resize(size);
+    if (::GetGlyphOutlineW(measure_dc_, glyph, format, &metrics, size, buffer.data(), &identity) ==
+        GDI_ERROR) {
+      buffer.clear();
+    }
+  }
+  if (buffer.empty()) {
+    // Not every driver answers the unhinted form. The hinted one is the same outline fitted to a
+    // height no page draws at, which is still a great deal better than no outline at all.
+    const DWORD hinted = GGO_NATIVE | GGO_GLYPH_INDEX;
+    const DWORD hinted_size =
+        ::GetGlyphOutlineW(measure_dc_, glyph, hinted, &metrics, 0, nullptr, &identity);
+    if (hinted_size != GDI_ERROR && hinted_size > 0) {
+      buffer.resize(hinted_size);
+      if (::GetGlyphOutlineW(measure_dc_, glyph, hinted, &metrics, hinted_size, buffer.data(),
+                             &identity) == GDI_ERROR) {
+        buffer.clear();
+      }
+    }
+  }
+  ::SelectObject(measure_dc_, previous);
+  if (!buffer.empty()) {
+    append_outline(buffer, scale, out);
+  }
+}
+
+bool GdiPlusFontLibrary::FaceKey::operator<(const FaceKey& other) const {
   if (embedded != other.embedded) {
     return embedded < other.embedded;
   }
-  if (family != other.family) {
-    return family < other.family;
-  }
-  if (size != other.size) {
-    return size < other.size;
+  if (name != other.name) {
+    return name < other.name;
   }
   return style < other.style;
 }
 
-GdiPlusFonts::GdiPlusFonts() = default;
+GdiPlusFontLibrary::GdiPlusFontLibrary() {
+  // The one device context every glyph index, advance and outline is asked in. A GDI+ session
+  // starts for the process in the backend, which is what an owner of this library is.
+  measure_dc_ = ::CreateCompatibleDC(nullptr);
+}
 
-GdiPlusFonts::~GdiPlusFonts() {
+GdiPlusFontLibrary::~GdiPlusFontLibrary() {
   reset();
-  if (check_dc_ != nullptr) {
-    ::DeleteDC(check_dc_);
+  if (measure_dc_ != nullptr) {
+    ::DeleteDC(measure_dc_);
+    measure_dc_ = nullptr;
   }
 }
 
-void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::byte> bytes,
-                               std::size_t index) {
-  if (index >= slots_.size()) slots_.resize(index + 1);
-  slots_[index] = nullptr;
-  if (family.empty() || bytes.empty() ||
-      bytes.size() > static_cast<std::size_t>((std::numeric_limits<INT>::max)())) {
-    return;
+const GdiPlusFontLibrary::EmbeddedFont* GdiPlusFontLibrary::embedded_at(
+    std::size_t index) const noexcept {
+  return index < slots_.size() ? slots_[index] : nullptr;
+}
+
+const GdiPlusFontLibrary::EmbeddedFont* GdiPlusFontLibrary::embedded_named(
+    std::string_view family) const noexcept {
+  if (family.empty()) {
+    return nullptr;
   }
-  // A renderer hands a page's fonts over on every draw, so the same file offered again has to be
-  // free: the name and the file size identify it, and neither costs a read of the bytes. Two
-  // different files sharing a family name and a size would be taken for one another, which is the
-  // price of not re-parsing megabytes per frame.
-  for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
-    if (held->source_size == bytes.size() && equals_icase(held->family, family)) {
+  for (const std::unique_ptr<EmbeddedFont>& held : embedded_) {
+    // A file GDI cannot read is one no glyph index, advance or outline of it can be asked for, so
+    // it answers by name for nothing: every character a face maps would come out wrong.
+    if (held->mem_handle != nullptr && equals_icase(held->requested, family)) {
+      return held.get();
+    }
+  }
+  return nullptr;
+}
+
+const Typeface* GdiPlusFontLibrary::wrap(const EmbeddedFont* embedded, std::wstring_view name,
+                                         int style) const {
+  if (name.empty()) {
+    return nullptr;
+  }
+  const FaceKey key{embedded, std::wstring(name), style};
+  const std::map<FaceKey, std::unique_ptr<GdiPlusTypeface>>::iterator known = faces_.find(key);
+  if (known != faces_.end()) {
+    return known->second.get();
+  }
+  // The name GDI knows this face by, which is not always the one GDI+ does: an embedded file is
+  // registered with GDI under the family its own bytes carry, while GDI+ keeps one entry per file
+  // for the whole process and so reports a renamed copy under the family the first file of those
+  // bytes was registered by. A family name GDI was never handed is one it draws with a substitute,
+  // whose glyphs are not the document's; an installed family is one the font table lists.
+  const std::wstring measure_name =
+      embedded != nullptr
+          ? embedded->gdi_family
+          : (gdi_has_family(measure_dc_, std::wstring(name)) ? std::wstring(name) : std::wstring());
+  auto made = std::make_unique<GdiPlusTypeface>(std::wstring(name), narrow(name),
+                                                embedded != nullptr ? embedded->collection.get()
+                                                                    : nullptr,
+                                                style, measure_dc_, measure_name);
+  const Typeface* const answer = made.get();
+  faces_.emplace(key, std::move(made));
+  return answer;
+}
+
+const Typeface* GdiPlusFontLibrary::installed_face(std::wstring_view name, int style) const {
+  if (name.empty()) {
+    return nullptr;
+  }
+  // The family is asked for on its own before a face is made of it: GDI+ hands out a font for a
+  // family it does not have, silently drawn in a substitute, so a font's own status cannot tell a
+  // face from a stand-in -- and a stand-in that answered for a request would make every family
+  // look installed.
+  Gdiplus::FontFamily family(std::wstring(name).c_str());
+  if (!family.IsAvailable() || family.GetEmHeight(style) == 0) {
+    return nullptr;
+  }
+  return wrap(nullptr, name, style);
+}
+
+const Typeface* GdiPlusFontLibrary::from_memory(std::span<const std::byte> file,
+                                                std::string_view name, std::size_t index) {
+  if (index >= slots_.size()) {
+    slots_.resize(index + 1, nullptr);
+  }
+  // The position stands for "the file this page offered here": a page that offers nothing at it
+  // takes away whatever an earlier page bound there.
+  slots_[index] = nullptr;
+  if (name.empty() || file.empty() ||
+      file.size() > static_cast<std::size_t>((std::numeric_limits<INT>::max)())) {
+    return nullptr;
+  }
+  // A page hands its fonts over on every draw, so the same file offered again has to be free: the
+  // name and the file size identify it, and neither costs a read of the bytes. Two different files
+  // sharing a family name and a size would be taken for one another, which is the price of not
+  // re-parsing megabytes per frame.
+  for (const std::unique_ptr<EmbeddedFont>& held : embedded_) {
+    if (held->source_size == file.size() && equals_icase(held->requested, name)) {
       slots_[index] = held.get();
-      return;
+      return embedded(index, FontRequest{});
     }
   }
 
   auto loaded = std::make_unique<EmbeddedFont>();
-  loaded->family = std::string(family);
-  loaded->source_size = bytes.size();
-  // A subset can be stripped of its `name` table as well as its `cmap`, and then no text engine can
-  // look it up: `AddMemoryFont` answers Ok and adds no family, and every GDI+ text call needs a
-  // family to build a `Font` from. GDI+ draws such a file by glyph index happily -- the outlines are
-  // all a rasteriser wants -- so the family the document named is written into a copy of the file,
-  // and the copy is the one both GDI+ and GDI are handed. A file that names itself is left alone.
-  const std::vector<std::byte> named = ofd::render::font_with_family_name(bytes, family);
+  loaded->requested = std::string(name);
+  loaded->source_size = file.size();
+  // A subset can be stripped of its `name` table as well as its `cmap`, and then no text engine
+  // can look it up: `AddMemoryFont` answers Ok and adds no family, and every GDI+ text call needs
+  // a family to build a `Font` from. GDI+ draws such a file by glyph index happily -- the outlines
+  // are all a rasteriser wants -- so the family the document named is written into a copy of the
+  // file, and the copy is the one both GDI+ and GDI are handed. A file that names itself is left
+  // alone.
+  const std::vector<std::byte> named = ofd::render::font_with_family_name(file, name);
+  // Bytes that are no sfnt file at all -- a document's font damaged past recognition, or bytes
+  // that were never one -- are refused here rather than left to GDI+ to judge. Handed garbage,
+  // AddMemoryFont can answer Ok, and the collection then reports a family belonging to a file this
+  // process registered earlier: the garbage becomes a face, and a run that names it is drawn with
+  // another document's glyphs under a name it was never given. Neither a name to read nor a name to
+  // write means the bytes cannot be read as a font; a subset that has merely lost its `name` table
+  // is the case the copy exists for, and answers `named`.
+  if (named.empty() && ofd::render::font_family_name(file).empty()) {
+    // Refused, and recorded as decided: a damaged file is not offered again either, so the page
+    // does not change its mind about it on the next paint.
+    embedded_.push_back(std::move(loaded));
+    slots_[index] = embedded_.back().get();
+    return nullptr;
+  }
   if (!named.empty()) {
     loaded->bytes = named;
   } else {
-    loaded->bytes.assign(bytes.begin(), bytes.end());
+    loaded->bytes.assign(file.begin(), file.end());
   }
   // One collection per file: two subsets of one face report the same family name, and a face has
   // to be built from *this* file's collection to be that file at all.
@@ -199,36 +639,41 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
       loaded->collection.reset();
     }
   }
-  // The registration is recorded whether or not GDI+ took the file, and its story ends there: a file
-  // refused after every attempt is not offered again, because a refusal that is retried on the next
-  // frame can turn into an acceptance on it -- the same document then draws its text in a substitute
-  // face for one frame and in its own face the next. The copy of the bytes has to stay alive for as
-  // long as the collection that reads them, which is why it is recorded before anything below can
-  // fail; a file that was refused records them too, so the next offer of it is a no-op.
+  // The registration is recorded whether or not GDI+ took the file, and its story ends there: a
+  // file refused after every attempt is not offered again, because a refusal that is retried on the
+  // next frame can turn into an acceptance on it -- the same document then draws its text in a
+  // substitute face for one frame and in its own face the next. The copy of the bytes has to stay
+  // alive for as long as the collection that reads them, which is why it is recorded before
+  // anything below can fail; a file that was refused records them too, so the next offer of it is
+  // a no-op.
   EmbeddedFont* const held = loaded.get();
-  embedded_fonts_.push_back(std::move(loaded));
+  embedded_.push_back(std::move(loaded));
   slots_[index] = held;
   if (held->collection == nullptr) {
-    // A file GDI+ refuses -- or never takes, which looks the same from here -- leaves the family
-    // unknown, and the resolution chain answers for the run the way it does for any family the
-    // document did not ship.
-    return;
+    return nullptr;
   }
-  // GDI gets the same pinned bytes as a memory font: the coverage check below selects faces through
-  // GDI, and a font only the private collection holds is one GDI answers about with a substitute --
-  // whose verdict then lands on the document's face, in both directions. A memory font wins the name
-  // even against an installed family of the same name, which is the collision a document's font
-  // normally causes. A file GDI will not take (a subset that lost its `cmap`, say) leaves no handle,
-  // and the registration is then one the collection holds and resolution never returns: a face GDI
-  // cannot measure is not a candidate, so the chain answers for the family and the run is counted
-  // degraded -- readable text over the document's own subset, the verdict DirectWrite reaches on that
-  // file.
+  // GDI gets the same pinned bytes as a memory font: the glyph index, the advance and the outline
+  // are asked through GDI, and a font only the private collection holds is one GDI answers about
+  // with a substitute -- whose glyphs would then be taken for the document's. A memory font wins
+  // the name even against an installed family of the same name, which is the collision a
+  // document's font normally causes. A file GDI will not take (a subset that lost its `cmap`, say)
+  // leaves no handle, and no GDI query answers for it: the outlines it holds are still drawn, by
+  // glyph index, from the collection GDI+ read it into.
   DWORD gdi_fonts = 0;
   HANDLE const mem_handle = ::AddFontMemResourceEx(
       held->bytes.data(), static_cast<DWORD>(held->bytes.size()), nullptr, &gdi_fonts);
   if (mem_handle != nullptr) {
     if (gdi_fonts > 0) {
       held->mem_handle = mem_handle;
+      // The family GDI registered those bytes under is the one written inside them, which is how a
+      // glyph index can be asked about the document's own face rather than about a substitute.
+      held->gdi_family = widen(ofd::render::font_family_name(held->bytes));
+      if (held->gdi_family.empty()) {
+        // No family name could be read back out of the bytes; GDI's own registration would then be
+        // a name this face cannot spell, so none is asked about.
+        held->mem_handle = nullptr;
+        ::RemoveFontMemResourceEx(mem_handle);
+      }
     } else {
       ::RemoveFontMemResourceEx(mem_handle);
     }
@@ -236,280 +681,109 @@ void GdiPlusFonts::add_embedded(std::string_view family, std::span<const std::by
   if (after <= 0) {
     // The file loaded but added no family -- a file whose names are all broken. There is nothing
     // to look up.
-    return;
+    return nullptr;
   }
 
   // The family the file itself carries, which is the name GDI+ resolves it by. A document names its
   // font with the name the font has in its own table, but nothing stops it from writing another, so
-  // both spellings are kept: `family` is what a run asks for, `resolved` is what answers.
+  // `requested` is what a run asks for and `resolved` is what answers.
   std::vector<Gdiplus::FontFamily> families(static_cast<std::size_t>(after));
   INT found = 0;
   if (held->collection->GetFamilies(after, families.data(), &found) != Gdiplus::Ok || found <= 0) {
-    return;
-  }
-  const Gdiplus::FontFamily& added = families.front();
-  WCHAR name[LF_FACESIZE]{};
-  if (added.GetFamilyName(name) != Gdiplus::Ok) {
-    return;
-  }
-  held->resolved = name;
-  held->em_height = added.GetEmHeight(Gdiplus::FontStyleRegular);
-  held->cell_ascent = added.GetCellAscent(Gdiplus::FontStyleRegular);
-}
-
-const Gdiplus::FontFamily* GdiPlusFonts::family_of(const Gdiplus::Font* face) const {
-  if (face == nullptr) {
     return nullptr;
   }
-  for (const std::pair<const FaceKey, Face>& entry : faces_) {
-    if (entry.second.font.get() == face) {
-      return entry.second.family.get();
+  WCHAR name_buffer[LF_FACESIZE]{};
+  if (families.front().GetFamilyName(name_buffer) != Gdiplus::Ok) {
+    return nullptr;
+  }
+  held->resolved = name_buffer;
+  return embedded(index, FontRequest{});
+}
+
+const Typeface* GdiPlusFontLibrary::embedded(std::size_t index,
+                                            const FontRequest& request) const {
+  const EmbeddedFont* const file = embedded_at(index);
+  if (file == nullptr || file->collection == nullptr || file->resolved.empty()) {
+    return nullptr;
+  }
+  // The file's own collection is asked for the run's style, so a subset that ships only the
+  // upright face is still drawn slanted through GDI+'s simulation.
+  return wrap(file, file->resolved, style_of(request));
+}
+
+const Typeface* GdiPlusFontLibrary::match(const FontRequest& request) {
+  if (request.family.empty()) {
+    return nullptr;
+  }
+  const int style = style_of(request);
+  // The file the document embedded under this name comes first: a document that ships its own
+  // face means that one, however the machine is stocked.
+  if (const EmbeddedFont* const embedded_file = embedded_named(request.family)) {
+    return wrap(embedded_file, embedded_file->resolved, style);
+  }
+  // The installed family the document named, then the one that stands in for the style its name
+  // declares, then the shape 表 44's `FixedWidth`/`Serif` describe.
+  if (const Typeface* const face = installed_face(widen(request.family), style)) {
+    return face;
+  }
+  const std::string stand_in = ofd::render::style_stand_in(request.family);
+  if (!stand_in.empty()) {
+    if (const Typeface* const face = installed_face(widen(stand_in), style)) {
+      return face;
+    }
+  }
+  for (const std::string& substitute :
+       ofd::render::style_substitutes(request.fixed_width, request.serif)) {
+    if (const Typeface* const face = installed_face(widen(substitute), style)) {
+      return face;
+    }
+  }
+  // Nothing this machine has answers the name, and nothing stands in for the style it declares:
+  // the caller decides what a run written in it falls back to.
+  return nullptr;
+}
+
+const Typeface* GdiPlusFontLibrary::fallback_for(std::uint32_t codepoint,
+                                                 const FontRequest& request) {
+  const int style = style_of(request);
+  // The chain the old store walked per run, walked now per character: the document's own family,
+  // the stand-in its name declares, the shape its resource asks for, and then the fixed list that
+  // ends where something always answers.
+  std::vector<std::wstring> candidates;
+  candidates.push_back(widen(request.family));
+  const std::string stand_in = ofd::render::style_stand_in(request.family);
+  if (!stand_in.empty()) {
+    candidates.push_back(widen(stand_in));
+  }
+  for (const std::string& substitute :
+       ofd::render::style_substitutes(request.fixed_width, request.serif)) {
+    candidates.push_back(widen(substitute));
+  }
+  for (const wchar_t* fallback : kFallbackFamilies) {
+    candidates.emplace_back(fallback);
+  }
+  for (const std::wstring& family : candidates) {
+    const Typeface* const face = installed_face(family, style);
+    if (face != nullptr && face->has_glyph(codepoint)) {
+      return face;
     }
   }
   return nullptr;
 }
 
-const GdiPlusFonts::EmbeddedFont* GdiPlusFonts::embedded_at(std::size_t index) const noexcept {
-  return index < slots_.size() ? slots_[index] : nullptr;
-}
-
-Gdiplus::Font* GdiPlusFonts::font_for(const EmbeddedFont* embedded, std::wstring_view family,
-                                      float size, int style) {
-  const FaceKey key{embedded, std::wstring(family), size, style};
-  const std::map<FaceKey, Face>::iterator known = faces_.find(key);
-  if (known != faces_.end()) {
-    return known->second.font.get();
-  }
-
-  Face face;
-  const std::wstring name(family);
-  if (embedded != nullptr) {
-    // The document's own file, built from the family GDI+ made for *that* registration: two files
-    // may report the same family name, and only the one the run names holds its glyphs. Its
-    // metrics are the ones recorded with the file, because the collection's family cannot be
-    // asked of the face again.
-    face.font = std::make_unique<Gdiplus::Font>(name.c_str(), size, style, Gdiplus::UnitPixel,
-                                                embedded->collection.get());
-    if (face.font->GetLastStatus() != Gdiplus::Ok) {
-      face.font.reset();
-    } else if (embedded->em_height != 0) {
-      face.family =
-          std::make_unique<Gdiplus::FontFamily>(name.c_str(), embedded->collection.get());
-      face.ascent_ratio =
-          static_cast<float>(embedded->cell_ascent) / static_cast<float>(embedded->em_height);
-    }
-  }
-  if (face.font == nullptr) {
-    // The family is asked for on its own before a font is made of it: GDI+ hands out a font for a
-    // family it does not have, silently drawn in a substitute, so a font's own status cannot tell a
-    // face from a stand-in -- and a stand-in that answered for a run would make every family look
-    // installed. A family the installed collection does not hold is not a face at all, and the chain
-    // moves on.
-    Gdiplus::FontFamily installed(name.c_str());
-    if (!installed.IsAvailable()) {
-      return nullptr;
-    }
-    const UINT16 em_units = installed.GetEmHeight(style);
-    if (em_units == 0) {
-      return nullptr;
-    }
-    face.font = std::make_unique<Gdiplus::Font>(name.c_str(), size, style, Gdiplus::UnitPixel);
-    if (face.font->GetLastStatus() != Gdiplus::Ok) {
-      return nullptr;
-    }
-    face.family = std::make_unique<Gdiplus::FontFamily>(name.c_str());
-    face.ascent_ratio =
-        static_cast<float>(installed.GetCellAscent(style)) / static_cast<float>(em_units);
-  }
-  Gdiplus::Font* const raw = face.font.get();
-  faces_.emplace(key, std::move(face));
-  return raw;
-}
-
-Gdiplus::Font* GdiPlusFonts::face_for(const GlyphRunItem& run, std::string_view text,
-                                      bool* fell_back, bool glyphs_are_explicit,
-                                      bool* exact_file) {
-  if (fell_back != nullptr) {
-    *fell_back = false;
-  }
-  if (exact_file != nullptr) {
-    *exact_file = false;
-  }
-  if (text.empty() || !std::isfinite(run.size_dip) || !(run.size_dip > 0.0f)) {
-    return nullptr;
-  }
-  const int style = (run.bold ? Gdiplus::FontStyleBold : 0) |
-                    (run.italic ? Gdiplus::FontStyleItalic : 0);
-
-  // The chain: the exact file the run names (when the document shipped one GDI+ and GDI can both
-  // read), then an installed family of the name it wrote, then the fallbacks. A candidate that is
-  // not there is not a candidate; one that is there but cannot map every character of the run is
-  // passed over, because a face without the glyphs draws boxes where the text should be.
-  //
-  // The exact file is selected by display-list index, never by family: several subsets of one face
-  // can share a name, and each holds only its own slice of the alphabet. A run whose file is not
-  // usable therefore goes to the installed family and the chain -- another file with the same name
-  // would draw blanks where its sibling has no outline.
-  struct Candidate {
-    const EmbeddedFont* embedded;
-    std::wstring family;
-    bool requested;  // the face the document asked for, so drawing with it is not a fallback
-  };
-  std::vector<Candidate> candidates;
-  const bool names_a_file = run.embedded_font >= 0;
-  if (names_a_file) {
-    // A file the run names is usable here when GDI+ read it, which is the only thing a face is
-    // built from. GDI's own registration is what the coverage test needs, not the face: a subset
-    // that lost its `cmap` -- and so registered no GDI font -- can still be drawn by glyph index.
-    if (const EmbeddedFont* const exact =
-            embedded_at(static_cast<std::size_t>(run.embedded_font));
-        exact != nullptr && !exact->resolved.empty() &&
-        (exact->mem_handle != nullptr || glyphs_are_explicit)) {
-      candidates.push_back(Candidate{exact, exact->resolved, true});
-    }
-  }
-  const std::wstring requested = decode_run_text(run.font_family).text;
-  if (!requested.empty()) {
-    // With no embedded file named, the installed family of the written name is the document's own
-    // request; with a file named but unusable, it is only a stand-in.
-    candidates.push_back(Candidate{nullptr, requested, !names_a_file});
-  }
-  // A name that declares its style gets the installed stand-in for that style before the
-  // generics: the chain below always opens with a sans face, which would set a Song title in a
-  // Hei one.
-  const std::string stand_in = ofd::render::style_stand_in(run.font_family);
-  if (!stand_in.empty()) {
-    candidates.push_back(Candidate{nullptr, decode_run_text(stand_in).text, false});
-  }
-  // 表 44's `FixedWidth` and `Serif` describe the shape of the face the document was written with:
-  // a monospaced amount column kept in a proportional stand-in stops lining up.
-  for (const std::string& substitute :
-       ofd::render::style_substitutes(run.fixed_width, run.serif)) {
-    candidates.push_back(Candidate{nullptr, decode_run_text(substitute).text, false});
-  }
-  for (const wchar_t* fallback : kFallbackFamilies) {
-    candidates.push_back(Candidate{nullptr, fallback, false});
-  }
-
-  Gdiplus::Font* last = nullptr;
-  for (const Candidate& candidate : candidates) {
-    Gdiplus::Font* const face =
-        font_for(candidate.embedded, candidate.family, run.size_dip, style);
-    if (face == nullptr) {
-      continue;
-    }
-    last = face;
-    // Glyph indices need no character map: an explicit run is answered by its own file without
-    // asking GDI whether the family can spell the text.
-    const bool usable = candidate.embedded != nullptr && glyphs_are_explicit
-                            ? true
-                            : covers(candidate.family, text);
-    if (usable) {
-      if (exact_file != nullptr) {
-        *exact_file = candidate.embedded != nullptr;
-      }
-      if (!candidate.requested) {
-        if (fell_back != nullptr) {
-          *fell_back = true;
-        }
-        ++degraded_count_;
-      }
-      return face;
-    }
-  }
-
-  // Nothing maps every character of the run. The last face that exists draws what it can -- which is
-  // still more than dropping the run, and the same answer the Direct2D renderer gives -- and the run
-  // is counted, because the document asked for a font that cannot draw it.
-  if (last != nullptr) {
-    if (fell_back != nullptr) {
-      *fell_back = true;
-    }
-    ++degraded_count_;
-  }
-  return last;
-}
-
-float GdiPlusFonts::ascent_dip(const Gdiplus::Font* face) const {
-  if (face == nullptr) {
-    return 0.0f;
-  }
-  for (const std::pair<const FaceKey, Face>& entry : faces_) {
-    if (entry.second.font.get() == face) {
-      return face->GetSize() * entry.second.ascent_ratio;
-    }
-  }
-  return 0.0f;
-}
-
-bool GdiPlusFonts::covers(std::wstring_view family, std::string_view text) {
-  const std::pair<std::wstring, std::string> key{std::wstring(family), std::string(text)};
-  const std::map<std::pair<std::wstring, std::string>, bool>::iterator known = coverage_.find(key);
-  if (known != coverage_.end()) {
-    return known->second;
-  }
-  const bool answer = check_coverage(family, text);
-  if (coverage_.size() < kMaxCoverageEntries) {
-    coverage_.emplace(key, answer);
-  }
-  return answer;
-}
-
-bool GdiPlusFonts::check_coverage(std::wstring_view family, std::string_view text) {
-  if (check_dc_ == nullptr) {
-    check_dc_ = ::CreateCompatibleDC(nullptr);
-    if (check_dc_ == nullptr) {
-      // With no device context there is no way to ask, and the face the candidate names is a better
-      // answer than moving down a chain on a question that could not be put.
-      return true;
-    }
-  }
-  const std::wstring name(family);
-  const HFONT font =
-      ::CreateFontW(-kCheckFontHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                    OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
-                    DEFAULT_PITCH | FF_DONTCARE, name.c_str());
-  if (font == nullptr) {
-    return true;
-  }
-  const HGDIOBJ previous = ::SelectObject(check_dc_, font);
-  bool covered = true;
-  // The question is about the candidate's own face, which is why an embedded font is registered with
-  // GDI as well as with the private collection: a family GDI cannot see is replaced by one it can,
-  // and the glyphs it would then report are the substitute's. A family that only GDI+ holds never
-  // reaches this call as a candidate of its own -- face_for() leaves it to the chain -- so what is
-  // selected here is the face the candidate names.
-  const RunText wide = decode_run_text(text);
-  if (!wide.text.empty()) {
-    std::vector<WORD> indices(wide.text.size(), 0);
-    const int mapped = ::GetGlyphIndicesW(check_dc_, wide.text.c_str(),
-                                          static_cast<int>(wide.text.size()), indices.data(),
-                                          GGI_MARK_NONEXISTING_GLYPHS);
-    if (mapped > 0) {
-      covered = std::none_of(indices.begin(), indices.end(),
-                             [](WORD index) { return index == kNoGlyph; });
-    }
-  }
-  ::SelectObject(check_dc_, previous);
-  ::DeleteObject(font);
-  return covered;
-}
-
-void GdiPlusFonts::reset() {
-  // The faces were made from the collection, so they go before it does; the byte copies are what the
-  // collection read the fonts out of, so they go after it. GDI's own resource goes between the two:
+void GdiPlusFontLibrary::reset() {
+  // The faces were made from the collections, so they go before them; the byte copies are what the
+  // collections read the fonts out of, so they go after that. GDI's own resource goes in between:
   // it was made from the same bytes, and nothing may keep reading them once this returns.
   faces_.clear();
-  coverage_.clear();
-  for (const std::unique_ptr<EmbeddedFont>& held : embedded_fonts_) {
+  for (const std::unique_ptr<EmbeddedFont>& held : embedded_) {
     if (held->mem_handle != nullptr) {
       ::RemoveFontMemResourceEx(held->mem_handle);
       held->mem_handle = nullptr;
     }
   }
   slots_.clear();
-  embedded_fonts_.clear();
-  degraded_count_ = 0;
+  embedded_.clear();
 }
 
 }  // namespace ofd::render

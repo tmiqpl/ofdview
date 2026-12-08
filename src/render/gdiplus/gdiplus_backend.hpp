@@ -7,9 +7,11 @@
 // The surface presents the frame's RGB with alpha ignored, matching the Direct2D target.
 //
 // Everything is drawn in pixels. Every canvas this backend makes works in UnitPixel, and the
-// DIP-to-pixel scale is the window's dpi / 96, which paint() applies to a page's placement: from
-// there on one unit of the display list is one pixel of the surface. A canvas left at its default
-// unit would scale the page a second time, by the bitmap's own dpi.
+// DIP-to-pixel scale is the window's dpi / 96, which the canvas's device carries: from there on one
+// unit of a page's placement is one pixel of the surface.
+//
+// The types below this one stay public: the GDI+-specific tests drive the canvas, the font library
+// and the picture store directly.
 
 #include <cstdint>
 #include <memory>
@@ -25,8 +27,8 @@
 
 #include <gdiplus.h>
 
-#include "render/gdiplus/gdiplus_images.hpp"
 #include "render/gdiplus/gdiplus_fonts.hpp"
+#include "render/gdiplus/gdiplus_images.hpp"
 
 namespace ofd::render {
 
@@ -72,6 +74,10 @@ class GdiPlusBackend final : public Backend {
     std::unique_ptr<Gdiplus::Graphics> canvas;
   };
 
+  // The target's DIP against the caller's DIP: what the control's pages, which are measured in
+  // DIP, have to be scaled by to be drawn at the window's DPI.
+  float dpi_scale() const noexcept;
+
   // A buffer of `width` by `height` pixels and the canvas that draws into it, or nullptr when
   // GDI+ will not make them.
   static std::unique_ptr<GdiPlusSurface> make_surface(int width, int height);
@@ -81,10 +87,10 @@ class GdiPlusBackend final : public Backend {
 
   std::unique_ptr<GdiPlusSurface> surface_;
   // The decoded pictures and the registered fonts of the document being shown. They belong to no
-  // device -- which is why they outlive a rebuilt surface -- and belong to their document, so a new
+  // surface -- which is why they outlive a rebuilt one -- and belong to their document, so a new
   // one drops them.
   GdiPlusImages images_;
-  GdiPlusFonts fonts_;
+  GdiPlusFontLibrary fonts_;
   HWND hwnd_{nullptr};
   // The client area in pixels as the caller last reported it -- the buffer is exactly this size,
   // which is what makes a resize a new buffer rather than a stretched one -- and the DPI of those
