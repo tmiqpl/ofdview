@@ -225,6 +225,15 @@ D2dCanvas::D2dCanvas(ID2D1RenderTarget* target, ID2D1Factory* factory, D2dFontLi
   apply_transform();
 }
 
+D2dCanvas::~D2dCanvas() {
+  // The layer stack is the target's, not this view's: a group or a clip the page never closed is
+  // still open here, and leaving it would poison the target for every frame drawn after this one.
+  while (!layers_.empty()) {
+    target_->PopLayer();
+    layers_.pop_back();
+  }
+}
+
 void D2dCanvas::apply_transform() { target_->SetTransform(to_d2d(matrix_)); }
 
 void D2dCanvas::save() { saved_.push_back(State{matrix_, layers_.size()}); }
@@ -441,8 +450,11 @@ void D2dCanvas::draw_image(const Image& image, const Rect& dest, float opacity) 
   // scaled up rather than repeated.
   const D2D1_BITMAP_BRUSH_PROPERTIES bitmap_properties = D2D1::BitmapBrushProperties(
       D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+  // A non-finite opacity reads as 1 here, as it does for a brush and a group layer: the seam filters
+  // non-finite input, so this is only the local convention, and letting the object show is the safer
+  // half of it.
   const D2D1_BRUSH_PROPERTIES brush_properties = D2D1::BrushProperties(
-      std::isfinite(opacity) ? std::clamp(opacity, 0.0f, 1.0f) : 0.0f,
+      std::isfinite(opacity) ? std::clamp(opacity, 0.0f, 1.0f) : 1.0f,
       D2D1::Matrix3x2F::Scale((right - left) / bitmap_size.width,
                               (bottom - top) / bitmap_size.height) *
           D2D1::Matrix3x2F::Translation(left, top));

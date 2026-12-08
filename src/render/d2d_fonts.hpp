@@ -85,13 +85,47 @@ class D2dFontLibrary final : public FontLibrary {
   void reset() override;
 
  private:
-  // The Typeface for `face`, made once and kept: a page asks for the same family on every run, and
-  // an equal face is the same IDWriteFontFace object, so the wrap is looked up by it.
-  const Typeface* wrap(const Microsoft::WRL::ComPtr<IDWriteFontFace>& face,
+  // What one lookup asked for, and the key its face is kept under. It is the request and not the
+  // IDWriteFontFace the request answered with: the system chain builds a face per lookup
+  // (font_provider.cpp's find_face calls IDWriteFont::CreateFontFace on every query), and DirectWrite
+  // promises nothing about handing the same object back for the same query, so a pointer cannot be
+  // an identity a cache relies on. The request is one: two identical requests always mean the same
+  // face on the page, so they answer one pointer and no wrapper is made that nothing can reach
+  // again.
+  struct FaceKey {
+    // Which question was asked. A name lookup, a fallback for one character and an embedded file's
+    // position can otherwise spell the same other fields.
+    enum class Question { Match, Fallback, Embedded };
+
+    Question question{Question::Match};
+    std::string family;
+    int weight{0};
+    bool bold{false};
+    bool italic{false};
+    bool serif{false};
+    bool fixed_width{false};
+    // The character a fallback answer was asked about, and the display-list position an embedded
+    // answer came from; each is read only for its own question.
+    std::uint32_t codepoint{0};
+    std::size_t embedded_index{0};
+
+    bool operator==(const FaceKey&) const = default;
+  };
+
+  struct FaceKeyHash {
+    std::size_t operator()(const FaceKey& key) const noexcept;
+  };
+
+  // The request fields, with the question set to Match: what every by-name lookup is keyed under.
+  static FaceKey key_of(const FontRequest& request);
+
+  // The Typeface answering `key`, made once and kept: a page asks for the same family on every run,
+  // and two runs asking the same question must draw with the same object.
+  const Typeface* wrap(const FaceKey& key, const Microsoft::WRL::ComPtr<IDWriteFontFace>& face,
                        std::string_view family) const;
 
   std::unique_ptr<FontProvider> provider_;
-  mutable std::unordered_map<const IDWriteFontFace*, std::unique_ptr<D2dTypeface>> typefaces_;
+  mutable std::unordered_map<FaceKey, std::unique_ptr<D2dTypeface>, FaceKeyHash> typefaces_;
 };
 
 }  // namespace ofd::render

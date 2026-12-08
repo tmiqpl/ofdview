@@ -191,6 +191,32 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_picks_the_face_a_weight_asks_for) {
   CHECK_EQ(static_cast<int>(black_face->GetWeight()), 900);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_answers_a_request_with_one_face) {
+  // The face is kept per request, not per IDWriteFontFace: the chain asks CreateFontFace on every
+  // lookup, and nothing promises that an equal question gets the same COM object back, so two
+  // identical requests would otherwise be handed two wrappers over one face and the old ones would
+  // never be pruned. Two identical requests are one answer; a different weight is a different one.
+  D2dFontLibrary fonts;
+  const Typeface* const regular = fonts.match(request_of("Arial"));
+  if (regular == nullptr) {
+    note_skip("Arial is not installed");
+    return;
+  }
+  CHECK(fonts.match(request_of("Arial")) == regular);
+  const Typeface* const bold = fonts.match(request_of("Arial", false, 700));
+  REQUIRE(bold != nullptr);
+  CHECK(bold != regular);
+
+  // The same for the fallback chain, asked about one code point twice: U+4E2D, which no Latin face
+  // has, so the system's chain answers it.
+  const Typeface* const fallback = fonts.fallback_for(0x4E2D, request_of("Segoe UI"));
+  if (fallback == nullptr) {
+    note_skip("no installed font covers U+4E2D");
+    return;
+  }
+  CHECK(fonts.fallback_for(0x4E2D, request_of("Segoe UI")) == fallback);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_stands_in_a_face_of_the_shape_a_font_declares) {
   // 表 44 gives a font resource `Serif` and `FixedWidth` "用于匹配替代字型": a family that is not
   // installed is stood in for by a face of the same shape, so a fixed-width amount column keeps

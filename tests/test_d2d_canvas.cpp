@@ -172,6 +172,39 @@ TEST_REQUIRES_BACKEND(Direct2D, a_layer_at_half_alpha_blends_once) {
   CHECK(close_to(grey_of(bitmap, 80, 20), 128, 3));
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, a_layer_left_open_is_popped_when_the_canvas_goes) {
+  // A page that reached its end with a group still open -- or threw partway through one -- leaves a
+  // layer on the target's stack. The canvas is gone by the time the caller ends the draw session, so
+  // it is the canvas that has to unwind: a layer left behind makes EndDraw answer
+  // D2DERR_WRONG_STATE, and every frame after it on a reused target fails too.
+  ofd::test::WicTarget target =
+      ofd::test::make_wic_target(ofd::test::render_factory(), kWidth, kHeight);
+  ID2D1RenderTarget* const surface = target.get();
+  const Paint fill = opaque_black();
+
+  {
+    D2dCanvas canvas(surface, ofd::test::render_factory().factory(), nullptr, nullptr);
+    surface->BeginDraw();
+    surface->Clear(D2D1::ColorF(D2D1::ColorF::White));
+    canvas.save_layer(0.5f);
+    canvas.draw_path(rect_path(10.0f, 10.0f, 40.0f, 40.0f), &fill, nullptr);
+  }
+  CHECK(SUCCEEDED(surface->EndDraw()));
+
+  // The next frame draws on the same target and lands where its own points say: the first frame's
+  // layer is gone, and its ink with it.
+  {
+    D2dCanvas canvas(surface, ofd::test::render_factory().factory(), nullptr, nullptr);
+    surface->BeginDraw();
+    surface->Clear(D2D1::ColorF(D2D1::ColorF::White));
+    canvas.draw_path(rect_path(100.0f, 10.0f, 130.0f, 40.0f), &fill, nullptr);
+    CHECK(SUCCEEDED(surface->EndDraw()));
+  }
+  const Bitmap bitmap = ofd::test::read_target(target, kWidth, kHeight);
+  CHECK(close_to(grey_of(bitmap, 115, 25), 0, 2));
+  CHECK(is_white(bitmap, 25, 25));
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, a_glyph_run_lands_at_its_placement) {
   D2dFontLibrary fonts;
   const ofd::render::FontRequest request{"Segoe UI", false, false, 400, false, false};

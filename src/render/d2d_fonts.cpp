@@ -1,6 +1,7 @@
 #include "render/d2d_fonts.hpp"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <utility>
 
@@ -164,19 +165,47 @@ D2dFontLibrary::D2dFontLibrary() : provider_(std::make_unique<FontProvider>()) {
 
 D2dFontLibrary::~D2dFontLibrary() = default;
 
-const Typeface* D2dFontLibrary::wrap(const ComPtr<IDWriteFontFace>& face,
+const Typeface* D2dFontLibrary::wrap(const FaceKey& key, const ComPtr<IDWriteFontFace>& face,
                                      std::string_view family) const {
   if (face == nullptr) {
     return nullptr;
   }
-  const auto known = typefaces_.find(face.Get());
+  const auto known = typefaces_.find(key);
   if (known != typefaces_.end()) {
     return known->second.get();
   }
   auto made = std::make_unique<D2dTypeface>(face, std::string(family));
   const Typeface* const answer = made.get();
-  typefaces_.emplace(made->font_face(), std::move(made));
+  typefaces_.emplace(key, std::move(made));
   return answer;
+}
+
+D2dFontLibrary::FaceKey D2dFontLibrary::key_of(const FontRequest& request) {
+  FaceKey key;
+  key.family = std::string(request.family);
+  key.weight = request.weight;
+  key.bold = request.bold;
+  key.italic = request.italic;
+  key.serif = request.serif;
+  key.fixed_width = request.fixed_width;
+  return key;
+}
+
+std::size_t D2dFontLibrary::FaceKeyHash::operator()(const FaceKey& key) const noexcept {
+  // One field folded into the running value at a time, so no two of them can cancel each other out.
+  const auto combine = [](std::size_t seed, std::size_t value) noexcept {
+    return seed ^ (value + 0x9e3779b9u + (seed << 6) + (seed >> 2));
+  };
+  std::size_t hash = std::hash<std::string>{}(key.family);
+  hash = combine(hash, static_cast<std::size_t>(key.question));
+  hash = combine(hash, static_cast<std::size_t>(key.weight));
+  hash = combine(hash, key.bold ? 1u : 0u);
+  hash = combine(hash, key.italic ? 1u : 0u);
+  hash = combine(hash, key.serif ? 1u : 0u);
+  hash = combine(hash, key.fixed_width ? 1u : 0u);
+  hash = combine(hash, static_cast<std::size_t>(key.codepoint));
+  hash = combine(hash, key.embedded_index);
+  return hash;
 }
 
 const Typeface* D2dFontLibrary::from_memory(std::span<const std::byte> file,
@@ -189,20 +218,26 @@ const Typeface* D2dFontLibrary::from_memory(std::span<const std::byte> file,
 
 const Typeface* D2dFontLibrary::embedded(std::size_t index) const {
   const FontProvider::NamedFace face = provider_->embedded_face(index);
-  return wrap(face.face, face.family);
+  FaceKey key;
+  key.question = FaceKey::Question::Embedded;
+  key.embedded_index = index;
+  return wrap(key, face.face, face.family);
 }
 
 const Typeface* D2dFontLibrary::match(const FontRequest& request) {
   const FontProvider::NamedFace face = provider_->named_face(
       request.family, request.weight, request.italic, request.fixed_width, request.serif);
-  return wrap(face.face, face.family);
+  return wrap(key_of(request), face.face, face.family);
 }
 
 const Typeface* D2dFontLibrary::fallback_for(std::uint32_t codepoint,
                                              const FontRequest& request) {
   const FontProvider::NamedFace face =
       provider_->fallback_face(codepoint, request.family, request.bold, request.italic);
-  return wrap(face.face, face.family);
+  FaceKey key = key_of(request);
+  key.question = FaceKey::Question::Fallback;
+  key.codepoint = codepoint;
+  return wrap(key, face.face, face.family);
 }
 
 void D2dFontLibrary::reset() {

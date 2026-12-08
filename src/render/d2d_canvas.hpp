@@ -32,6 +32,10 @@ class D2dCanvas final : public Canvas {
   // a device that cannot draw at all.
   D2dCanvas(ID2D1RenderTarget* target, ID2D1Factory* factory, D2dFontLibrary* fonts,
             D2dImages* images);
+  // Pops every layer the canvas still holds, so a page that left a group open -- or threw partway
+  // through one -- cannot hand the target back with a layer still pushed: EndDraw answers
+  // D2DERR_WRONG_STATE for that frame and for every frame after it on a reused target.
+  ~D2dCanvas() override;
 
   void save() override;
   void restore() override;
