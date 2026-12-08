@@ -30,9 +30,6 @@
 
 #include "doc/doc_core.hpp"
 #include "ofd/display_list.hpp"
-#include "ofd/package.hpp"
-#include "ofd/page_layout.hpp"
-#include "ofd/resources.hpp"
 #include "ofdview/ofdview.h"
 #include "render/backend.hpp"
 
