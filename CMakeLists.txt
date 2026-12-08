@@ -76,6 +76,53 @@ target_include_directories(ofdview_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/in
 target_link_libraries(ofdview_objects PRIVATE ofd_pugixml ofd_zlib windowscodecs ole32
                                           user32 gdi32 gdiplus shlwapi)
 
+# The render layer's side of the seam, checked when the build is configured. src/ofd/paint_page.cpp
+# is the one place a display list is read; a sink under src/render/ draws canvas primitives and
+# knows no OFD vocabulary. Six surface files are the exception -- a backend's own frame and the
+# export convenience `render_page` keep their DisplayList parameter -- and they are named here one
+# by one, so a file added to src/render/ is inside the rule by default. Two questions are asked:
+# does a file outside the whitelist include the display list, and does any file -- these six
+# included -- carry a word the layer must not speak (`hscale`, `CGTransform` from an OFD text
+# object's glyph transform, `mm_to_dip` from the document's millimetres, `white_is_transparent`
+# from its paper rule).
+#
+# It is a configuration check rather than a test because a violation has no runtime behaviour to
+# observe: a sink that named a display list would compile, link and draw exactly the same pixels.
+file(GLOB_RECURSE ofdview_render_sources CONFIGURE_DEPENDS
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/render/*.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/render/*.hpp)
+set(ofdview_render_surface_files
+    src/render/backend.hpp
+    src/render/backend.cpp
+    src/render/d2d_backend.hpp
+    src/render/d2d_backend.cpp
+    src/render/gdiplus/gdiplus_backend.hpp
+    src/render/gdiplus/gdiplus_backend.cpp)
+foreach(ofdview_render_source IN LISTS ofdview_render_sources)
+  file(RELATIVE_PATH ofdview_render_source_path ${CMAKE_CURRENT_SOURCE_DIR}
+       ${ofdview_render_source})
+  file(READ ${ofdview_render_source} ofdview_render_source_text)
+  if(NOT ofdview_render_source_path IN_LIST ofdview_render_surface_files)
+    string(FIND "${ofdview_render_source_text}" "ofd/display_list.hpp" ofdview_display_list_at)
+    if(NOT ofdview_display_list_at EQUAL -1)
+      message(FATAL_ERROR
+              "${ofdview_render_source_path}: the render layer may not name the display list "
+              "(ofd/display_list.hpp). Only the surface files may: "
+              "${ofdview_render_surface_files}. Everything else under src/render/ draws canvas "
+              "primitives, and src/ofd/paint_page.cpp is the one place a display list is read.")
+    endif()
+  endif()
+  foreach(ofdview_render_word hscale CGTransform mm_to_dip white_is_transparent)
+    string(FIND "${ofdview_render_source_text}" "${ofdview_render_word}" ofdview_word_at)
+    if(NOT ofdview_word_at EQUAL -1)
+      message(FATAL_ERROR
+              "${ofdview_render_source_path}: the render layer may not use "
+              "'${ofdview_render_word}'. It is OFD vocabulary, and resolving it is the "
+              "translator's job (src/ofd/paint_page.cpp), not a rasteriser's.")
+    endif()
+  endforeach()
+endforeach()
+
 # The deliverable: ofdview.dll. Only the C API is exported, through a module-definition file, so
 # every exported name is the one its header declares -- `ofd_view_open`, never `_ofd_view_open@8`
 # on x86 and never a mangled C++ symbol. The list writes those names undecorated and lets the

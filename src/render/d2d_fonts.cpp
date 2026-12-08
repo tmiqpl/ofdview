@@ -605,8 +605,8 @@ int D2dFontLibrary::Provider::load_embedded(std::string family_name,
   // A subset that lost its `cmap` table still loads -- DirectWrite only refuses a font whose
   // tables are malformed -- but without a character map every character maps to .notdef, so the
   // font cannot answer for characters. It is registered all the same: a run that names its glyph
-  // indices through `CGTransform` draws exactly as the document wrote it, and that is the only
-  // way such a subset can be shown at all. `has_cmap` keeps it out of the by-name lookups, so a
+  // indices outright draws exactly as the document wrote it, and that is the only way such a
+  // subset can be shown at all. `has_cmap` keeps it out of the by-name lookups, so a
   // run that has to map characters still falls back to a system face rather than to boxes.
   const void* cmap = nullptr;
   UINT32 cmap_size = 0;
