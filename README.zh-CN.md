@@ -13,10 +13,9 @@ OFD 包，就得到一个可滚动、可缩放、DPI 感知的页面视图；打
 
 ## 环境要求
 
-- Windows XP 或更新版本，x64 或 x86（Win32）。二进制按 XP 链接 —— x86 上子系统 5.01，
-  x64 上 5.02 —— XP 没有的入口点由 YY-Thunks 提供转发，因此在那里也能加载。图片和 PNG
-  导出需要 WIC，那是 Vista 及更新版本才有的：只有路径和文字的页面在 XP 上能显示，带图像的
-  页面不能。
+- Windows XP 或更新版本，x86（Win32）。二进制按 XP 链接 —— 子系统 5.01 —— XP 没有的入口点
+  由 YY-Thunks 提供转发，因此在那里也能加载。图片和 PNG 导出需要 WIC，那是 Vista 及更新版本
+  才有的：只有路径和文字的页面在 XP 上能显示，带图像的页面不能。
 - 无需安装运行时：默认构建把 C 运行时静态链接进 `ofdview.dll`（`/MT`）
 - Visual Studio 2026（MSVC 工具集 v145）及 Windows SDK
 - CMake 3.28 或更新版本（`cmake` 必须在 `PATH` 上）
@@ -52,34 +51,33 @@ NuGet 资产目录，因为 CMake 把它们全部指向同一个 `obj/`，否则
 ## 构建与测试
 
 ```bash
-cmake --preset vs2026-x64
-cmake --build build --config Debug --parallel
-ctest --test-dir build -C Debug --output-on-failure
-```
-
-预设配置的是多配置的 Visual Studio 构建：`vs2026-x64` 落在 `./build`，`vs2026-x86` 落在
-`./build-x86`。产物出现在 `build/Debug`（或 `build/Release`）下，包括 `ofdview.dll`、
-宿主链接用的导入库 `ofdview.lib`、`ofdview_tests.exe` 和 `ofdview_demo.exe`；32 位宿主在
-`build-x86` 下有同样的一套。不做任何安装：DLL、它的导入库、头文件，以及每个二进制一个
-PDB，就是全部交付物。构建还会生成 `ofdview_static.lib`，即同一份代码的静态库；测试套件
-链接的是它，因为测试要直接触及解析器、排版过程和两个后端，而 DLL 是刻意不导出这些的。
-
-```bash
 cmake --preset vs2026-x86
 cmake --build build-x86 --config Debug --parallel
 ctest --test-dir build-x86 -C Debug --output-on-failure
 ```
 
-一个构建目录需要执行一次 NuGet 还原。末尾的 `-- -r` 是 MSBuild 的还原，经 CMake 透传；
-列出的三个目标正是需要链接的那些：
+预设配置的是面向 32 位 Windows 的多配置 Visual Studio 构建，落在 `./build-x86`。产物出现在
+`build-x86/Debug`（或 `build-x86/Release`）下，包括 `ofdview.dll`、宿主链接用的导入库
+`ofdview.lib`、`ofdview_tests.exe` 和 `ofdview_demo.exe`。不做任何安装：DLL、它的导入库、
+头文件，以及每个二进制一个 PDB，就是全部交付物。构建还会生成 `ofdview_static.lib`，即同一
+份代码的静态库；测试套件链接的是它，因为测试要直接触及解析器、排版过程和两个后端，而 DLL
+是刻意不导出这些的。
+
+一个构建目录需要执行一次 NuGet 还原，而且这个目录必须位于源码树内：thunks 在
+`Directory.Build.props` 里声明，MSBuild 是顺着 CMake 生成的项目文件向上找到它的，目录放在
+别处就等于没有它。末尾的 `-- -r` 是 MSBuild 的还原，经 CMake 透传；列出的三个目标正是需要
+链接的那些：
 
 ```bash
 cmake --preset vs2026-x86
 cmake --build build-x86 --config Debug --target ofdview ofdview_demo ofdview_tests -- -r
 ```
 
-此后包就在本地 NuGet 缓存里，普通构建不再需要任何东西。跳过还原的构建会在链接时因为
-thunks 的入口点未解析而失败，这条信息本身就清楚说明了缺什么。
+此后包就在本地 NuGet 缓存里，普通构建不再需要任何东西。跳过还原的目录 —— 以及放在源码树
+之外的目录 —— 照样能编译、照样能链接，但它产出的 DLL 导入的是今天的入口点而不是 thunks 的；
+那是一个 Windows XP 加载不起来的 DLL，而把这件事变成失败的测试（而不是在还跑 XP 的机器上
+才暴露）的，只有 `tests/test_no_d3d_imports.cpp` 里的
+`the_dll_asks_windows_xp_for_nothing_it_never_had`。
 
 CRT 对每个目标只选一次，内置的依赖也照此处理。默认是静态运行时（`/MT`，Debug 下 `/MTd`）：
 `ofdview.dll` 自带 C 运行时，其导入表中不出现 VC++ 可再发行组件的任何 DLL，因此宿主只需
@@ -92,7 +90,7 @@ CRT 对每个目标只选一次，内置的依赖也照此处理。默认是静�
 的责任交给宿主：
 
 ```bash
-cmake --preset vs2026-x64 -DOFDVIEW_STATIC_RUNTIME=OFF
+cmake --preset vs2026-x86 -DOFDVIEW_STATIC_RUNTIME=OFF
 cmake --build build --config Release --parallel
 ```
 
@@ -105,9 +103,9 @@ cmake --build build --config Release --parallel
 `--skip-backend <direct2d|gdiplus>` 则按其中某一个入口的方式运行整套测试：
 
 ```bash
-./build/Debug/ofdview_tests.exe
-./build/Debug/ofdview_tests.exe --filter export_
-./build/Debug/ofdview_tests.exe --skip-backend direct2d
+./build-x86/Debug/ofdview_tests.exe
+./build-x86/Debug/ofdview_tests.exe --filter export_
+./build-x86/Debug/ofdview_tests.exe --skip-backend direct2d
 ```
 
 输出的最后一行永远是 `N tests, M failures`；只要有检查失败，进程退出码就非零（如果命令行
@@ -373,7 +371,7 @@ for (const ofd_outline_info* n = ofd_doc_outline_first(doc); n != NULL; n = n->n
 
 ## 演示程序
 
-`build/Debug/ofdview_demo.exe` 是一个朴素的 Win32 宿主：工具栏上有 Open、Prev、Next，
+`build-x86/Debug/ofdview_demo.exe` 是一个朴素的 Win32 宿主：工具栏上有 Open、Prev、Next，
 一个缩放下拉框（50/75/100/150/200%、适应宽度、适应页面），一个可直接跳到任意页的页面列表，
 以及一个指示器，说明文档有多少页、由哪个后端在绘制，控件占据窗口的其余部分。文档声明了大纲时，
 左侧会多出一个树形窗格，按文档所写的折叠状态显示；激活一个条目就跳到它的页，没有大纲的文档
@@ -384,14 +382,14 @@ for (const ofd_outline_info* n = ofd_doc_outline_first(doc); n != NULL; n = n->n
 这个选择只在创建控件时做一次 —— 之后无法把一个换成另一个 —— 所以要比较两者就得跑两遍：
 
 ```bash
-./build/Debug/ofdview_demo.exe --backend direct2d sample.ofd
-./build/Debug/ofdview_demo.exe --backend gdiplus  sample.ofd
+./build-x86/Debug/ofdview_demo.exe --backend direct2d sample.ofd
+./build-x86/Debug/ofdview_demo.exe --backend gdiplus  sample.ofd
 ```
 
 它也能无窗口运行，冒烟测试驱动的正是这个：
 
 ```bash
-./build/Debug/ofdview_demo.exe --backend gdiplus --export-png sample.ofd page-1.png
+./build-x86/Debug/ofdview_demo.exe --backend gdiplus --export-png sample.ofd page-1.png
 ```
 
 这会打开包，把第一页渲染成 PNG 并以 0 退出（页面无法打开或写入时为 1，命令行无法解析时为

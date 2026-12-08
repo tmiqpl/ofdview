@@ -7,17 +7,6 @@
   },
   "configurePresets": [
     {
-      "name": "vs2026-x64",
-      "displayName": "Visual Studio 18 2026 (x64)",
-      "description": "MSVC v145, x64, Debug/Release multi-config build in ./build",
-      "generator": "Visual Studio 18 2026",
-      "architecture": "x64",
-      "binaryDir": "${sourceDir}/build",
-      "cacheVariables": {
-        "OFDVIEW_STATIC_RUNTIME": "ON"
-      }
-    },
-    {
       "name": "vs2026-x86",
       "displayName": "Visual Studio 18 2026 (x86)",
       "description": "MSVC v145, Win32 (x86), Debug/Release multi-config build in ./build-x86",

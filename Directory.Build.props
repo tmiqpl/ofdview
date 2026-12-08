@@ -12,8 +12,14 @@
 
   A restore is part of the build: pass MSBuild's restore switch (-r) as the trailing argument of
   the build command, as in `cmake build-x86 [config] [target] -r` written in the usual CMake form.
-  Without it the package is not there and the link fails on the entry point, which is the failure
-  worth having.
+  Without it the package is not there, and the build still succeeds: the image simply keeps the
+  import table a Windows 10 SDK build makes, which is a DLL Windows XP cannot load.
+  `tests/test_no_d3d_imports.cpp` is what fails instead, so the mistake is caught here rather than
+  on the older machine.
+
+  This file is found by MSBuild walking up from the project it builds, so it reaches every vcxproj
+  CMake writes under the source tree and no project outside it. A build directory elsewhere --
+  `cmake -B %TEMP%\...`, say -- silently builds without the thunks for that reason alone.
 -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.vcxproj'">

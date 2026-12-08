@@ -12,10 +12,10 @@ test rig -- opens a package with the document API and draws a page into a buffer
 
 ## Requirements
 
-- Windows XP or newer, x64 or x86 (Win32). The binaries are linked for XP -- subsystem 5.01 on
-  x86, 5.02 on x64 -- and the entry points XP does not have are thunked by YY-Thunks, so they
-  load there. Pictures and the PNG export need WIC, which is Vista and newer: a page of paths and
-  text shows on XP, one with an image does not.
+- Windows XP or newer, x86 (Win32). The binaries are linked for XP -- subsystem 5.01 -- and the
+  entry points XP does not have are thunked by YY-Thunks, so they load there. Pictures and the PNG
+  export need WIC, which is Vista and newer: a page of paths and text shows on XP, one with an
+  image does not.
 - No runtime to install: the default build links the C runtime into `ofdview.dll` (`/MT`)
 - Visual Studio 2026 (MSVC toolset v145) with the Windows SDK
 - CMake 3.28 or newer (`cmake` must be on `PATH`)
@@ -54,37 +54,35 @@ that runs it.
 ## Build and test
 
 ```bash
-cmake --preset vs2026-x64
-cmake --build build --config Debug --parallel
-ctest --test-dir build -C Debug --output-on-failure
-```
-
-The presets configure a multi-config Visual Studio build: `vs2026-x64` in `./build` and
-`vs2026-x86` in `./build-x86`. Artifacts land in `build/Debug` (or `build/Release`) as
-`ofdview.dll`, the import library `ofdview.lib` a host links, `ofdview_tests.exe` and
-`ofdview_demo.exe`, and the same under `build-x86` for a 32-bit host. Nothing is installed:
-the DLL, its import library, the headers and one PDB per binary are the whole deliverable.
-The build also makes `ofdview_static.lib`, the same code as a static library; the test suite
-links that one, because it reaches the parser, the layout pass and both backends directly,
-which the DLL deliberately does not export.
-
-```bash
 cmake --preset vs2026-x86
 cmake --build build-x86 --config Debug --parallel
 ctest --test-dir build-x86 -C Debug --output-on-failure
 ```
 
-A build directory needs the NuGet restore once. The trailing `-- -r` is MSBuild's restore passed
-through CMake, and the three targets named are the ones that link:
+The preset configures a multi-config Visual Studio build for 32-bit Windows in `./build-x86`.
+Artifacts land in `build-x86/Debug` (or `build-x86/Release`) as `ofdview.dll`, the import library
+`ofdview.lib` a host links, `ofdview_tests.exe` and `ofdview_demo.exe`. Nothing is installed: the
+DLL, its import library, the headers and one PDB per binary are the whole deliverable. The build
+also makes `ofdview_static.lib`, the same code as a static library; the test suite links that one,
+because it reaches the parser, the layout pass and both backends directly, which the DLL
+deliberately does not export.
+
+A build directory needs the NuGet restore once, and it has to lie inside the source tree: the
+thunks are declared in `Directory.Build.props`, which MSBuild finds by walking up from the project
+CMake generates, so a build directory elsewhere is built without them. The trailing `-- -r` is
+MSBuild's restore passed through CMake, and the three targets named are the ones that link:
 
 ```bash
 cmake --preset vs2026-x86
 cmake --build build-x86 --config Debug --target ofdview ofdview_demo ofdview_tests -- -r
 ```
 
-After that the package sits in the local NuGet cache and a plain build needs nothing. A build that
-skips it fails at the link with the thunks' entry point unresolved, which says plainly what is
-missing.
+After that the package sits in the local NuGet cache and a plain build needs nothing. A directory
+that skips the restore -- or one outside the source tree -- still builds and still links, and the
+DLL it makes names today's entry points instead of the thunks'. That is a DLL Windows XP cannot
+load, and it is only `tests/test_no_d3d_imports.cpp`'s
+`the_dll_asks_windows_xp_for_nothing_it_never_had` that turns it into a failing test instead of a
+surprise on the machine that still runs XP.
 
 The CRT is selected once for every target, the vendored ones included. The default is the static
 runtime (`/MT`, `/MTd` in Debug): `ofdview.dll` carries its own C runtime and names no DLL from
@@ -98,7 +96,7 @@ if a runtime DLL ever appears in the import table again.
 DLL and leaves the redistributable to the host:
 
 ```bash
-cmake --preset vs2026-x64 -DOFDVIEW_STATIC_RUNTIME=OFF
+cmake --preset vs2026-x86 -DOFDVIEW_STATIC_RUNTIME=OFF
 cmake --build build --config Release --parallel
 ```
 
@@ -112,9 +110,9 @@ to run only the cases whose name contains the substring, or `--skip-backend <dir
 to run the suite the way one of the two entries does:
 
 ```bash
-./build/Debug/ofdview_tests.exe
-./build/Debug/ofdview_tests.exe --filter export_
-./build/Debug/ofdview_tests.exe --skip-backend direct2d
+./build-x86/Debug/ofdview_tests.exe
+./build-x86/Debug/ofdview_tests.exe --filter export_
+./build-x86/Debug/ofdview_tests.exe --skip-backend direct2d
 ```
 
 The last line of the output is always `N tests, M failures`; the process exit code is
@@ -416,7 +414,7 @@ nothing is shared between threads but the package format.
 
 ## The demo
 
-`build/Debug/ofdview_demo.exe` is a plain Win32 host: a toolbar with Open, Prev, Next, a
+`build-x86/Debug/ofdview_demo.exe` is a plain Win32 host: a toolbar with Open, Prev, Next, a
 zoom combo (50/75/100/150/200%, fit width, fit page), a page list to jump straight to any
 page, and an indicator that says how many pages the document has and which backend is
 painting them, with the control filling the rest of the window. When the document declares an
@@ -430,14 +428,14 @@ lets the control choose). The choice is made once, when the control is created -
 no switching one for another afterwards -- so comparing the two is two runs:
 
 ```bash
-./build/Debug/ofdview_demo.exe --backend direct2d sample.ofd
-./build/Debug/ofdview_demo.exe --backend gdiplus  sample.ofd
+./build-x86/Debug/ofdview_demo.exe --backend direct2d sample.ofd
+./build-x86/Debug/ofdview_demo.exe --backend gdiplus  sample.ofd
 ```
 
 It also runs headless, which is what the smoke test drives:
 
 ```bash
-./build/Debug/ofdview_demo.exe --backend gdiplus --export-png sample.ofd page-1.png
+./build-x86/Debug/ofdview_demo.exe --backend gdiplus --export-png sample.ofd page-1.png
 ```
 
 That opens the package, renders its first page to a PNG and exits with 0 (1 when the page
