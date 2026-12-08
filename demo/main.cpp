@@ -208,7 +208,8 @@ bool item_page(HWND tree, HTREEITEM item, int* page) {
 
 // Inserts `entry` and its siblings under `parent`, in document order: each node goes below its
 // own parent, and its children go below it before the next sibling is placed. The document says
-// whether an entry starts open, and only an entry with children is collapsed.
+// whether an entry starts open, and a parent arrives collapsed whatever the document wrote, so the
+// state it declares is set rather than left to the control.
 void insert_outline(HWND tree, HTREEITEM parent, const ofd_outline_info* entry) {
   for (const ofd_outline_info* node = entry; node != nullptr; node = node->next) {
     TVINSERTSTRUCTW insert{};
@@ -221,8 +222,9 @@ void insert_outline(HWND tree, HTREEITEM parent, const ofd_outline_info* entry) 
     const HTREEITEM item = reinterpret_cast<HTREEITEM>(
         ::SendMessageW(tree, TVM_INSERTITEM, 0, reinterpret_cast<LPARAM>(&insert)));
     insert_outline(tree, item, node->child);
-    if (item != nullptr && node->child != nullptr && node->expanded == 0) {
-      ::SendMessageW(tree, TVM_EXPAND, TVE_COLLAPSE, reinterpret_cast<LPARAM>(item));
+    if (item != nullptr && node->child != nullptr) {
+      ::SendMessageW(tree, TVM_EXPAND, node->expanded != 0 ? TVE_EXPAND : TVE_COLLAPSE,
+                     reinterpret_cast<LPARAM>(item));
     }
   }
 }
@@ -332,6 +334,13 @@ class DemoApp {
   void select_outline_page(int page);
   // Jumps to the page `item` names; an entry that names none -- a heading -- does nothing.
   void activate_outline_item(HTREEITEM item);
+  // Jumps to the entry a press landed on: `point` is the press's own client coordinate, and only
+  // the entry's label or icon activates, so the expand button and the rest of the row -- which
+  // the tree still uses to select and to expand -- jump nowhere.
+  void activate_outline_at(LPARAM point);
+  // The pane's window procedure, in front of the control's own: the tree tells its parent about
+  // a click without saying where it landed, and this host has to know to follow the pointer.
+  static LRESULT CALLBACK outline_proc(HWND tree, UINT message, WPARAM wparam, LPARAM lparam);
   void handle_outline_notification(const NMHDR* header);
   // Places the pane and the control inside the client area, after the pane was shown or hidden.
   void relayout();
@@ -348,6 +357,8 @@ class DemoApp {
   HWND page_combo_{nullptr};
   HWND page_label_{nullptr};
   HWND outline_tree_{nullptr};
+  // The pane's own window procedure, which `outline_proc` stands in front of.
+  WNDPROC outline_default_proc_{nullptr};
   // Whether the pane is on screen: what `layout()` reads, and what `sync_outline()` keeps true to
   // what the document declares.
   bool outline_shown_{false};
@@ -483,6 +494,10 @@ bool DemoApp::create_children(HWND frame) {
   // A pane with nothing to show is not a pane: it stays out of the way until a document declares
   // an outline, and `layout()` gives its width back to the pages.
   ::ShowWindow(outline_tree_, SW_HIDE);
+  // The pane's presses are read before the control turns one into a selection: the control's own
+  // click notification carries no point, and without one there is nothing to jump from.
+  outline_default_proc_ = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(
+      outline_tree_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&DemoApp::outline_proc)));
 
   for (const ZoomChoice& choice : kZoomChoices) {
     ::SendMessageW(zoom_combo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice.label));
@@ -794,20 +809,47 @@ void DemoApp::activate_outline_item(HTREEITEM item) {
   update_page_text();
 }
 
+void DemoApp::activate_outline_at(LPARAM point) {
+  if (!view_.has_value() || outline_tree_ == nullptr) {
+    return;
+  }
+  TVHITTESTINFO hit{};
+  hit.pt.x = static_cast<LONG>(static_cast<short>(LOWORD(point)));
+  hit.pt.y = static_cast<LONG>(static_cast<short>(HIWORD(point)));
+  ::SendMessageW(outline_tree_, TVM_HITTEST, 0, reinterpret_cast<LPARAM>(&hit));
+  if (hit.hItem == nullptr || (hit.flags & (TVHT_ONITEMLABEL | TVHT_ONITEMICON)) == 0) {
+    // The expand button, the indentation before the label and the empty part of the row are the
+    // control's own: a press there selects or expands, and jumps nowhere.
+    return;
+  }
+  activate_outline_item(hit.hItem);
+}
+
+LRESULT CALLBACK DemoApp::outline_proc(HWND tree, UINT message, WPARAM wparam, LPARAM lparam) {
+  // The frame carries the host's pointer -- a window procedure is a free function -- and the pane
+  // is its child, so the press arrives here with nowhere else to find the object it belongs to.
+  auto* const app = reinterpret_cast<DemoApp*>(
+      ::GetWindowLongPtrW(::GetParent(tree), GWLP_USERDATA));
+  if (app == nullptr || app->outline_default_proc_ == nullptr) {
+    return ::DefWindowProcW(tree, message, wparam, lparam);
+  }
+  if (message == WM_LBUTTONDOWN) {
+    // Before the control acts on the press, so the jump follows the pointer rather than the
+    // selection the control is about to make.
+    app->activate_outline_at(lparam);
+  }
+  return ::CallWindowProcW(app->outline_default_proc_, tree, message, wparam, lparam);
+}
+
 void DemoApp::handle_outline_notification(const NMHDR* header) {
   if (header == nullptr || outline_tree_ == nullptr || header->hwndFrom != outline_tree_) {
     return;
   }
-  // A double click on an entry, or Enter on the selected one, is what a reader does to activate
-  // it; everything else the tree says -- a selection, an expand -- is the reader moving around.
-  if (header->code == NM_DBLCLK) {
-    // A tree view reports the double click on `itemNew`: the entry under the pointer, or none
-    // when the click was on the empty part of the pane.
-    const auto* const click = reinterpret_cast<const NMTREEVIEWW*>(header);
-    activate_outline_item(click->itemNew.hItem != nullptr
-                              ? click->itemNew.hItem
-                              : tree_next(outline_tree_, nullptr, TVGN_CARET));
-  } else if (header->code == TVN_KEYDOWN) {
+  // The keyboard's way into the pane: Enter on the selected entry is what a reader presses, and
+  // every other key -- the arrows that move the selection, the ones that expand -- is the
+  // control's business. The mouse reaches the pane through `outline_proc`, which is where a
+  // click's own point is, so there is nothing to do for it here.
+  if (header->code == TVN_KEYDOWN) {
     const auto* const key = reinterpret_cast<const NMTVKEYDOWN*>(header);
     if (key->wVKey == VK_RETURN) {
       activate_outline_item(tree_next(outline_tree_, nullptr, TVGN_CARET));

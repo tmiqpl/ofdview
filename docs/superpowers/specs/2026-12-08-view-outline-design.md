@@ -130,9 +130,14 @@ uses the wrapper and not the C calls directly.
   does today.
 - An item's text is the node's `title` widened from UTF-8; its page index travels in the item's
   `lParam` (as `page_index + 1`, so 0 can mean "no page"). Children are inserted under their parent,
-  and an entry the document marked `Expanded=false` is collapsed after its children are in.
-- Activating an item -- double click, or Enter on the selection -- calls `go_to_page(page)`;
-  an entry with no page does nothing and is the only thing a click on a heading can do.
+  and the state the document declares is set after they are in: a tree a control builds arrives
+  collapsed, so an entry the document left open has to be opened here and `Expanded=false` closed.
+- Activating an item -- a click on its label or icon, or Enter on the selection -- calls
+  `go_to_page(page)`; an entry with no page does nothing and is the only thing a click on a heading
+  can do. The press is read in front of the control's own window procedure because a tree view's
+  click notification carries no point and its double-click notification carries no item: the
+  point is the only thing that says which entry the reader pointed at, and the label-or-icon test
+  the only thing that tells an entry from the expand button beside it.
 - A page change from any source (combo, keys, outline click) selects the first outline item that
   names the page being shown, so the pane follows the reader like a reader's sidebar.
 - `WM_NOTIFY` reaches a handler; the frame's `layout()` splits the row under the toolbar into the
