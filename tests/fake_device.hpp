@@ -146,23 +146,161 @@ class RecordingCanvas final : public ofd::render::Canvas {
   std::vector<Event> events;
 };
 
-// Answers every question as "no face", which is all a path, clip or group test needs. Task 4
-// replaces it with a recording library that holds hand-built faces.
-class StubFontLibrary final : public ofd::render::FontLibrary {
+// One face drawn by hand: the characters it can draw and the glyph each one is, an advance per
+// glyph, and an outline one em square, so a case can say exactly what a face answers without a font
+// file. Advances and the outline are given in ems and answered in page DIP at the em they are asked
+// for, the way a real face scales its design units.
+class FakeTypeface final : public ofd::render::Typeface {
  public:
-  const ofd::render::Typeface* from_memory(std::span<const std::byte>, std::string_view,
-                                           std::size_t) override {
+  explicit FakeTypeface(std::string family) : family_(std::move(family)) {}
+
+  // Adds a character this face can draw: the glyph it draws and how far the pen moves after it, in
+  // ems. Chainable, so a case reads as the character map it is building.
+  FakeTypeface& map(std::uint32_t codepoint, std::uint16_t glyph, float advance_em) {
+    for (const Character& known : cmap_) {
+      if (known.codepoint == codepoint) {
+        return *this;
+      }
+    }
+    cmap_.push_back(Character{codepoint, glyph});
+    if (advances_.size() <= glyph) {
+      advances_.resize(glyph + 1, 0.0f);
+    }
+    advances_[glyph] = advance_em;
+    return *this;
+  }
+
+  // The `count` characters starting at `first`, each the next glyph id and each advancing
+  // `advance_em`: the latin alphabet a run test needs, without spelling out a table per case.
+  FakeTypeface& map_range(std::uint32_t first, std::uint16_t glyph, int count, float advance_em) {
+    for (int index = 0; index < count; ++index) {
+      map(first + static_cast<std::uint32_t>(index),
+          static_cast<std::uint16_t>(glyph + index), advance_em);
+    }
+    return *this;
+  }
+
+  std::string_view family() const noexcept override { return family_; }
+
+  bool has_glyph(std::uint32_t codepoint) const override { return glyph_id(codepoint) != 0; }
+
+  std::uint16_t glyph_id(std::uint32_t codepoint) const override {
+    for (const Character& known : cmap_) {
+      if (known.codepoint == codepoint) {
+        return known.glyph;
+      }
+    }
+    return 0;
+  }
+
+  ofd::render::FontMetrics metrics(float em_dip) const override {
+    return ofd::render::FontMetrics{em_dip, em_dip * ascent_em_, em_dip * descent_em_};
+  }
+
+  float advance(float em_dip, std::uint16_t glyph) const override {
+    ++advance_queries;
+    return glyph < advances_.size() ? em_dip * advances_[glyph] : 0.0f;
+  }
+
+  // The em square hanging below the glyph's origin, so a clip built from it is a box a case can
+  // name the corners of.
+  void glyph_outline(float em_dip, std::uint16_t glyph, ofd::render::Path& out) const override {
+    static_cast<void>(glyph);
+    ++outline_queries;
+    out.move_to(0.0f, 0.0f);
+    out.line_to(em_dip, 0.0f);
+    out.line_to(em_dip, -em_dip);
+    out.line_to(0.0f, -em_dip);
+    out.close();
+  }
+
+  // How many times the face was asked to measure or to outline, which is how a case says that the
+  // document's own advance was used instead of the face's.
+  mutable int advance_queries{0};
+  mutable int outline_queries{0};
+
+ private:
+  struct Character {
+    std::uint32_t codepoint;
+    std::uint16_t glyph;
+  };
+
+  std::string family_;
+  std::vector<Character> cmap_;
+  // One advance per glyph id, in ems.
+  std::vector<float> advances_;
+  float ascent_em_{0.8f};
+  float descent_em_{0.2f};
+};
+
+// The faces one target holds, and what it was asked for. A file the case makes readable is
+// registered under the name the document gave it and answers `from_memory` and `embedded`; the
+// installed faces answer `match` by family and `fallback_for` by character, so a case can say which
+// face answers and which one has to stand in.
+class RecordingFontLibrary final : public ofd::render::FontLibrary {
+ public:
+  const ofd::render::Typeface* from_memory(std::span<const std::byte>, std::string_view name,
+                                           std::size_t index) override {
+    asks.push_back("from_memory:" + std::string(name));
+    const ofd::render::Typeface* face = nullptr;
+    for (const ReadableFile& file : readable_files) {
+      if (file.name == name) {
+        face = file.face;
+      }
+    }
+    if (index >= registered.size()) {
+      registered.resize(index + 1, nullptr);
+    }
+    registered[index] = face;
+    return face;
+  }
+
+  const ofd::render::Typeface* embedded(std::size_t index) const override {
+    return index < registered.size() ? registered[index] : nullptr;
+  }
+
+  const ofd::render::Typeface* match(const ofd::render::FontRequest& request) override {
+    asks.push_back("match:" + std::string(request.family));
+    for (const ofd::render::Typeface* face : installed) {
+      if (face->family() == request.family) {
+        return face;
+      }
+    }
     return nullptr;
   }
 
-  const ofd::render::Typeface* match(const ofd::render::FontRequest&) override { return nullptr; }
-
-  const ofd::render::Typeface* fallback_for(std::uint32_t,
+  const ofd::render::Typeface* fallback_for(std::uint32_t codepoint,
                                             const ofd::render::FontRequest&) override {
+    asks.push_back("fallback:" + std::to_string(codepoint));
+    for (const ofd::render::Typeface* face : fallbacks) {
+      if (face->has_glyph(codepoint)) {
+        return face;
+      }
+    }
     return nullptr;
   }
 
-  void reset() override {}
+  void reset() override {
+    registered.clear();
+    asks.clear();
+  }
+
+  // The files a page may offer, by the name the document gives them: a name that is not here is a
+  // file this sink refuses.
+  struct ReadableFile {
+    std::string name;
+    const ofd::render::Typeface* face{nullptr};
+  };
+
+  std::vector<ReadableFile> readable_files;
+  // The installed faces `match` may answer, and the ones `fallback_for` may answer.
+  std::vector<const ofd::render::Typeface*> installed;
+  std::vector<const ofd::render::Typeface*> fallbacks;
+  // The faces registered so far, by the position the display list gives each file.
+  std::vector<const ofd::render::Typeface*> registered;
+  // What the translator asked for, in order, as `match:<family>`, `fallback:<codepoint>` and
+  // `from_memory:<name>`.
+  std::vector<std::string> asks;
 };
 
 // Records what the translator asked for, in the order it asked, and answers a picture unless a case
@@ -254,13 +392,11 @@ class RecordingDevice final : public ofd::render::Device {
 
   float pixels_per_dip() const override { return pixels_per_dip_; }
 
-  // Public like the canvas, because a case reads what the translator asked the target for.
+  // Public like the canvas, because a case reads -- and hands faces to -- the target it asked for.
   RecordingCanvas canvas_;
+  RecordingFontLibrary fonts_;
   RecordingImages images_;
   float pixels_per_dip_{2.0f};
-
- private:
-  StubFontLibrary fonts_;
 };
 
 }  // namespace ofd::test

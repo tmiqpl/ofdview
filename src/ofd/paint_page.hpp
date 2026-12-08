@@ -45,10 +45,11 @@ struct Frame {
 };
 
 // Paints one page into `device`: sets the page's matrix once, then walks the list's items in paint
-// order and hands each one to the canvas as primitives in page DIP.
+// order and hands each one to the canvas as primitives in page DIP. The page's embedded font files
+// are registered with the device's font library first, so a run can name one by its position.
 //
-// The returned count is how many items this translator drew nothing for -- a glyph run a later task
-// draws, a path that paints nothing, an image whose bytes or mask the sink cannot use, or a
+// The returned count is how many items this translator drew nothing for -- a glyph run no face can
+// draw, a path that paints nothing, an image whose bytes or mask the sink cannot use, or a
 // coordinate or matrix no rasteriser should see -- which is a diagnosis, not a failure: a document
 // oddity never costs the page. Only the sink's own device-level failure is thrown (RenderError).
 //

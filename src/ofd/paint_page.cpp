@@ -4,9 +4,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
+#include "ofd/text_shape.hpp"
 #include "render/canvas.hpp"
+#include "render/fonts.hpp"
 #include "render/images.hpp"
 
 namespace ofd {
@@ -295,18 +298,235 @@ bool draw_image_item(render::Canvas& canvas, render::Images& images, const Displ
   return true;
 }
 
+// The horizontal squeeze a run asks for, as the scale a rasteriser can lay down: a value that is not
+// a number, and one that is zero or less, is no squeeze at all, and one past 8 is more than any glyph
+// face was drawn to carry. Both renderers this seam replaces clamp it exactly here.
+float hscale_of(float hscale) {
+  if (!std::isfinite(hscale) || !(hscale > 0.0f)) {
+    return 1.0f;
+  }
+  return std::min(hscale, 8.0f);
+}
+
+// One glyph of a stretch where it is drawn: which glyph, and the matrix that carries it from its own
+// origin into page DIP.
+struct PlacedGlyph {
+  std::uint16_t glyph{0};
+  render::Matrix local;
+};
+
+// The glyphs of one stretch, each with its own matrix into page DIP. The pen walks the stretch's
+// advances -- the ones the document wrote or the face measured, settled by the shaper -- and every
+// glyph is drawn at its own pen, so a turn spins it about that point rather than about the run's
+// origin, and the squeeze narrows it about the same point while the pen keeps the distance the
+// document wrote. A run lying on its side is one em up from its baseline, because such a glyph is
+// placed by its box: the box is what fills the row, and a body left on the baseline would hang below
+// it. `item.sideways` is what the layout says for a run it could split into one run per character; a
+// run it could not carries the quarter turn itself, which is the same box.
+std::vector<PlacedGlyph> place_glyphs(const GlyphRunItem& item, const ShapedSegment& segment,
+                                      float hscale) {
+  std::vector<PlacedGlyph> placed;
+  placed.reserve(segment.glyphs.size());
+  const bool sideways = item.sideways || item.turn == 90 || item.turn == 270;
+  const render::Matrix residual = matrix_from(item.transform);
+  const float radians = static_cast<float>(item.turn) * 3.14159265358979323846f / 180.0f;
+  const render::Matrix turn{std::cos(radians), std::sin(radians),
+                            -std::sin(radians), std::cos(radians), 0.0f, 0.0f};
+  const render::Matrix squeeze{hscale, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+  float pen = 0.0f;
+  for (std::size_t glyph = 0; glyph < segment.glyphs.size(); ++glyph) {
+    const float offset_x =
+        glyph < segment.offsets_x_dip.size() ? segment.offsets_x_dip[glyph] : 0.0f;
+    const float offset_y =
+        glyph < segment.offsets_y_dip.size() ? segment.offsets_y_dip[glyph] : 0.0f;
+    const float origin_x = item.origin_x + pen + offset_x;
+    const float origin_y = item.origin_y - offset_y - (sideways ? segment.em_dip : 0.0f);
+    const render::Matrix translate{1.0f, 0.0f, 0.0f, 1.0f, origin_x, origin_y};
+    placed.push_back(PlacedGlyph{segment.glyphs[glyph], translate * turn * squeeze * residual});
+    if (glyph < segment.advances_dip.size()) {
+      pen += segment.advances_dip[glyph];
+    }
+  }
+  return placed;
+}
+
+// Hands one glyph run to the canvas. The shaper settles which face draws which character and how far
+// the pen walks; this places every glyph of every stretch and hands the stretch over as one
+// draw_glyphs, so a sink that can keep text as text keeps it. A hollow run paints its outlines
+// instead -- each glyph's outline under the same matrix the fill would have used, with a pen and no
+// fill, because the inside of a hollow run is not painted. A run nothing can draw is skipped, which
+// the caller counts.
+bool draw_text_item(render::Canvas& canvas, render::FontLibrary& fonts, const DisplayList& list,
+                    const GlyphRunItem& item) {
+  // A damaged document can parse to numbers no rasteriser should see, and the run's origin, size and
+  // matrix travel to the sink as directly as a path's points do, so the whole run is dropped here.
+  if (item.utf8.empty() || !std::isfinite(item.origin_x) || !std::isfinite(item.origin_y) ||
+      !std::isfinite(item.size_dip) || !(item.size_dip > 0.0f) || !all_finite(item.transform)) {
+    return false;
+  }
+  const bool paints_stroke = item.stroke_text;
+  if (!item.fill_text && !paints_stroke) {
+    return false;
+  }
+
+  const ShapedRun shaped = shape_run(item, fonts);
+  if (shaped.segments.empty()) {
+    return false;
+  }
+
+  render::Paint fill;
+  if (item.fill_text) {
+    fill.shader = shader_of(list, item.gradient, item.color_bgra);
+  }
+  // The pen's paint and pattern are the run's; its width is per glyph, because the matrix each glyph
+  // is drawn under scales it.
+  render::Paint stroke;
+  if (paints_stroke) {
+    stroke.shader = shader_of(list, item.stroke_gradient, item.stroke_bgra);
+    stroke.cap = item.cap;
+    stroke.join = item.join;
+    stroke.miter_limit = item.miter_limit;
+  }
+
+  const float hscale = hscale_of(item.hscale);
+  bool drew = false;
+  for (const ShapedSegment& segment : shaped.segments) {
+    if (segment.face == nullptr || segment.glyphs.empty()) {
+      continue;
+    }
+    const std::vector<PlacedGlyph> glyphs = place_glyphs(item, segment, hscale);
+    if (glyphs.empty()) {
+      continue;
+    }
+    if (item.fill_text) {
+      std::vector<render::GlyphPlacement> placements;
+      placements.reserve(glyphs.size());
+      for (const PlacedGlyph& glyph : glyphs) {
+        placements.push_back(render::GlyphPlacement{glyph.local.a, glyph.local.b, glyph.local.c,
+                                                    glyph.local.d, glyph.local.e, glyph.local.f});
+      }
+      canvas.draw_glyphs(*segment.face, segment.em_dip, segment.glyphs, placements, fill);
+      drew = true;
+    }
+    if (!paints_stroke) {
+      continue;
+    }
+    for (const PlacedGlyph& glyph : glyphs) {
+      // The pen travels with the glyph, so its width and its dash lengths are scaled by the glyph's
+      // own matrix exactly as a path item's are: sqrt(|det|) is the length scale of a similarity, is
+      // a sane answer for anything else, and stays positive for a mirroring one.
+      const float pen_scale = std::sqrt(std::fabs(glyph.local.determinant()));
+      const float width = item.stroke_width_dip * pen_scale;
+      if (!std::isfinite(width) || !(width > 0.0f)) {
+        continue;
+      }
+      render::Path outline;
+      segment.face->glyph_outline(segment.em_dip, glyph.glyph, outline);
+      if (outline.empty()) {
+        continue;
+      }
+      render::Paint pen = stroke;
+      pen.stroke_width = width;
+      pen.dash.reserve(item.dash.size());
+      for (const float length : item.dash) {
+        pen.dash.push_back(length * pen_scale);
+      }
+      pen.dash_offset = item.dash_offset_dip * pen_scale;
+      canvas.save();
+      canvas.concat(glyph.local);
+      // No fill: a hollow run paints its outline, and a transparent fill would make every sink paint
+      // an invisible surface for nothing.
+      canvas.draw_path(outline, nullptr, &pen);
+      canvas.restore();
+      drew = true;
+    }
+  }
+  return drew;
+}
+
+// Appends `source` to `target` with every point mapped through `transform`. A glyph outline is built
+// at the glyph's own origin, and a clip carries page DIP with no matrix of its own, so the outline
+// has to arrive where the fill would have drawn it.
+void add_transformed(const render::Path& source, const render::Matrix& transform,
+                     render::Path& target) {
+  for (const render::Path::Segment& segment : source.segments()) {
+    switch (segment.kind) {
+      case render::Path::Segment::Kind::MoveTo: {
+        float x = 0.0f;
+        float y = 0.0f;
+        transform.transform_point(segment.x[0], segment.x[1], x, y);
+        target.move_to(x, y);
+        break;
+      }
+      case render::Path::Segment::Kind::LineTo: {
+        float x = 0.0f;
+        float y = 0.0f;
+        transform.transform_point(segment.x[0], segment.x[1], x, y);
+        target.line_to(x, y);
+        break;
+      }
+      case render::Path::Segment::Kind::CubicTo: {
+        float x1 = 0.0f;
+        float y1 = 0.0f;
+        float x2 = 0.0f;
+        float y2 = 0.0f;
+        float x = 0.0f;
+        float y = 0.0f;
+        transform.transform_point(segment.x[0], segment.x[1], x1, y1);
+        transform.transform_point(segment.x[2], segment.x[3], x2, y2);
+        transform.transform_point(segment.x[4], segment.x[5], x, y);
+        target.cubic_to(x1, y1, x2, y2, x, y);
+        break;
+      }
+      case render::Path::Segment::Kind::Close:
+        target.close();
+        break;
+    }
+  }
+}
+
+// The outlines of the areas a document wrote as text objects, appended to `region` where the fill
+// would have drawn them: 8.4 lets an `Area` be a text object, and the region it makes is the ink of
+// its letters.
+void append_text_outlines(std::span<const GlyphRunItem> texts, render::FontLibrary& fonts,
+                          render::Path& region) {
+  for (const GlyphRunItem& run : texts) {
+    // The same guard the painted run takes: a glyph outline built from numbers no rasteriser should
+    // see must not reach a clip, where it would decide what the page shows.
+    if (run.utf8.empty() || !std::isfinite(run.origin_x) || !std::isfinite(run.origin_y) ||
+        !std::isfinite(run.size_dip) || !(run.size_dip > 0.0f) || !all_finite(run.transform)) {
+      continue;
+    }
+    const ShapedRun shaped = shape_run(run, fonts);
+    const float hscale = hscale_of(run.hscale);
+    for (const ShapedSegment& segment : shaped.segments) {
+      if (segment.face == nullptr || segment.glyphs.empty()) {
+        continue;
+      }
+      for (const PlacedGlyph& glyph : place_glyphs(run, segment, hscale)) {
+        render::Path outline;
+        segment.face->glyph_outline(segment.em_dip, glyph.glyph, outline);
+        add_transformed(outline, glyph.local, region);
+      }
+    }
+  }
+}
+
 // Pushes one clip, inside the save() that gives its pop something to put back. The item's areas are
-// already page DIP, so its own matrix is the identity; the rule is the item's, because a text
-// area's glyph contours have to fill as the union of the same item's rectangles. A clip whose
-// contours are unusable goes on clipping -- to an empty region -- because showing content a
-// boundary was meant to keep out is the one answer a clip must never give. `ClipItem::texts` is a
-// later task's; for now the area is its contours alone.
-void push_clip(render::Canvas& canvas, const ClipItem& item) {
+// already page DIP, so its own matrix is the identity; the rule is the item's, because a text area's
+// glyph contours have to fill as the union of the same item's rectangles. Its own contours come
+// first and the outlines of the areas it wrote as text after them -- both under one rule, the way
+// both renderers this seam replaces built the mask -- so a clip made only of text is the ink of its
+// letters rather than the empty region it would otherwise be. A clip whose contours are unusable
+// goes on clipping: to what could be built, and to nothing when nothing could, because showing
+// content a boundary was meant to keep out is the one answer a clip must never give.
+void push_clip(render::Canvas& canvas, render::FontLibrary& fonts, const ClipItem& item) {
   render::Path region;
   region.set_fill_rule(item.even_odd ? render::FillRule::EvenOdd : render::FillRule::NonZero);
   if (all_finite(item.segs)) {
     add_figures(item.segs, render::Matrix{}, region);
   }
+  append_text_outlines(item.texts, fonts, region);
   canvas.save();
   canvas.clip_path(region);
 }
@@ -335,6 +555,16 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
   std::vector<std::size_t> group_ends;
   std::size_t skipped = 0;
 
+  // A page's own font files go in before any of its text: a run names one by its position in this
+  // list, and the library is idempotent, so a repaint recognises the file it already holds instead
+  // of parsing it again. A file no sink can read is remembered as unreadable there, which is what a
+  // run naming it falls back from -- and counts.
+  render::FontLibrary& fonts = device.fonts();
+  for (std::size_t i = 0; i < list.embedded_fonts.size(); ++i) {
+    const EmbeddedFont& font = list.embedded_fonts[i];
+    static_cast<void>(fonts.from_memory(font.bytes, font.family_name, i));
+  }
+
   for (std::size_t i = 0; i < list.items.size(); ++i) {
     while (!group_ends.empty() && group_ends.back() == i) {
       canvas.restore_layer();
@@ -342,7 +572,11 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
     }
 
     const auto& item = list.items[i];
-    if (const auto* path = std::get_if<PathItem>(&item)) {
+    if (const auto* run = std::get_if<GlyphRunItem>(&item)) {
+      if (!draw_text_item(canvas, fonts, list, *run)) {
+        ++skipped;
+      }
+    } else if (const auto* path = std::get_if<PathItem>(&item)) {
       if (!draw_path_item(canvas, list, *path)) {
         ++skipped;
       }
@@ -351,7 +585,7 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
         ++skipped;
       }
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
-      push_clip(canvas, *clip);
+      push_clip(canvas, fonts, *clip);
       ++clip_depth;
     } else if (std::holds_alternative<ClipPopItem>(item)) {
       // A pop with nothing to pop is ignored rather than restoring past the page's own state.
@@ -364,9 +598,6 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
       // composite object means; the layer closes before the item its count ends at.
       canvas.save_layer(group->opacity);
       group_ends.push_back(i + 1 + group->item_count);
-    } else {
-      // A glyph run: a later task draws it.
-      ++skipped;
     }
   }
 

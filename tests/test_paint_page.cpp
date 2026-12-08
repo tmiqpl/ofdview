@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -28,6 +29,7 @@ using ofd::OpacityGroup;
 using ofd::PagePlacement;
 using ofd::PathItem;
 using ofd::PathSeg;
+using ofd::test::FakeTypeface;
 using ofd::test::RecordingCanvas;
 using ofd::test::RecordingDevice;
 
@@ -106,6 +108,19 @@ std::size_t count_of(const RecordingDevice& device, Kind kind) {
 // A resource's encoded bytes: one non-zero byte is enough, because the translator only asks whether
 // there are any.
 std::vector<std::byte> bytes_of() { return std::vector<std::byte>(1, std::byte{0}); }
+
+// A run of `utf8` in the face every text case here hands its device, at one em of ten DIP, starting
+// at (origin_x, origin_y). A case that cares about advances writes them; the ones that do not get a
+// run the face measures.
+GlyphRunItem text_run_of(std::string utf8, float origin_x, float origin_y) {
+  GlyphRunItem run;
+  run.font_family = "Latin";
+  run.utf8 = std::move(utf8);
+  run.size_dip = 10.0f;
+  run.origin_x = origin_x;
+  run.origin_y = origin_y;
+  return run;
+}
 
 // The canvas's events without the page's own SetMatrix, which every case shares and none of these
 // cases is about.
@@ -852,4 +867,222 @@ TEST(a_gradient_stroke_carries_the_ramp_and_the_scaled_width) {
   CHECK(drawn.stroke.shader.spread == ofd::render::Spread::Repeat);
   REQUIRE(drawn.stroke.shader.stops.size() == 3);
   CHECK(near(drawn.stroke.stroke_width, 2.0f, 1e-5f));  // 1 * sqrt(|det| = 4)
+}
+
+TEST(a_glyph_run_arrives_as_placements_and_the_paint_the_run_carries) {
+  // One run, one face, two characters: the canvas is handed the glyphs the face maps them to, the em
+  // the run draws at, one placement per glyph and the run's own colour -- and the item counts as
+  // drawn rather than skipped.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f).map('b', 2, 0.5f);
+  RecordingDevice device;
+  device.fonts_.installed.push_back(&latin);
+
+  GlyphRunItem run = text_run_of("ab", 10.0f, 20.0f);
+  run.color_bgra = 0xFF112233u;
+  const std::size_t skipped = ofd::paint_page(page_of({run}), device, placement_of(0, 0, 1));
+
+  const auto& drawn = only_event_of(device, Kind::DrawGlyphs);
+  CHECK(drawn.typeface == &latin);
+  CHECK(near(drawn.em_dip, 10.0f, 1e-6f));
+  REQUIRE(drawn.glyphs.size() == 2);
+  CHECK_EQ(drawn.glyphs[0], 1);
+  CHECK_EQ(drawn.glyphs[1], 2);
+  REQUIRE(drawn.placements.size() == 2);
+  CHECK_EQ(drawn.paint.shader.color, 0xFF112233u);
+  CHECK(skipped == 0);
+}
+
+TEST(an_hscale_of_two_narrows_the_glyphs_and_keeps_the_advances) {
+  // hscale 2 over two characters advancing 4 each: the squeeze is the glyph's own, so `a` is 2 while
+  // the run's transform is the identity, and the pen keeps the document's advance -- the second glyph
+  // starts 4 DIP on and not 8.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f).map('b', 2, 0.5f);
+  RecordingDevice device;
+  device.fonts_.installed.push_back(&latin);
+
+  GlyphRunItem run = text_run_of("ab", 10.0f, 20.0f);
+  run.hscale = 2.0f;
+  run.advances_dip = {4.0f, 4.0f};
+  run.advances_are_absolute = true;
+  ofd::paint_page(page_of({run}), device, placement_of(0, 0, 1));
+
+  const auto& drawn = only_event_of(device, Kind::DrawGlyphs);
+  REQUIRE(drawn.placements.size() == 2);
+  CHECK(near(drawn.placements[0].a, 2.0f, 1e-5f));
+  CHECK(near(drawn.placements[0].d, 1.0f, 1e-5f));
+  CHECK(near(drawn.placements[0].e, 10.0f, 1e-5f));
+  CHECK(near(drawn.placements[1].e, 14.0f, 1e-5f));  // 10 + 4, not 10 + 8
+}
+
+TEST(a_turn_of_ninety_degrees_rotates_each_glyph_about_its_own_pen) {
+  // `CharDirection` on a run the layout could not split: the placement's linear part is a quarter
+  // turn about the glyph's own pen, so `b` is 1 and `c` is -1 while `e` is the pen itself. A quarter
+  // turn is drawn by its box, exactly as the sideways case below pins, so `f` is the baseline lifted
+  // one em rather than the baseline itself.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f).map('b', 2, 0.5f);
+  RecordingDevice device;
+  device.fonts_.installed.push_back(&latin);
+
+  GlyphRunItem run = text_run_of("ab", 10.0f, 20.0f);
+  run.turn = 90;
+  run.advances_dip = {4.0f, 4.0f};
+  run.advances_are_absolute = true;
+  ofd::paint_page(page_of({run}), device, placement_of(0, 0, 1));
+
+  const auto& drawn = only_event_of(device, Kind::DrawGlyphs);
+  REQUIRE(drawn.placements.size() == 2);
+  CHECK(near(drawn.placements[0].a, 0.0f, 1e-5f));
+  CHECK(near(drawn.placements[0].b, 1.0f, 1e-5f));
+  CHECK(near(drawn.placements[0].c, -1.0f, 1e-5f));
+  CHECK(near(drawn.placements[0].d, 0.0f, 1e-5f));
+  CHECK(near(drawn.placements[0].e, 10.0f, 1e-5f));  // the pen the first glyph is drawn at
+  CHECK(near(drawn.placements[1].e, 14.0f, 1e-5f));  // and the second, one advance on
+  CHECK(near(drawn.placements[1].f, 10.0f, 1e-5f));  // 20 - 10: the box is one em tall
+}
+
+TEST(a_sideways_run_lifts_the_glyph_by_its_em) {
+  // A run the layout put on its side is placed by its box: the glyph moves up one em from the
+  // baseline, so the row it sits in is filled instead of the body hanging below it.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f);
+  RecordingDevice device;
+  device.fonts_.installed.push_back(&latin);
+
+  GlyphRunItem run = text_run_of("a", 10.0f, 20.0f);
+  run.sideways = true;
+  run.advances_dip = {4.0f};
+  run.advances_are_absolute = true;
+  ofd::paint_page(page_of({run}), device, placement_of(0, 0, 1));
+
+  const auto& drawn = only_event_of(device, Kind::DrawGlyphs);
+  REQUIRE(drawn.placements.size() == 1);
+  const ofd::render::GlyphPlacement& placement = drawn.placements.front();
+  CHECK(near(placement.a, 1.0f, 1e-5f));
+  CHECK(near(placement.d, 1.0f, 1e-5f));
+  CHECK(near(placement.e, 10.0f, 1e-5f));
+  CHECK(near(placement.f, 10.0f, 1e-5f));  // 20 - the em of 10
+}
+
+TEST(an_hscale_on_a_mirrored_run_still_squeezes) {
+  // The run's transform is a mirror in x and the squeeze is 2: `a` is -2 and `d` is 1, so the squeeze
+  // is applied once and is not flipped again by the order it is composed in.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f);
+  RecordingDevice device;
+  device.fonts_.installed.push_back(&latin);
+
+  GlyphRunItem run = text_run_of("a", 10.0f, 20.0f);
+  run.transform[0] = -1.0f;
+  run.hscale = 2.0f;
+  run.advances_dip = {4.0f};
+  run.advances_are_absolute = true;
+  ofd::paint_page(page_of({run}), device, placement_of(0, 0, 1));
+
+  const auto& drawn = only_event_of(device, Kind::DrawGlyphs);
+  REQUIRE(drawn.placements.size() == 1);
+  const ofd::render::GlyphPlacement& placement = drawn.placements.front();
+  CHECK(near(placement.a, -2.0f, 1e-5f));
+  CHECK(near(placement.d, 1.0f, 1e-5f));
+}
+
+TEST(a_text_area_clips_to_its_glyph_outlines_and_to_its_own_contours) {
+  // Areas a document wrote as text objects: the item's own four corners come first, and the outline
+  // of every glyph follows it, placed exactly where the fill would have drawn that glyph.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f).map('b', 2, 0.5f);
+  RecordingDevice device;
+  device.fonts_.installed.push_back(&latin);
+
+  ClipItem clip;
+  clip.segs.push_back({PathSeg::Kind::MoveTo, {0.0f, 0.0f}});
+  clip.segs.push_back({PathSeg::Kind::LineTo, {10.0f, 0.0f}});
+  clip.segs.push_back({PathSeg::Kind::LineTo, {10.0f, 10.0f}});
+  clip.segs.push_back({PathSeg::Kind::LineTo, {0.0f, 10.0f}});
+  GlyphRunItem run = text_run_of("ab", 20.0f, 30.0f);
+  run.advances_dip = {4.0f, 4.0f};
+  run.advances_are_absolute = true;
+  clip.texts.push_back(run);
+
+  ofd::paint_page(page_of({clip}), device, placement_of(0, 0, 1));
+
+  const auto& clipped = only_event_of(device, Kind::ClipPath);
+  // Four corners and then five segments of em square per glyph: the clip is not an empty region.
+  REQUIRE(clipped.path.segments().size() == 4 + 2 * 5);
+  CHECK(clipped.path.fill_rule() == ofd::render::FillRule::NonZero);
+  CHECK(near(clipped.path.segments()[0].x[0], 0.0f, 1e-6f));
+  CHECK(near(clipped.path.segments()[2].x[0], 10.0f, 1e-6f));
+
+  const ofd::render::Path::Segment& first = clipped.path.segments()[4];
+  CHECK(first.kind == ofd::render::Path::Segment::Kind::MoveTo);
+  CHECK(near(first.x[0], 20.0f, 1e-6f));
+  CHECK(near(first.x[1], 30.0f, 1e-6f));
+  const ofd::render::Path::Segment& second = clipped.path.segments()[9];
+  CHECK(second.kind == ofd::render::Path::Segment::Kind::MoveTo);
+  CHECK(near(second.x[0], 24.0f, 1e-6f));  // one advance of 4 further on
+  CHECK(near(second.x[1], 30.0f, 1e-6f));
+}
+
+TEST(a_text_area_with_no_contours_clips_to_its_glyphs_alone) {
+  // The same item without a path of its own -- an area the document wrote as nothing but text. The
+  // region is the letters' ink; clipping to the empty set it never had would blank everything the
+  // area was meant to show.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f);
+  RecordingDevice device;
+  device.fonts_.installed.push_back(&latin);
+
+  ClipItem clip;
+  GlyphRunItem run = text_run_of("a", 20.0f, 30.0f);
+  run.advances_dip = {4.0f};
+  run.advances_are_absolute = true;
+  clip.texts.push_back(run);
+
+  ofd::paint_page(page_of({clip}), device, placement_of(0, 0, 1));
+
+  const auto& clipped = only_event_of(device, Kind::ClipPath);
+  REQUIRE(clipped.path.segments().size() == 5);  // one glyph's em square and nothing else
+  CHECK(clipped.path.segments().front().kind == ofd::render::Path::Segment::Kind::MoveTo);
+  CHECK(near(clipped.path.segments().front().x[0], 20.0f, 1e-6f));
+  CHECK(near(clipped.path.segments().front().x[1], 30.0f, 1e-6f));
+}
+
+TEST(a_hollow_run_strokes_each_glyph_and_fills_nothing) {
+  // `Stroke="true" Fill="false"` -- a hollow title. The letters are their outline, laid down with
+  // the run's pen and no fill at all, inside the save() that gives each glyph's own placement back.
+  // The pen's width travels with the run's residual matrix, exactly as a path's does, so the 2 DIP
+  // pen of a run scaled 2x is laid down 4 DIP wide.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f);
+  RecordingDevice device;
+  device.fonts_.installed.push_back(&latin);
+
+  GlyphRunItem run = text_run_of("a", 10.0f, 20.0f);
+  run.fill_text = false;
+  run.stroke_text = true;
+  run.stroke_width_dip = 2.0f;
+  run.stroke_bgra = 0xFF00FF00u;
+  run.transform[0] = 2.0f;
+  run.transform[3] = 2.0f;
+  run.advances_dip = {4.0f};
+  run.advances_are_absolute = true;
+  const std::size_t skipped = ofd::paint_page(page_of({run}), device, placement_of(0, 0, 1));
+
+  CHECK(skipped == 0);
+  CHECK(count_of(device, Kind::DrawGlyphs) == 0);  // no fill: the inside is not painted at all
+  const auto& drawn = only_event_of(device, Kind::DrawPath);
+  CHECK(!drawn.has_fill);
+  REQUIRE(drawn.has_stroke);
+  CHECK(near(drawn.stroke.stroke_width, 4.0f, 1e-5f));  // 2 * sqrt(|det| = 4)
+  CHECK_EQ(drawn.stroke.shader.color, 0xFF00FF00u);
+  REQUIRE(drawn.path.segments().size() == 5);  // the face's own outline, unplaced
+
+  const auto& concatenated = only_event_of(device, Kind::Concat);
+  CHECK(near(concatenated.matrix.a, 2.0f, 1e-5f));
+  CHECK(near(concatenated.matrix.e, 10.0f, 1e-5f));  // the glyph's pen
+  CHECK(near(concatenated.matrix.f, 20.0f, 1e-5f));
+  CHECK(count_of(device, Kind::Save) == 1);
+  CHECK(count_of(device, Kind::Restore) == 1);
 }

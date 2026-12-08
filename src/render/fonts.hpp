@@ -81,6 +81,11 @@ class FontLibrary {
   // file it already has rather than parsing it again. nullptr means the file could not be read.
   virtual const Typeface* from_memory(std::span<const std::byte> file, std::string_view name,
                                       std::size_t index) = 0;
+  // The face registered for `index` -- the position of a display list's embedded font -- or nullptr
+  // when the library holds nothing there (the page never offered the file, or this sink rejected
+  // it). A run that names its glyph indices must be drawn with the file they address, so the shaper
+  // asks this, never `match`.
+  virtual const Typeface* embedded(std::size_t index) const = 0;
   // The installed face the request names, or nullptr when the system has none: the caller decides
   // what to fall back to, so this never guesses.
   virtual const Typeface* match(const FontRequest& request) = 0;
