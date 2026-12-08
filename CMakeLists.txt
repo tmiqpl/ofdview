@@ -55,10 +55,9 @@ add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.c
                                     src/ofd/outline.cpp src/doc/outline.cpp
                                     src/ofd/signature.cpp src/render/backend.cpp
                                     src/render/d2d_factory.cpp
-                                    src/render/d2d_renderer.cpp src/render/font_provider.cpp
                                     src/render/font_style.cpp src/render/system_module.cpp
                                     src/render/font_name.cpp
-                                    src/render/image_cache.cpp src/render/image_mask.cpp
+                                    src/render/image_mask.cpp
                                     src/render/gradient_raster.cpp src/render/d2d_backend.cpp
                                     src/render/canvas.cpp src/render/d2d_canvas.cpp
                                     src/render/d2d_device.cpp src/render/d2d_fonts.cpp

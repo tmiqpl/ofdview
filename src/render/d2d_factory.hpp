@@ -18,7 +18,7 @@ class D2dFactory {
  public:
   // Creates both factories, initialising COM for the thread on the way -- a different apartment
   // already in place is not an error, because Direct2D works in either. Throws RenderError
-  // (declared in d2d_renderer.hpp) when either cannot be made.
+  // (declared in render_error.hpp) when either cannot be made.
   static D2dFactory create();
 
   ID2D1Factory* factory() const noexcept { return factory_.Get(); }
