@@ -169,8 +169,8 @@ TEST(paint_page_sets_one_matrix_for_the_page_placement) {
 }
 
 TEST(paint_page_counts_the_items_it_skipped) {
-  // One drawable path and one image the translator cannot draw yet: the path still paints and the
-  // count names the one item the page went without.
+  // One drawable path and one picture whose resource this page does not carry: the path still paints
+  // and the count names the one item the page went without.
   ofd::ImageItem picture = placed_image();
   picture.image_index = 0;
   RecordingDevice device;
@@ -593,6 +593,93 @@ TEST(an_image_with_a_negative_destination_is_folded_positive) {
   CHECK(near(drawn.dest.h, 10.0f, 1e-6f));
 }
 
+TEST(an_image_with_a_zero_area_box_draws_nothing) {
+  // A Boundary one of whose two lengths is zero covers no ground: the cache is never asked for a
+  // picture that cannot show, no matrix is pushed, nothing is laid down, and the walk goes on to
+  // the item after it.
+  ImageItem empty = placed_image();
+  empty.image_index = 0;
+  empty.dest_h = 0.0f;
+  DisplayList list = page_of({empty, filled_path()});
+  list.images.push_back(ImageRequest{"img-0", bytes_of(), false});
+
+  RecordingDevice device;
+  const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  CHECK(device.images_.calls.empty());
+  CHECK(count_of(device, Kind::DrawImage) == 0);
+  CHECK(count_of(device, Kind::Save) == 0);
+  CHECK(count_of(device, Kind::Concat) == 0);
+  CHECK(count_of(device, Kind::DrawPath) == 1);
+  CHECK(skipped == 1);
+}
+
+TEST(an_image_with_a_non_finite_transform_draws_nothing) {
+  // A damaged document writes a NaN into the picture's matrix, which would turn every point it
+  // touches into one: the item is dropped like a path's, so the cache is never asked, no matrix is
+  // pushed, nothing is laid down, and the item after it still paints.
+  ImageItem broken = placed_image();
+  broken.image_index = 0;
+  broken.transform[0] = std::nanf("");
+  DisplayList list = page_of({broken, filled_path()});
+  list.images.push_back(ImageRequest{"img-0", bytes_of(), false});
+
+  RecordingDevice device;
+  const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  CHECK(device.images_.calls.empty());
+  CHECK(count_of(device, Kind::DrawImage) == 0);
+  CHECK(count_of(device, Kind::Save) == 0);
+  CHECK(count_of(device, Kind::Concat) == 0);
+  CHECK(count_of(device, Kind::DrawPath) == 1);
+  CHECK(skipped == 1);
+}
+
+TEST(an_image_with_a_non_finite_opacity_draws_nothing) {
+  // Alpha travels to the sink as directly as the box does, so a NaN in it is a skip too rather than
+  // a picture laid down at an alpha no rasteriser can read.
+  ImageItem broken = placed_image();
+  broken.image_index = 0;
+  broken.opacity = std::nanf("");
+  DisplayList list = page_of({broken, filled_path()});
+  list.images.push_back(ImageRequest{"img-0", bytes_of(), false});
+
+  RecordingDevice device;
+  const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  CHECK(device.images_.calls.empty());
+  CHECK(count_of(device, Kind::DrawImage) == 0);
+  CHECK(count_of(device, Kind::Save) == 0);
+  CHECK(count_of(device, Kind::Concat) == 0);
+  CHECK(count_of(device, Kind::DrawPath) == 1);
+  CHECK(skipped == 1);
+}
+
+TEST(an_opacity_outside_its_range_is_clamped) {
+  // Alpha is defined on [0,1] and a damaged document can write outside it: the sink is handed 1 for
+  // 1.5 and 0 for -0.5, so no sink has to invent what an out-of-range alpha means.
+  ImageItem item = placed_image();
+  item.image_index = 0;
+  const ImageRequest request{"img-0", bytes_of(), false};
+
+  item.opacity = 1.5f;
+  {
+    DisplayList list = page_of({item});
+    list.images.push_back(request);
+    RecordingDevice device;
+    ofd::paint_page(list, device, placement_of(0, 0, 1));
+    CHECK(near(only_event_of(device, Kind::DrawImage).opacity, 1.0f, 1e-6f));
+  }
+  item.opacity = -0.5f;
+  {
+    DisplayList list = page_of({item});
+    list.images.push_back(request);
+    RecordingDevice device;
+    ofd::paint_page(list, device, placement_of(0, 0, 1));
+    CHECK(near(only_event_of(device, Kind::DrawImage).opacity, 0.0f, 1e-6f));
+  }
+}
+
 TEST(a_mask_is_never_near_white_keyed) {
   // A mask is a binary picture, so it is decoded exactly as stored: keying its near-white pixels
   // out would eat the pixels that say "cut here". The base keeps the request's own option, so a
@@ -643,6 +730,30 @@ TEST(a_gradient_item_becomes_a_shader_with_its_spread_rule) {
   CHECK(near(shader.x1, 60.0f, 1e-6f));
   CHECK(near(shader.y1, 60.0f, 1e-6f));
   CHECK(near(shader.r1, 46.0f, 1e-6f));
+}
+
+TEST(an_unsorted_ramp_reaches_the_canvas_sorted) {
+  // A Shader documents its stops sorted by position and the layout writes them that way; a damaged
+  // document does not. The seam sorts them -- stably, so two stops the document puts at one position
+  // keep the order it wrote them in -- and clamps each position into [0,1], the whole domain a ramp
+  // is defined on.
+  GradientItem ramp = ramp_of(1);
+  ramp.stops.clear();
+  ramp.stops.push_back(GradientStopItem{1.5f, 0xFFFF0000u});   // red, clamped to 1
+  ramp.stops.push_back(GradientStopItem{0.5f, 0xFF00FF00u});   // green
+  ramp.stops.push_back(GradientStopItem{-0.5f, 0xFF0000FFu});  // blue, clamped to 0
+  ramp.stops.push_back(GradientStopItem{0.5f, 0xFF00FFFFu});   // yellow, the second stop at 0.5
+
+  const ofd::render::Shader shader = shader_of(ramp);
+  REQUIRE(shader.stops.size() == 4);
+  CHECK_EQ(shader.stops[0].bgra, 0xFF0000FFu);
+  CHECK_EQ(shader.stops[1].bgra, 0xFF00FF00u);
+  CHECK_EQ(shader.stops[2].bgra, 0xFF00FFFFu);
+  CHECK_EQ(shader.stops[3].bgra, 0xFFFF0000u);
+  CHECK(near(shader.stops[0].position, 0.0f, 1e-6f));
+  CHECK(near(shader.stops[1].position, 0.5f, 1e-6f));
+  CHECK(near(shader.stops[2].position, 0.5f, 1e-6f));
+  CHECK(near(shader.stops[3].position, 1.0f, 1e-6f));
 }
 
 TEST(an_unknown_extend_value_pads) {

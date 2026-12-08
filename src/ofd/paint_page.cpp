@@ -38,10 +38,12 @@ render::Spread spread_of(int extend) {
 // carries. The index is -1 when the item paints a colour, and also when the document asked for a
 // gradient this build could not read -- the layout leaves the colour in place so the item still
 // paints. A ramp needs two stops to sweep between, which is what a Shader documents, so one that
-// carries fewer paints the item's colour instead of a ramp with nothing in it; its stop positions
-// are clamped to [0,1] because that is the whole domain a ramp is defined on. Everything else is
-// copied verbatim: it is page DIP already, because OFD's object frame makes the ramp sweep the page
-// while the objects it paints stay where their Boundary puts them, so nothing here transforms it.
+// carries fewer paints the item's colour instead of a ramp with nothing in it; its stops are sorted
+// by position and each position clamped to [0,1] because a Shader documents both and that interval
+// is the whole domain a ramp is defined on -- the layout guarantees both, a damaged document does
+// not. Everything else is copied verbatim: it is page DIP already, because OFD's object frame makes
+// the ramp sweep the page while the objects it paints stay where their Boundary puts them, so
+// nothing here transforms it.
 render::Shader shader_of(const DisplayList& list, int gradient, std::uint32_t solid) {
   render::Shader shader;
   if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
@@ -59,6 +61,13 @@ render::Shader shader_of(const DisplayList& list, int gradient, std::uint32_t so
   for (const GradientStopItem& stop : ramp.stops) {
     shader.stops.push_back(render::GradientStop{std::clamp(stop.position, 0.0f, 1.0f), stop.bgra});
   }
+  // Sorted stably, so two stops the document puts at one position keep the order it wrote them in:
+  // a ramp reads from the first circle to the last, and a sink that sweeps the stops in the order
+  // it finds them would otherwise paint a document's stops backwards.
+  std::stable_sort(shader.stops.begin(), shader.stops.end(),
+                   [](const render::GradientStop& lhs, const render::GradientStop& rhs) {
+                     return lhs.position < rhs.position;
+                   });
   shader.x0 = ramp.x0;
   shader.y0 = ramp.y0;
   shader.x1 = ramp.x1;
@@ -232,6 +241,11 @@ bool draw_image_item(render::Canvas& canvas, render::Images& images, const Displ
     return false;
   }
 
+  // The alpha the picture is laid down with, clamped once here rather than in every sink that
+  // follows: alpha is defined on [0,1], and a damaged document can write a value outside it. Both
+  // renderers this seam replaces clamp it themselves, so clamping is what a sink already assumes.
+  const float opacity = std::clamp(item.opacity, 0.0f, 1.0f);
+
   const ImageRequest* request = request_at(list, item.image_index);
   if (request == nullptr) {
     return false;
@@ -260,7 +274,7 @@ bool draw_image_item(render::Canvas& canvas, render::Images& images, const Displ
 
   canvas.save();
   canvas.concat(matrix_from(item.transform));
-  canvas.draw_image(*base, dest, item.opacity);
+  canvas.draw_image(*base, dest, opacity);
   canvas.restore();
   return true;
 }
