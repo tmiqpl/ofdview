@@ -671,8 +671,8 @@ void ViewCore::on_paint() {
   std::int32_t status = paint_frame();
   // A device reset ends the frame with D2DERR_RECREATE_TARGET, or takes the whole device with it.
   // The backend knows which of its statuses those are, rebuilds everything that belonged to the
-  // device -- the font provider and the image cache included -- and the frame is painted once
-  // more on the new one.
+  // device -- the font library and the pictures cached for it included -- and the frame is painted
+  // once more on the new one.
   if (lost(status)) {
     backend->recover();
     status = paint_frame();
@@ -746,6 +746,13 @@ std::int32_t ViewCore::paint_frame() {
                             ? page_tops_dip[static_cast<std::size_t>(index)]
                             : 0.0f;
       if (top + page_height_dip(index) <= view_top || top >= view_bottom) {
+        continue;
+      }
+      // A zoom that is not a positive finite number reaches the canvas as a matrix of NaNs, and the
+      // seam promises a sink a scale it can apply: the page is dropped here rather than laid out and
+      // handed on. The GDI+ backend guarded each placement like this while it drew the list itself;
+      // the frame that makes the placement is where the guard lives now.
+      if (!(zoom > 0.0f) || !std::isfinite(zoom)) {
         continue;
       }
 

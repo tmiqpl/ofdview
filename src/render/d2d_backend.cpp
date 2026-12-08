@@ -234,7 +234,11 @@ Device* D2dBackend::begin_frame(int width_px, int height_px, unsigned dpi,
     device_ = std::make_unique<D2dDevice>(*canvas_, *fonts_, *images_, dpi_scale());
   } catch (const std::exception&) {
     // A target that cannot be drawn on is a failed frame; the session it began is still ended, by
-    // end_frame(), so the surface is usable for the next one.
+    // end_frame(), so the surface is usable for the next one. Whichever half of the frame's view was
+    // built goes with the failure: a canvas and a device left behind are handed to nobody, and the
+    // next frame would find them over a target it is drawing into itself.
+    canvas_.reset();
+    device_.reset();
     frame_failure_ = frame_status(E_FAIL);
     return nullptr;
   }

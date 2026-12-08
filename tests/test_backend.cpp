@@ -503,15 +503,20 @@ TEST_REQUIRES_BACKEND(Direct2D, a_frame_needs_no_surface_and_says_so_without_fai
   // backend is asked for is one it has nothing to present to. begin_frame() answers null -- no
   // window is a frame with nothing to say, not a failure -- and end_frame() is still made, and
   // answers 0, the way a frame that reached the window does. This is the interface's own promise,
-  // so both rasterisers are asked it.
-  GdiPlusBackend gdiplus;
+  // so both rasterisers are asked it: this case is Direct2D's, and the plain one below is GDI+'s,
+  // so the GDI+ entry -- where this case is skipped -- runs it as well.
   D2dBackend direct2d;
-  for (Backend* const backend :
-       {static_cast<Backend*>(&gdiplus), static_cast<Backend*>(&direct2d)}) {
-    CHECK(backend->begin_frame(200, 200, 96, 0xFFFFFFFFu) == nullptr);
-    CHECK_EQ(backend->end_frame(), 0);
-    CHECK(!backend->lost(0));
-  }
+  CHECK(direct2d.begin_frame(200, 200, 96, 0xFFFFFFFFu) == nullptr);
+  CHECK_EQ(direct2d.end_frame(), 0);
+  CHECK(!direct2d.lost(0));
+}
+
+TEST(a_gdiplus_frame_needs_no_surface_and_says_so_without_failing) {
+  // The same promise, asked of the other rasteriser.
+  GdiPlusBackend gdiplus;
+  CHECK(gdiplus.begin_frame(200, 200, 96, 0xFFFFFFFFu) == nullptr);
+  CHECK_EQ(gdiplus.end_frame(), 0);
+  CHECK(!gdiplus.lost(0));
 }
 
 TEST(end_frame_reports_a_frame_that_was_drawn) {
@@ -624,7 +629,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_recover_rebuilds_the_surface_and_keeps_t
   REQUIRE(before_fonts != nullptr);
 
   // recover() is what the caller does when lost() says so: the surface and the pictures made on
-  // it are built again, and the frame after it paints on the new one. The font provider is not
+  // it are built again, and the frame after it paints on the new one. The font library is not
   // part of that -- it holds no render target -- so the document's embedded fonts are not
   // registered a second time.
   backend.recover();
@@ -699,9 +704,9 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_what_a_failed_reset_left_b
   REQUIRE(paint_frame(backend, frame, 320, 240) == S_OK);
 
   // The other half-built shape: a surface with nothing drawable built beside it. reset_document()
-  // builds the font provider, the image cache and the renderer in place -- it keeps the surface --
-  // so a build that fails part-way leaves exactly that. A frame drawn on it would be blank, and it
-  // must say so rather than present the empty surface.
+  // builds the font library and the picture store in place -- it keeps the surface -- so a build
+  // that fails part-way leaves exactly that. A frame drawn on it would be blank, and it must say so
+  // rather than present the empty surface.
   backend.set_rebuild_failure_for_testing(true);
   bool threw = false;
   try {

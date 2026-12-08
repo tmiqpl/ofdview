@@ -410,7 +410,8 @@ TEST(view_degraded_fonts_are_reported_per_page) {
   REQUIRE(view.get() != nullptr);
 
   // Two pages, the second one's text naming a font the package does not ship. The display list
-  // counts that page's degraded runs, which the font provider's running total cannot.
+  // counts that page's degraded runs, so the report is that page's own rather than a total of every
+  // page's.
   const TemporaryPackage package(make_pages_ofd({"", kUnresolvedFontText}));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
   view.resize(400, 400);

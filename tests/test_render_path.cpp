@@ -591,10 +591,10 @@ TEST_REQUIRES_BACKEND(Direct2D, render_unclosed_clip_is_popped_at_end) {
   CHECK_EQ(count_pixels_near(bitmap, 255, 0, 0, kTol), 40 * 40);
 }
 
-TEST_REQUIRES_BACKEND(Direct2D, render_draw_composes_caller_translate) {
-  // A control paints one page after another by pre-translating the target and asking the
-  // renderer for that page. The renderer's DIP-to-pixel scale has to compose with the
-  // caller's transform rather than replace it, or every page lands on the first one.
+TEST_REQUIRES_BACKEND(Direct2D, render_draw_moves_the_page_to_its_placement) {
+  // A frame paints one page after another by placing each one down the client, and the placement's
+  // offset is the only thing that separates them: the page has to arrive where the caller pointed
+  // it -- moved down by exactly the offset, and otherwise the page it was.
   DisplayList list = canvas();
   list.items.push_back(filled_rect(10, 10, 50, 50, kRed));
 

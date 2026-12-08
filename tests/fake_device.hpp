@@ -256,7 +256,13 @@ class RecordingFontLibrary final : public ofd::render::FontLibrary {
   }
 
   const ofd::render::Typeface* embedded(std::size_t index,
-                                        const ofd::render::FontRequest&) const override {
+                                        const ofd::render::FontRequest& request) const override {
+    // The request is kept as the shaper handed it over, with its family copied: a request's
+    // string_view points at the display list's own string and is only valid for the call, so a case
+    // that reads it afterwards would be reading a string the page no longer holds.
+    embedded_family = std::string(request.family);
+    embedded_request = request;
+    embedded_request.family = std::string_view(embedded_family);
     return index < registered.size() ? registered[index] : nullptr;
   }
 
@@ -299,6 +305,11 @@ class RecordingFontLibrary final : public ofd::render::FontLibrary {
   std::vector<const ofd::render::Typeface*> fallbacks;
   // The faces registered so far, by the position the display list gives each file.
   std::vector<const ofd::render::Typeface*> registered;
+  // What `embedded` was last asked for: the run's own style, which the shaper has to pass on so a
+  // file carrying several faces answers the one the document asked for. `embedded_request.family`
+  // points at `embedded_family`, kept beside it for the length of the case.
+  mutable ofd::render::FontRequest embedded_request;
+  mutable std::string embedded_family;
   // What the translator asked for, in order, as `match:<family>`, `fallback:<codepoint>` and
   // `from_memory:<name>`.
   std::vector<std::string> asks;

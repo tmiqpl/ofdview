@@ -88,9 +88,10 @@ class Backend {
   // begin_frame(), even when painting threw, because both rasterisers pair their begin and end
   // calls. Returns 0 when the frame was presented -- a backend with HRESULTs maps every success to
   // zero, positive statuses included, because a frame that presented is not a failure -- and a
-  // non-zero code of its own otherwise, which is what lost() reads. An end_frame() with no frame in
-  // flight answers 0: there is nothing left to present, and a caller that breaks the pairing must
-  // not leave the backend broken. Never throws.
+  // non-zero code of its own otherwise, which is what lost() reads. An end_frame() for a frame that
+  // never started answers the status begin_frame() could not start it with, or 0 when there was
+  // nothing to present to: a caller that breaks the pairing must not leave the backend broken, and
+  // one whose frame had no surface is still told what went wrong. Never throws.
   virtual std::int32_t end_frame() = 0;
   // Whether `status` means the device behind the surface is gone: the caller recovers and
   // paints again. Direct2D answers that with D2DERR_RECREATE_TARGET; a rasteriser with no such

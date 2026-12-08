@@ -722,10 +722,10 @@ TEST(layout_object_clip_from_a_path_object_brackets_the_object) {
 }
 
 // A vertical label: `ReadDirection="90"` reads a column downwards, and 表 46's `DeltaY` is what
-// says how far each row sits below the one before it. The offsets are what the font provider folds
-// into per-glyph offsets, so the run stays a single item; the `ReadDirection` itself adds no step --
-// a code that writes no `DeltaY` is not one character a row, it is every character where the code
-// put it.
+// says how far each row sits below the one before it. The offsets are what the shaper folds into
+// per-glyph offsets, so the run stays a single item; the `ReadDirection` itself adds no step -- a
+// code that writes no `DeltaY` is not one character a row, it is every character where the code put
+// it.
 TEST(layout_vertical_text_stacks_one_character_per_row) {
   TextObject text = test::text_of();
   text.font = "10";

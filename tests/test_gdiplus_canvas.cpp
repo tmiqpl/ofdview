@@ -286,9 +286,10 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_layers_a_group_under_a_zoomed_ma
   CHECK(close_to(grey_of(bitmap, 70, 70), 128, 3));
   // y 60..80 is the band a surface sized by the query under the page matrix cuts off.
   CHECK(close_to(grey_of(bitmap, 50, 75), 128, 3));
-  // Outside the doubled box, and in the column the un-doubled box would have covered, there is only
-  // the page: a canvas that ignored the page's matrix would leave ink at 15,50.
-  CHECK(is_white(bitmap, 15, 50));
+  // Outside the doubled box there is only the page. (15,30) sits inside the box an un-doubled
+  // matrix would have drawn, so a canvas that ignored the page's matrix would leave ink there; the
+  // rest are outside either box.
+  CHECK(is_white(bitmap, 15, 30));
   CHECK(is_white(bitmap, 10, 50));
   CHECK(is_white(bitmap, 90, 50));
   CHECK(is_white(bitmap, 50, 95));

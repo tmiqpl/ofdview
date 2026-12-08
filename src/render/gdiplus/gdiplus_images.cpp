@@ -127,31 +127,34 @@ const Image* GdiPlusImages::masked(const Image& base, const Image& mask) {
     return nullptr;
   }
   // The mask is a 二值图, so what it says about a pixel is a lit or a dark one; the shared helper
-  // walks both pictures the way their own strides say, and a mask of another size is sampled.
+  // walks both pictures the way their own strides say, and a mask of another size is sampled. A
+  // mask that cannot be converted or locked is no cut at all: answering the base whole would cache
+  // an unmasked image under the masked key, and every later frame would show it.
   std::unique_ptr<Gdiplus::Bitmap> mask_pixels = as_argb_bitmap(cut_by->image());
-  if (mask_pixels != nullptr) {
-    Gdiplus::Rect mask_whole(0, 0, static_cast<INT>(mask_pixels->GetWidth()),
-                             static_cast<INT>(mask_pixels->GetHeight()));
-    Gdiplus::BitmapData mask_data{};
-    if (mask_pixels->LockBits(&mask_whole, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB,
-                              &mask_data) == Gdiplus::Ok) {
-      const PixelView picture_view{static_cast<std::uint8_t*>(data.Scan0), static_cast<int>(width),
-                                   static_cast<int>(height),
-                                   static_cast<std::ptrdiff_t>(data.Stride)};
-      const MaskView mask_view{static_cast<const std::uint8_t*>(mask_data.Scan0),
-                               mask_whole.Width, mask_whole.Height,
-                               static_cast<std::ptrdiff_t>(mask_data.Stride)};
-      if (!apply_binary_mask(picture_view, mask_view)) {
-        // A cut that could not be made is no picture: answering the base whole would cache an
-        // unmasked image under the masked key, and every later frame would show it.
-        static_cast<void>(mask_pixels->UnlockBits(&mask_data));
-        static_cast<void>(pixels->UnlockBits(&data));
-        return nullptr;
-      }
-      static_cast<void>(mask_pixels->UnlockBits(&mask_data));
-    }
+  if (mask_pixels == nullptr) {
+    static_cast<void>(pixels->UnlockBits(&data));
+    return nullptr;
   }
+  Gdiplus::Rect mask_whole(0, 0, static_cast<INT>(mask_pixels->GetWidth()),
+                           static_cast<INT>(mask_pixels->GetHeight()));
+  Gdiplus::BitmapData mask_data{};
+  if (mask_pixels->LockBits(&mask_whole, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB,
+                            &mask_data) != Gdiplus::Ok) {
+    static_cast<void>(pixels->UnlockBits(&data));
+    return nullptr;
+  }
+  const PixelView picture_view{static_cast<std::uint8_t*>(data.Scan0), static_cast<int>(width),
+                               static_cast<int>(height),
+                               static_cast<std::ptrdiff_t>(data.Stride)};
+  const MaskView mask_view{static_cast<const std::uint8_t*>(mask_data.Scan0), mask_whole.Width,
+                           mask_whole.Height, static_cast<std::ptrdiff_t>(mask_data.Stride)};
+  const bool cut = apply_binary_mask(picture_view, mask_view);
+  static_cast<void>(mask_pixels->UnlockBits(&mask_data));
   static_cast<void>(pixels->UnlockBits(&data));
+  if (!cut) {
+    // A cut that could not be made is no picture either, for the same reason.
+    return nullptr;
+  }
   return remember(key, std::move(pixels));
 }
 

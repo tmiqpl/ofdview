@@ -579,7 +579,7 @@ TEST(an_image_whose_mask_cannot_be_applied_still_draws) {
 }
 
 TEST(an_image_with_a_non_finite_box_draws_nothing) {
-  // A damaged document writes a NaN into the boundary: nothing is asked of the image cache, no
+  // A damaged document writes a NaN into the boundary: nothing is asked of the picture store, no
   // matrix is pushed, no picture is laid down, and the item after it still paints.
   ImageItem broken = placed_image();
   broken.image_index = 0;
@@ -952,6 +952,32 @@ TEST(paint_page_registers_a_pages_embedded_files_before_any_run) {
   CHECK(device.fonts_.asks[1] == "match:Latin");         // and only then the run's own face
   CHECK(count_of(device, Kind::DrawGlyphs) == 1);
   CHECK(skipped == 0);
+}
+
+TEST(a_runs_weight_and_slant_reach_the_embedded_files_lookup) {
+  // The file a run names is asked for the run's own weight and slant, not for the shape of a face
+  // the document wrote elsewhere: a subset that ships several faces has to answer the one the
+  // document asked for, so the shaper hands the lookup the style the run carries.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f);
+  RecordingDevice device;
+  device.fonts_.readable_files.push_back({std::string("Subset"), &latin});
+
+  GlyphRunItem run = text_run_of("a", 10.0f, 20.0f);
+  run.embedded_font = 0;
+  run.bold = true;
+  run.italic = true;
+  run.weight = 700;
+  DisplayList list = page_of({run});
+  list.embedded_fonts.push_back(ofd::EmbeddedFont{"Subset", bytes_of()});
+  const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  CHECK(skipped == 0);
+  CHECK(count_of(device, Kind::DrawGlyphs) == 1);
+  CHECK(device.fonts_.embedded_request.bold);
+  CHECK(device.fonts_.embedded_request.italic);
+  CHECK_EQ(device.fonts_.embedded_request.weight, 700);
+  CHECK(device.fonts_.embedded_request.family == "Latin");
 }
 
 TEST(an_hscale_of_two_narrows_the_glyphs_and_keeps_the_advances) {

@@ -72,9 +72,9 @@ struct GlyphRunItem {
   bool advances_are_absolute{false};
   // One downward offset per UTF-8 character, in DIP, from the OFD `DeltaY` advances: the
   // n-th character is drawn this far below the run's origin, so one code can set the rows
-  // of a block. Empty means every character sits on the baseline. The font provider folds
-  // these into the per-glyph offsets it shapes, so a renderer draws each glyph at its own
-  // row without moving the run as a whole.
+  // of a block. Empty means every character sits on the baseline. The shaper folds these
+  // into the per-glyph offsets it places, so a sink draws each glyph at its own row without
+  // moving the run as a whole.
   std::vector<float> offsets_y_dip;
 
   // Baseline origin of the first character, in page DIP.
