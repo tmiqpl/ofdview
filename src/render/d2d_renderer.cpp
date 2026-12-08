@@ -308,6 +308,29 @@ ComPtr<ID2D1StrokeStyle> build_stroke_style(ID2D1Factory* factory, CapStyle cap,
   return style;
 }
 
+// The ramp one display-list item carries, as the canvas spells it: the same two circles, the same
+// stops and the same spread rule. The software radial raster is computed from a Shader now, and this
+// renderer keeps its display list until it goes; the adapter goes with it.
+Shader shader_from(const GradientItem& item) {
+  Shader ramp;
+  ramp.kind =
+      item.kind == GradientItem::Kind::Radial ? Shader::Kind::Radial : Shader::Kind::Axial;
+  ramp.stops.reserve(item.stops.size());
+  for (const GradientStopItem& stop : item.stops) {
+    ramp.stops.push_back(GradientStop{stop.position, stop.bgra});
+  }
+  ramp.x0 = item.x0;
+  ramp.y0 = item.y0;
+  ramp.x1 = item.x1;
+  ramp.y1 = item.y1;
+  ramp.r0 = item.r0;
+  ramp.r1 = item.r1;
+  ramp.spread = item.extend == 2   ? Spread::Repeat
+                : item.extend == 3 ? Spread::Reflect
+                                   : Spread::Pad;
+  return ramp;
+}
+
 // Fills `geometry` with a ramp Direct2D's own radial brush cannot draw -- an eccentric pair of
 // circles, or a degenerate one where the brush pads the last stop on the near side and PDF's extend
 // rules pad the first. The ramp is computed into a bitmap placed over the geometry's own bounds,
@@ -317,7 +340,7 @@ bool fill_with_software_ramp(ID2D1RenderTarget* target, const DisplayList& list,
   if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
     return false;
   }
-  const GradientItem& ramp = list.gradients[static_cast<std::size_t>(gradient)];
+  const Shader ramp = shader_from(list.gradients[static_cast<std::size_t>(gradient)]);
   if (!needs_software_ramp(ramp) || geometry == nullptr) {
     return false;
   }

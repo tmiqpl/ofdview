@@ -220,6 +220,29 @@ bool apply_stroke_style(Gdiplus::Pen& pen, CapStyle item_cap, JoinStyle item_joi
   return true;
 }
 
+// The ramp one display-list item carries, as the canvas spells it: the same two circles, the same
+// stops and the same spread rule. The software radial raster is computed from a Shader now, and this
+// renderer keeps its display list until it goes; the adapter goes with it.
+Shader shader_from(const GradientItem& item) {
+  Shader ramp;
+  ramp.kind =
+      item.kind == GradientItem::Kind::Radial ? Shader::Kind::Radial : Shader::Kind::Axial;
+  ramp.stops.reserve(item.stops.size());
+  for (const GradientStopItem& stop : item.stops) {
+    ramp.stops.push_back(GradientStop{stop.position, stop.bgra});
+  }
+  ramp.x0 = item.x0;
+  ramp.y0 = item.y0;
+  ramp.x1 = item.x1;
+  ramp.y1 = item.y1;
+  ramp.r0 = item.r0;
+  ramp.r1 = item.r1;
+  ramp.spread = item.extend == 2   ? Spread::Repeat
+                : item.extend == 3 ? Spread::Reflect
+                                   : Spread::Pad;
+  return ramp;
+}
+
 // A focal ramp -- two circles that do not share a centre -- is not a picture GDI+'s path gradient can
 // make: that brush runs its colours inward from the path and parameterises an offset centre along
 // its spokes, where Direct2D, PDF and SVG parameterise it along the cone through the two circles. So
@@ -234,7 +257,7 @@ bool fill_with_focal_ramp(Gdiplus::Graphics& graphics, const DisplayList& list, 
   if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
     return false;
   }
-  const GradientItem& ramp = list.gradients[static_cast<std::size_t>(gradient)];
+  const Shader ramp = shader_from(list.gradients[static_cast<std::size_t>(gradient)]);
   if (!needs_software_ramp(ramp)) {
     return false;
   }
