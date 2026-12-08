@@ -64,6 +64,15 @@ PathItem filled_path() {
   return item;
 }
 
+// An image item with a boundary that has an area: a box with no area paints nothing, so every case
+// that is not about the box itself sets one.
+ImageItem placed_image() {
+  ImageItem item;
+  item.dest_w = 30.0f;
+  item.dest_h = 40.0f;
+  return item;
+}
+
 // The one event of `kind` the canvas recorded. A case that expects exactly one uses this to reach
 // it; a case that expects none would pass a count assertion instead.
 const RecordingCanvas::Event& only_event_of(const RecordingDevice& device, Kind kind) {
@@ -162,7 +171,7 @@ TEST(paint_page_sets_one_matrix_for_the_page_placement) {
 TEST(paint_page_counts_the_items_it_skipped) {
   // One drawable path and one image the translator cannot draw yet: the path still paints and the
   // count names the one item the page went without.
-  ofd::ImageItem picture;
+  ofd::ImageItem picture = placed_image();
   picture.image_index = 0;
   RecordingDevice device;
   const std::size_t skipped =
@@ -411,6 +420,10 @@ TEST(an_image_is_decoded_then_masked_then_drawn_under_its_matrix) {
 
   const auto& drawn = only_event_of(device, Kind::DrawImage);
   REQUIRE(drawn.image != nullptr);
+  // The canvas is handed the cut-out picture, not the one decode() gave: a mask that were dropped
+  // after the cut would show the picture's whole surface.
+  CHECK(device.images_.last_masked != nullptr);
+  CHECK(drawn.image == device.images_.last_masked);
   CHECK(near(drawn.dest.x, 10.0f, 1e-6f));
   CHECK(near(drawn.dest.y, 20.0f, 1e-6f));
   CHECK(near(drawn.dest.w, 30.0f, 1e-6f));
@@ -421,9 +434,9 @@ TEST(an_image_is_decoded_then_masked_then_drawn_under_its_matrix) {
 TEST(a_seal_asks_for_the_near_white_key_and_nothing_else_does) {
   // Two pictures, one of them a seal impression: only the seal keys its near-white paper out, and
   // the page's own artwork is decoded exactly as it is stored.
-  ImageItem seal;
+  ImageItem seal = placed_image();
   seal.image_index = 0;
-  ImageItem art;
+  ImageItem art = placed_image();
   art.image_index = 1;
   DisplayList list = page_of({seal, art});
   list.images.push_back(ImageRequest{"seal", bytes_of(), true});
@@ -442,7 +455,7 @@ TEST(a_seal_asks_for_the_near_white_key_and_nothing_else_does) {
 TEST(an_image_whose_bytes_are_missing_draws_nothing) {
   // A request with no bytes is a resource the package does not ship: nothing is asked of the image
   // cache, no picture is laid down, and the item after it still paints.
-  ImageItem missing;
+  ImageItem missing = placed_image();
   missing.image_index = 0;
   DisplayList list = page_of({missing, filled_path()});
   list.images.push_back(ImageRequest{"gone", {}, false});
@@ -459,13 +472,13 @@ TEST(an_image_whose_bytes_are_missing_draws_nothing) {
 TEST(an_image_the_sink_cannot_decode_draws_nothing) {
   // The bytes are there but they are not a picture this sink can read: the cache answers null, so
   // no matrix is pushed, nothing is laid down, and the item after it still paints.
-  ImageItem unreadable;
+  ImageItem unreadable = placed_image();
   unreadable.image_index = 0;
   DisplayList list = page_of({unreadable, filled_path()});
   list.images.push_back(ImageRequest{"broken", bytes_of(), false});
 
   RecordingDevice device;
-  device.images_.decode_answers_null = true;
+  device.images_.unreadable.push_back("broken");
   const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
 
   const std::vector<std::string> asked{"decode:broken"};
@@ -480,7 +493,7 @@ TEST(an_image_the_sink_cannot_decode_draws_nothing) {
 TEST(an_image_whose_mask_is_missing_draws_unmasked) {
   // The mask names a resource with no bytes: masked() is never called and the picture is drawn
   // exactly once, on its own -- a mask that is not there costs the cut-out, never the picture.
-  ImageItem item;
+  ImageItem item = placed_image();
   item.image_index = 0;
   item.mask_index = 1;
   DisplayList list = page_of({item});
@@ -493,6 +506,112 @@ TEST(an_image_whose_mask_is_missing_draws_unmasked) {
   const std::vector<std::string> asked{"decode:img-0"};
   CHECK(device.images_.calls == asked);
   CHECK(count_of(device, Kind::DrawImage) == 1);
+}
+
+TEST(an_image_whose_mask_cannot_be_decoded_still_draws) {
+  // The mask's bytes are there but they are not a picture this sink can read: masked() is never
+  // asked, and the picture is drawn exactly once, on its own. A mask the cache cannot read is no
+  // mask, never a reason to lose the picture.
+  ImageItem item = placed_image();
+  item.image_index = 0;
+  item.mask_index = 1;
+  DisplayList list = page_of({item});
+  list.images.push_back(ImageRequest{"img-0", bytes_of(), false});
+  list.images.push_back(ImageRequest{"img-1", bytes_of(), false});
+
+  RecordingDevice device;
+  device.images_.unreadable.push_back("img-1");
+  const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const std::vector<std::string> asked{"decode:img-0", "decode:img-1"};
+  CHECK(device.images_.calls == asked);
+  CHECK(count_of(device, Kind::DrawImage) == 1);
+  CHECK(skipped == 0);
+}
+
+TEST(an_image_whose_mask_cannot_be_applied_still_draws) {
+  // Both pictures decode, but the cut cannot be made: masked() answers null, which the seam calls
+  // "draw base unmasked". The picture is kept and laid down whole.
+  ImageItem item = placed_image();
+  item.image_index = 0;
+  item.mask_index = 1;
+  DisplayList list = page_of({item});
+  list.images.push_back(ImageRequest{"img-0", bytes_of(), false});
+  list.images.push_back(ImageRequest{"img-1", bytes_of(), false});
+
+  RecordingDevice device;
+  device.images_.masked_answers_null = true;
+  const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const std::vector<std::string> asked{"decode:img-0", "decode:img-1", "masked:img-0+img-1"};
+  CHECK(device.images_.calls == asked);
+  CHECK(count_of(device, Kind::DrawImage) == 1);
+  CHECK(device.images_.last_masked == nullptr);
+  CHECK(skipped == 0);
+}
+
+TEST(an_image_with_a_non_finite_box_draws_nothing) {
+  // A damaged document writes a NaN into the boundary: nothing is asked of the image cache, no
+  // matrix is pushed, no picture is laid down, and the item after it still paints.
+  ImageItem broken = placed_image();
+  broken.image_index = 0;
+  broken.dest_w = std::nanf("");
+  DisplayList list = page_of({broken, filled_path()});
+  list.images.push_back(ImageRequest{"img-0", bytes_of(), false});
+
+  RecordingDevice device;
+  const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  CHECK(device.images_.calls.empty());
+  CHECK(count_of(device, Kind::DrawImage) == 0);
+  CHECK(count_of(device, Kind::Save) == 0);
+  CHECK(count_of(device, Kind::Concat) == 0);
+  CHECK(count_of(device, Kind::DrawPath) == 1);
+  CHECK(skipped == 1);
+}
+
+TEST(an_image_with_a_negative_destination_is_folded_positive) {
+  // A Boundary is a corner and two lengths, and a damaged document can write a negative one:
+  // dest_x=40, dest_w=-30 covers the same ground as a rectangle at 10 that is 30 wide, so the sink
+  // is handed the positive rectangle rather than a rule to invent.
+  ImageItem item = placed_image();
+  item.image_index = 0;
+  item.dest_x = 40.0f;
+  item.dest_y = 5.0f;
+  item.dest_w = -30.0f;
+  item.dest_h = 10.0f;
+  DisplayList list = page_of({item});
+  list.images.push_back(ImageRequest{"img-0", bytes_of(), false});
+
+  RecordingDevice device;
+  ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const auto& drawn = only_event_of(device, Kind::DrawImage);
+  CHECK(near(drawn.dest.x, 10.0f, 1e-6f));
+  CHECK(near(drawn.dest.y, 5.0f, 1e-6f));
+  CHECK(near(drawn.dest.w, 30.0f, 1e-6f));
+  CHECK(near(drawn.dest.h, 10.0f, 1e-6f));
+}
+
+TEST(a_mask_is_never_near_white_keyed) {
+  // A mask is a binary picture, so it is decoded exactly as stored: keying its near-white pixels
+  // out would eat the pixels that say "cut here". The base keeps the request's own option, so a
+  // seal's paper is still keyed out.
+  ImageItem item = placed_image();
+  item.image_index = 0;
+  item.mask_index = 1;
+  DisplayList list = page_of({item});
+  list.images.push_back(ImageRequest{"seal", bytes_of(), true});
+  list.images.push_back(ImageRequest{"mask", bytes_of(), true});
+
+  RecordingDevice device;
+  ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const std::vector<std::string> asked{"decode:seal", "decode:mask", "masked:seal+mask"};
+  CHECK(device.images_.calls == asked);
+  REQUIRE(device.images_.options_seen.size() == 2);
+  CHECK(device.images_.options_seen[0].key_near_white);
+  CHECK(!device.images_.options_seen[1].key_near_white);
 }
 
 TEST(a_gradient_item_becomes_a_shader_with_its_spread_rule) {
@@ -530,6 +649,26 @@ TEST(an_unknown_extend_value_pads) {
   // 7 is not an Extend any reader defines. Padding is what every reader shows for the common case,
   // so an unknown value falls back to it rather than to a mode that would tile the page.
   CHECK(shader_of(ramp_of(7)).spread == ofd::render::Spread::Pad);
+}
+
+TEST(a_ramp_with_one_stop_paints_the_solid_colour) {
+  // A Shader documents at least two stops, so a ramp with one has nothing to sweep between: the
+  // item paints its own colour, exactly as both renderers it replaces do.
+  PathItem item = filled_path();
+  item.fill = 0xFF112233u;
+  item.fill_gradient = 0;
+  GradientItem ramp = ramp_of(1);
+  ramp.stops.resize(1);
+  DisplayList list = page_of({item});
+  list.gradients.push_back(ramp);
+
+  RecordingDevice device;
+  ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const ofd::render::Shader shader = draw(device).fill.shader;
+  CHECK(shader.kind == ofd::render::Shader::Kind::Solid);
+  CHECK_EQ(shader.color, 0xFF112233u);
+  CHECK(shader.stops.empty());
 }
 
 TEST(a_gradient_stroke_carries_the_ramp_and_the_scaled_width) {

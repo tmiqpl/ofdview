@@ -166,9 +166,9 @@ class StubFontLibrary final : public ofd::render::FontLibrary {
 };
 
 // Records what the translator asked for, in the order it asked, and answers a picture unless a case
-// says the bytes are unreadable, so a case can assert both the asks and which picture the canvas was
-// handed. Each decode() gets a picture of its own: two pictures are then two requests' answers and
-// never one shared object.
+// says the resource's bytes are unreadable or its mask cannot be applied, so a case can assert both
+// the asks and which picture the canvas was handed. Each decode() gets a picture of its own: two
+// pictures are then two requests' answers and never one shared object.
 class RecordingImages final : public ofd::render::Images {
  public:
   // The picture decode() and masked() answer with. One pixel is all a stub needs: the translator
@@ -183,13 +183,22 @@ class RecordingImages final : public ofd::render::Images {
                                    ofd::render::DecodeOptions options) override {
     calls.push_back("decode:" + std::string(id));
     options_seen.push_back(options);
-    return decode_answers_null ? nullptr : remember(std::string(id));
+    for (const std::string& unreadable_id : unreadable) {
+      if (unreadable_id == id) {
+        return nullptr;
+      }
+    }
+    return remember(std::string(id));
   }
 
   const ofd::render::Image* masked(const ofd::render::Image& base,
                                    const ofd::render::Image& mask) override {
     calls.push_back("masked:" + id_of(base) + "+" + id_of(mask));
-    return remember(id_of(base));
+    last_masked = nullptr;
+    if (!masked_answers_null) {
+      last_masked = remember(id_of(base));
+    }
+    return last_masked;
   }
 
   void reset() override {}
@@ -198,9 +207,15 @@ class RecordingImages final : public ofd::render::Images {
   std::vector<std::string> calls;
   // What each decode() was told to do with the picture, in the same order as the decode asks.
   std::vector<ofd::render::DecodeOptions> options_seen;
-  // Whether the bytes are a picture this sink cannot read, which is the one answer decode() has
-  // that is not a picture: a case sets this to prove such an item draws nothing.
-  bool decode_answers_null{false};
+  // The resources whose bytes are not a picture this sink can read: decode() answers null for these
+  // and these alone, which is the one answer it has that is not a picture.
+  std::vector<std::string> unreadable;
+  // Whether the mask cannot be cut out, which is the other answer masked() has: null, meaning the
+  // caller draws the picture whole.
+  bool masked_answers_null{false};
+  // The picture masked() last answered with -- null when it answered null, so a case can tell the
+  // cut-out picture from the one decode() gave.
+  const ofd::render::Image* last_masked{nullptr};
 
  private:
   // One picture, with the resource it was asked for, so `id_of` can name the halves of a masked()

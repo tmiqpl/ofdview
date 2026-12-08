@@ -1,5 +1,6 @@
 #include "ofd/paint_page.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -36,9 +37,11 @@ render::Spread spread_of(int extend) {
 // The shader one half of an item paints with: the ramp its index names, or the flat colour the item
 // carries. The index is -1 when the item paints a colour, and also when the document asked for a
 // gradient this build could not read -- the layout leaves the colour in place so the item still
-// paints. A ramp's kind, stops and two circles are copied verbatim: they are page DIP already,
-// because OFD's object frame makes the ramp sweep the page while the objects it paints stay where
-// their Boundary puts them, so nothing here transforms them.
+// paints. A ramp needs two stops to sweep between, which is what a Shader documents, so one that
+// carries fewer paints the item's colour instead of a ramp with nothing in it; its stop positions
+// are clamped to [0,1] because that is the whole domain a ramp is defined on. Everything else is
+// copied verbatim: it is page DIP already, because OFD's object frame makes the ramp sweep the page
+// while the objects it paints stay where their Boundary puts them, so nothing here transforms it.
 render::Shader shader_of(const DisplayList& list, int gradient, std::uint32_t solid) {
   render::Shader shader;
   if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
@@ -46,11 +49,15 @@ render::Shader shader_of(const DisplayList& list, int gradient, std::uint32_t so
     return shader;
   }
   const GradientItem& ramp = list.gradients[static_cast<std::size_t>(gradient)];
+  if (ramp.stops.size() < std::size_t{2}) {
+    shader.color = solid;
+    return shader;
+  }
   shader.kind = ramp.kind == GradientItem::Kind::Radial ? render::Shader::Kind::Radial
                                                         : render::Shader::Kind::Axial;
   shader.stops.reserve(ramp.stops.size());
   for (const GradientStopItem& stop : ramp.stops) {
-    shader.stops.push_back(render::GradientStop{stop.position, stop.bgra});
+    shader.stops.push_back(render::GradientStop{std::clamp(stop.position, 0.0f, 1.0f), stop.bgra});
   }
   shader.x0 = ramp.x0;
   shader.y0 = ramp.y0;
@@ -200,10 +207,31 @@ const ImageRequest* request_at(const DisplayList& list, int index) {
 // Hands one image item to the canvas: the picture decoded through the device's own cache, cut out
 // by its mask when it has one, and drawn inside the save() that gives the item's own matrix the
 // scope of one picture -- an image's mirror or turn cannot be baked into a Rect, so it is composed
-// onto the canvas instead. An item that shows no picture -- no resource, bytes no sink can read, or
-// a mask the cache could not apply -- is skipped, which the caller counts.
+// onto the canvas instead. An item that shows no picture -- no resource, bytes no sink can read, a
+// boundary with no area, or a number no rasteriser should see -- is skipped, which the caller
+// counts; a mask that cannot be applied costs the cut-out, never the picture.
 bool draw_image_item(render::Canvas& canvas, render::Images& images, const DisplayList& list,
                      const ImageItem& item) {
+  // A damaged document can parse to numbers no rasteriser should see, and the item's matrix, box
+  // and alpha travel to the sink as directly as a path's points do, so the whole item is dropped
+  // here rather than handed on.
+  if (!all_finite(item.transform) || !std::isfinite(item.dest_x) || !std::isfinite(item.dest_y) ||
+      !std::isfinite(item.dest_w) || !std::isfinite(item.dest_h) ||
+      !std::isfinite(item.opacity)) {
+    return false;
+  }
+
+  // A Boundary is a corner and two lengths, and a damaged document can write a negative one:
+  // folding the two corners into a positive rectangle keeps the picture drawable without moving it,
+  // and a box with no area paints nothing. The picture's own mirroring comes from its matrix, never
+  // from the sign of the boundary.
+  const render::Rect dest{std::min(item.dest_x, item.dest_x + item.dest_w),
+                          std::min(item.dest_y, item.dest_y + item.dest_h),
+                          std::fabs(item.dest_w), std::fabs(item.dest_h)};
+  if (!(dest.w > 0.0f) || !(dest.h > 0.0f)) {
+    return false;
+  }
+
   const ImageRequest* request = request_at(list, item.image_index);
   if (request == nullptr) {
     return false;
@@ -217,22 +245,22 @@ bool draw_image_item(render::Canvas& canvas, render::Images& images, const Displ
   }
 
   if (const ImageRequest* mask = request_at(list, item.mask_index)) {
-    const render::Image* cut = images.decode(
-        mask->resource_id, mask->bytes, render::DecodeOptions{mask->white_is_transparent});
-    // A mask the cache cannot read is no mask, exactly like a mask the package does not ship: the
-    // picture is drawn whole rather than lost with it.
+    // A mask is a binary picture, decoded exactly as it is stored: keying its near-white pixels out
+    // would eat the very pixels that say "cut here", and the picture would lose the wrong shape.
+    const render::Image* cut =
+        images.decode(mask->resource_id, mask->bytes, render::DecodeOptions{});
     if (cut != nullptr) {
-      base = images.masked(*base, *cut);
-      if (base == nullptr) {
-        return false;
+      // A mask the cache cannot apply is no mask, exactly like one the package does not ship: the
+      // picture is drawn whole rather than lost with it.
+      if (const render::Image* cut_out = images.masked(*base, *cut)) {
+        base = cut_out;
       }
     }
   }
 
   canvas.save();
   canvas.concat(matrix_from(item.transform));
-  canvas.draw_image(*base, render::Rect{item.dest_x, item.dest_y, item.dest_w, item.dest_h},
-                    item.opacity);
+  canvas.draw_image(*base, dest, item.opacity);
   canvas.restore();
   return true;
 }
