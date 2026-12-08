@@ -28,7 +28,7 @@
 
 #include <windows.h>
 
-#include "doc/outline.hpp"
+#include "doc/doc_core.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/package.hpp"
 #include "ofd/page_layout.hpp"
@@ -68,12 +68,6 @@ struct ViewOptions {
   bool allow_backend_fallback{true};
 };
 
-// One laid-out page, kept so a repaint does not lay out again.
-struct CachedPage {
-  int index{-1};
-  ofd::DisplayList list;
-};
-
 struct ViewCore {
   // What WM_SIZE leaves the zoom at: Manual means the host set the zoom itself and a resize
   // must not change it.
@@ -81,14 +75,11 @@ struct ViewCore {
 
   HWND hwnd{nullptr};
   ViewOptions options;
-  // The open document. Optional because Package is move-only with no empty state, and "no
-  // document" is what a control that was created but not opened holds.
-  std::optional<ofd::Package> package;
-  // The document's outline, read once when the document opened: the nodes the host is handed by
-  // address, which is why they are built here, before anything can lay a page out, and why the
-  // package they were read from is the one whose lifetime they share.
-  std::optional<ofd::doc::Outline> outline;
-  ofd::ResourceSet resources;
+  // The open document: the document API's model, with its package, resources, seals, laid-out
+  // pages and outline. Null is what a control that was created but not opened holds. The control
+  // adds what is a window's -- the device, the scroll position, the zoom, the fit -- and paints
+  // the model's pages with its own backend.
+  std::unique_ptr<ofd::doc::DocCore> document;
 
   int current_page{0};
   float zoom{1.0f};
@@ -120,15 +111,6 @@ struct ViewCore {
   // being held; the two are only non-empty and true while open() is laying the document out.
   std::vector<std::string> held_reports;
   bool holding_reports{false};
-  // The three most recently laid-out pages, newest last.
-  std::vector<CachedPage> page_cache;
-
-  // The document's electronic seals: each signature's StampAnnot and the little OFD package it is
-  // stored as, laid out once when the document opens and appended to the pages they belong to. The
-  // reading and the placing are shared with the windowless document API (ofd/page_layout.hpp);
-  // what is the control's here is only when it happens.
-  ofd::SealSet seals;
-
   // Test seam: the next on_paint() reports this result before it paints anything, so a frame
   // that fails -- a real device reset ends one with D2DERR_RECREATE_TARGET, a surface that
   // cannot be made ends one with E_FAIL -- can be provoked. Cleared as it is read. The recovery
@@ -216,8 +198,9 @@ struct ViewCore {
   // Recomputes the page tops and, while a fit mode is on, the zoom.
   void relayout();
 
-  // One page laid out, from the cache when it is there. The reference is valid until the next
-  // call. Throws PackageError when the page cannot be read.
+  // One page laid out, from the document's cache when it is there, with the page's report raised
+  // the once it is laid out. The reference is valid until the next call. Throws PackageError when
+  // the page cannot be read.
   const ofd::DisplayList& page_list(int index);
 
   // One page rasterised offscreen through the backend the control paints with, at the control's
@@ -257,15 +240,9 @@ struct ViewCore {
 
   void apply_client_size(int width, int height);
   void apply_fit();
-  // The laid-out page `index`, or null when it is not in the cache.
-  const ofd::DisplayList* cached_page(int index) const noexcept;
-  // Lays `index` out and puts it in the cache, newest last, without reporting anything about it.
-  // The reference is valid until the next page is laid out. Throws PackageError when the page
-  // cannot be read.
-  const ofd::DisplayList& lay_out_page(int index);
-
-  // The page's size in DIP: the box its laid-out content was measured with when it has been laid
-  // out, and the box Document.xml declares for it otherwise.
+  // The page's size in DIP, from the document and without laying anything out: the box its
+  // laid-out content was measured with when it is cached, and the box Document.xml declares for it
+  // otherwise.
   float page_width_dip(int index) const;
   float page_height_dip(int index) const;
   void invalidate() const;

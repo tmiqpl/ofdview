@@ -621,15 +621,14 @@ TEST_REQUIRES_BACKEND(Direct2D, view_recreate_target_rebuilds_the_surface) {
   // the device behind it out. The relayout a resize runs has laid the page on show out already, so
   // the cache is emptied first: a cached page after the frame proves the frame went through the
   // pages rather than merely making a surface.
-  view.core()->page_cache.clear();
+  view.core()->document->drop_cached_layouts();
   ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
   REQUIRE(view.core()->last_error.empty());
   ofd::render::D2dBackend* const backend = d2d_backend_of(view.get());
   REQUIRE(backend != nullptr);
   REQUIRE(backend->has_surface_for_testing());
   REQUIRE(backend->target_for_testing() != nullptr);
-  REQUIRE(view.core()->page_cache.size() == std::size_t{1});
-  CHECK_EQ(view.core()->page_cache.front().index, 0);
+  REQUIRE(view.core()->document->holds_layout(0));
 
   // Holding the old surface alive keeps the allocator from handing the same address to the
   // rebuilt one, so "a different surface" is a real assertion and not a coincidence.
@@ -648,7 +647,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_recreate_target_rebuilds_the_surface) {
 
   // The rebuilt device paints the same page, and it still matches the offscreen harness.
   // The laid-out page survives the device change: a display list holds no device resources.
-  CHECK(view.core()->page_cache.size() == std::size_t{1});
+  CHECK(view.core()->document->holds_layout(0));
   PageBitmap painted;
   REQUIRE(render_page(view, 0, 1.0f, &painted));
   const ofd::test::Bitmap reference = ofd::test::render_display_list(view.core()->page_list(0), 1.0f);
@@ -1269,7 +1268,7 @@ TEST(view_frame_hands_every_page_to_the_backend) {
 
   // The frame is what lays the pages out: an empty cache is what makes it collect four of them,
   // and what makes collecting one move the pages already collected.
-  view.core()->page_cache.clear();
+  view.core()->document->drop_cached_layouts();
   view.core()->backend = std::make_unique<RecordingBackend>();
   auto* const recorder = static_cast<RecordingBackend*>(view.core()->backend.get());
   ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);

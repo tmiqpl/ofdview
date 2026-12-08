@@ -318,7 +318,7 @@ ofd_status OFD_API ofd_view_render_to_bitmap(ofd_view* view, int index0, float z
   // rather than a failure to draw, which is the status ofd_view_go_to_page() answers an index
   // outside the document with as well.
   if (!std::isfinite(zoom) || zoom < ofd::ui::kMinZoom || zoom > ofd::ui::kMaxZoom ||
-      !core->package || index0 < 0 || index0 >= core->page_count()) {
+      core->document == nullptr || index0 < 0 || index0 >= core->page_count()) {
     note_failure(core, "the page could not be rendered: no such page, or no such zoom");
     return OFD_E_INVALID_ARG;
   }
