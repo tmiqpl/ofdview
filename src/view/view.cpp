@@ -143,6 +143,18 @@ std::vector<std::byte> read_document(const std::wstring& path) {
 
 }  // namespace
 
+int ViewCore::outline_count() const noexcept {
+  return outline.has_value() ? outline->count() : 0;
+}
+
+const ofd_outline_info* ViewCore::outline_first() const noexcept {
+  return outline.has_value() ? outline->first() : nullptr;
+}
+
+const ofd_outline_info* ViewCore::outline_at(int index) const noexcept {
+  return outline.has_value() ? outline->at(index) : nullptr;
+}
+
 int ViewCore::page_count() const noexcept {
   return package ? static_cast<int>(package->pages().size()) : 0;
 }
@@ -398,6 +410,9 @@ void ViewCore::open(const std::wstring& path) {
   backend->reset_document();
   package = std::move(opened);
   resources = std::move(opened_resources);
+  // Before the first relayout(), so that an outline the host is handed always describes the
+  // package that is open now: nothing about it is laid out or reported.
+  outline.emplace(*package);
 
   current_page = 0;
   scroll_y_dip = 0.0f;
@@ -437,6 +452,7 @@ void ViewCore::open(const std::wstring& path) {
 void ViewCore::close() {
   debug_assert_ui_thread(hwnd);
   package.reset();
+  outline.reset();
   resources = ofd::ResourceSet{};
   page_cache.clear();
   seals = ofd::SealSet{};

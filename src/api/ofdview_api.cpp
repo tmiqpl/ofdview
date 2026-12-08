@@ -200,6 +200,37 @@ int OFD_API ofd_view_page_count(ofd_view* view) {
   return core != nullptr ? core->page_count() : 0;
 }
 
+int OFD_API ofd_view_outline_count(ofd_view* view) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  return core != nullptr ? core->outline_count() : 0;
+}
+
+const ofd_outline_info* OFD_API ofd_view_outline_first(ofd_view* view) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  if (core == nullptr) {
+    return nullptr;
+  }
+  // An outline the document does not declare is no failure: it is an outline with nothing in it,
+  // and the null this answers is how that is said. Finding the outline is a success, so the last
+  // failure -- which may have been the caller's own earlier index -- is cleared.
+  core->last_error.clear();
+  return core->outline_first();
+}
+
+const ofd_outline_info* OFD_API ofd_view_outline_at(ofd_view* view, int index) {
+  ViewCore* const core = ofd::ui::core_of(view);
+  if (core == nullptr) {
+    // No control, and no reason it could hold: OFD_E_INVALID_ARG's own text is the only thing
+    // there is to say about a handle that is not one.
+    return nullptr;
+  }
+  const ofd_outline_info* const entry = core->outline_at(index);
+  if (entry == nullptr) {
+    note_failure(core, "outline index out of range");
+  }
+  return entry;
+}
+
 ofd_status OFD_API ofd_view_go_to_page(ofd_view* view, int index0) {
   ViewCore* const core = ofd::ui::core_of(view);
   if (core == nullptr) {
