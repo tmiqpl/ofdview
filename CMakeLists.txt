@@ -50,7 +50,7 @@ add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.c
                                     src/ofd/layout_path.cpp src/ofd/layout_paint.cpp
                                     src/ofd/layout_image.cpp src/ofd/layout_composite.cpp
                                     src/ofd/display_list.cpp src/ofd/page_layout.cpp
-                                    src/ofd/outline.cpp
+                                    src/ofd/outline.cpp src/doc/outline.cpp
                                     src/ofd/signature.cpp src/render/backend.cpp
                                     src/render/d2d_factory.cpp
                                     src/render/d2d_renderer.cpp src/render/font_provider.cpp
@@ -116,7 +116,8 @@ endif()
 # control, its renderer and the export -- comes through ofdview.dll, which is what a host ships;
 # windowscodecs and ole32 are here because ofdview.hpp writes its PNG with WIC itself.
 add_executable(ofdview_demo WIN32 demo/main.cpp demo/demo.rc)
-target_link_libraries(ofdview_demo PRIVATE ofdview comdlg32 shell32 windowscodecs ole32)
+target_link_libraries(ofdview_demo PRIVATE ofdview comctl32 comdlg32 shell32 windowscodecs
+                                          ole32)
 if(MSVC)
   target_compile_options(ofdview_demo PRIVATE /W4 /WX /permissive- /utf-8)
 endif()
@@ -138,7 +139,7 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp
                            tests/test_gdiplus_text.cpp tests/test_font_name.cpp
                            tests/test_no_d3d_imports.cpp tests/test_doc_api.cpp
-                           tests/test_outline.cpp
+                           tests/test_outline.cpp tests/test_view_outline.cpp
                            tests/test_exports.cpp
                            tests/doc_header_is_c.c)
 # The suite is the project's own units under test, not the DLL's clients: it links the static

@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#include "ofd/outline.hpp"
+#include "doc/outline.hpp"
 #include "ofd/page_layout.hpp"
 #include "ofd/package.hpp"
 #include "ofd/resources.hpp"
@@ -24,14 +24,6 @@
 #include "ofdview/ofd_doc.h"
 
 namespace ofd::doc {
-
-// One outline entry as the C API hands it out: the node the document owns, with its two strings
-// beside it so that the pointers inside `info` never point at a temporary.
-struct OutlineNode {
-  std::string title;
-  std::string uri;
-  ofd_outline_info info{};
-};
 
 // The file could not be read at all -- absent, not a file, no access, truncated on the way in.
 // Kept apart from PackageError, which means the bytes were read and are not a package, because the
@@ -91,10 +83,8 @@ class DocCore {
   // document order, with every entry's page and destination resolved. Nothing lays a page out for
   // it and nothing about it changes afterwards, which is why the C API hands out pointers into it
   // rather than copies -- they are valid until the document is closed.
-  int outline_count() const noexcept { return static_cast<int>(outline_.size()); }
-  const ofd_outline_info* outline_first() const noexcept {
-    return outline_.empty() ? nullptr : &outline_.front().info;
-  }
+  int outline_count() const noexcept { return outline_.count(); }
+  const ofd_outline_info* outline_first() const noexcept { return outline_.first(); }
   // The entry `index` in document order, or null when there is no such entry.
   const ofd_outline_info* outline_at(int index) const noexcept;
 
@@ -127,9 +117,7 @@ class DocCore {
   ResourceSet resources_;
   SealSet seals_;
   std::unique_ptr<render::Backend> backend_;
-  // Pre-order, so `outline_[index]` is the entry `ofd_doc_outline_at` counts to. A deque and not a
-  // vector: the nodes link to each other by address, and a deque never moves what it holds.
-  std::deque<OutlineNode> outline_;
+  Outline outline_;
   int layout_count_{0};
   // The last few laid-out pages, newest last, the way the control keeps them: a host that renders
   // one page many times, or asks its size after drawing it, pays for the layout once.

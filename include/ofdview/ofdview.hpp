@@ -208,6 +208,23 @@ class View {
 
   int page_count() const noexcept { return ofd_view_page_count(view_); }
 
+  // The document's outline, as the control hands it out: one node per entry, linked by `child`,
+  // `next` and `parent`, with the title, the page and the destination beside it. The nodes are the
+  // document's own and stay valid until it is closed. `outline_at` throws Error for an index that
+  // is not an entry; `outline_first` answers null for a document with no outline, which is no
+  // failure.
+  int outline_count() const noexcept { return ofd_view_outline_count(view_); }
+
+  const ofd_outline_info* outline_first() const noexcept {
+    return ofd_view_outline_first(view_);
+  }
+
+  const ofd_outline_info* outline_at(int index) const {
+    const ofd_outline_info* const entry = ofd_view_outline_at(view_, index);
+    check(entry != nullptr ? OFD_OK : OFD_E_INVALID_ARG);
+    return entry;
+  }
+
   void go_to_page(int index0) { check(ofd_view_go_to_page(view_, index0)); }
 
   int current_page() const noexcept { return ofd_view_current_page(view_); }

@@ -22,6 +22,9 @@ EXPORTS
   ofd_view_open
   ofd_view_close
   ofd_view_page_count
+  ofd_view_outline_count
+  ofd_view_outline_first
+  ofd_view_outline_at
   ofd_view_go_to_page
   ofd_view_current_page
   ofd_view_set_zoom

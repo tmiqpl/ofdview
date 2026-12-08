@@ -35,6 +35,7 @@
 #include <stdint.h>
 #include <windows.h>
 
+#include "ofdview/ofd_outline.h"
 #include "ofdview/ofd_status.h"
 
 #ifdef __cplusplus
@@ -165,6 +166,27 @@ void OFD_API ofd_view_close(ofd_view* view);
 
 // How many pages the open document has; 0 when none is open.
 int OFD_API ofd_view_page_count(ofd_view* view);
+
+// The document's outline: the `ofd:Outlines` tree Document.xml declares, flattened into document
+// order with every entry's page resolved, read once when the document opened.
+//
+// The nodes are the document's own, exactly as ofd_doc_outline_* hands them out: the same shape,
+// the same order and the same lifetime -- `ofd_outline_info` and the strings it points at stay
+// valid until the document is closed, and nothing moves while it is open. A host that shows pages
+// through this control and one that draws its own pages write one sidebar, not two.
+//
+// How many entries the outline has, all levels of it; 0 for a null view, for a view with no
+// document open, and for a document that declares no outline.
+int OFD_API ofd_view_outline_count(ofd_view* view);
+
+// The first top-level entry, or null when there is nothing to show. Finding the outline is a
+// success and clears the view's last error, the way ofd_doc_outline_first() clears the thread's.
+const ofd_outline_info* OFD_API ofd_view_outline_first(ofd_view* view);
+
+// The entry `index` in document order -- the numbering ofd_view_outline_count uses -- for a host
+// that walks an array rather than the pointers. Null, with the view's last error set, for an index
+// outside [0, ofd_view_outline_count()) and for a null view, which has no error to read.
+const ofd_outline_info* OFD_API ofd_view_outline_at(ofd_view* view, int index);
 
 // Shows page `index0`, counted from 0. An index outside the document is OFD_E_INVALID_ARG and
 // leaves the current page alone.

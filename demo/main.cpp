@@ -3,6 +3,10 @@
 // command line or from a file dropped on it, and hands the page keys and the wheel to the
 // control, which owns them.
 //
+// When the document declares an outline, a tree pane on the left shows it, indented by level and
+// collapsed where the document says so; activating an entry jumps to the page it names. A
+// document with no outline hides the pane, so the pages get the whole width.
+//
 // The export mode is what the smoke test drives:
 //
 //   ofdview_demo.exe [--backend auto|direct2d|gdiplus] [<file.ofd>]
@@ -32,6 +36,7 @@
 
 #include <windows.h>
 
+#include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
 
@@ -59,6 +64,7 @@ constexpr int kIdNext = 1003;
 constexpr int kIdZoom = 1004;
 constexpr int kIdPage = 1005;
 constexpr int kIdPageCombo = 1006;
+constexpr int kIdOutline = 1007;
 
 // The toolbar's metrics in DIP, scaled to the window's DPI when it is laid out.
 constexpr int kMargin = 8;
@@ -67,6 +73,7 @@ constexpr int kButtonWidth = 72;
 constexpr int kZoomWidth = 140;
 constexpr int kPageWidth = 200;
 constexpr int kPageComboWidth = 90;
+constexpr int kOutlineWidth = 220;
 
 // How the zoom combo maps a label to the control: a percentage is a zoom, the two fit entries are
 // the control's own fit modes.
@@ -180,6 +187,62 @@ HWND create_child(HWND parent, const wchar_t* class_name, const wchar_t* text, D
   return child;
 }
 
+// The relation the tree view's `TVM_GETNEXTITEM` asks for, as a typed item handle.
+HTREEITEM tree_next(HWND tree, HTREEITEM item, WPARAM relation) {
+  return reinterpret_cast<HTREEITEM>(
+      ::SendMessageW(tree, TVM_GETNEXTITEM, relation, reinterpret_cast<LPARAM>(item)));
+}
+
+// The page an item jumps to, or -1 when it names none: `lParam` holds `page_index + 1` so that a
+// zeroed `lParam` -- a heading -- is distinguishable from a page. False when the item is gone.
+bool item_page(HWND tree, HTREEITEM item, int* page) {
+  TVITEMW info{};
+  info.mask = TVIF_PARAM;
+  info.hItem = item;
+  if (::SendMessageW(tree, TVM_GETITEMW, 0, reinterpret_cast<LPARAM>(&info)) == FALSE) {
+    return false;
+  }
+  *page = static_cast<int>(info.lParam) - 1;
+  return true;
+}
+
+// Inserts `entry` and its siblings under `parent`, in document order: each node goes below its
+// own parent, and its children go below it before the next sibling is placed. The document says
+// whether an entry starts open, and only an entry with children is collapsed.
+void insert_outline(HWND tree, HTREEITEM parent, const ofd_outline_info* entry) {
+  for (const ofd_outline_info* node = entry; node != nullptr; node = node->next) {
+    TVINSERTSTRUCTW insert{};
+    insert.hParent = parent;
+    insert.hInsertAfter = TVI_LAST;
+    insert.item.mask = TVIF_TEXT | TVIF_PARAM;
+    const std::wstring title = widen(node->title);
+    insert.item.pszText = const_cast<wchar_t*>(title.c_str());
+    insert.item.lParam = static_cast<LPARAM>(node->page_index + 1);
+    const HTREEITEM item = reinterpret_cast<HTREEITEM>(
+        ::SendMessageW(tree, TVM_INSERTITEM, 0, reinterpret_cast<LPARAM>(&insert)));
+    insert_outline(tree, item, node->child);
+    if (item != nullptr && node->child != nullptr && node->expanded == 0) {
+      ::SendMessageW(tree, TVM_EXPAND, TVE_COLLAPSE, reinterpret_cast<LPARAM>(item));
+    }
+  }
+}
+
+// The first item, in the tree's own order, that jumps to `page`; null when no entry names it.
+HTREEITEM item_of_page(HWND tree, HTREEITEM item, int page) {
+  for (; item != nullptr; item = tree_next(tree, item, TVGN_NEXT)) {
+    int named = -1;
+    if (item_page(tree, item, &named) && named == page) {
+      return item;
+    }
+    if (const HTREEITEM child = tree_next(tree, item, TVGN_CHILD)) {
+      if (const HTREEITEM found = item_of_page(tree, child, page)) {
+        return found;
+      }
+    }
+  }
+  return nullptr;
+}
+
 // A window for the control to be a child of while nothing is shown: what the export mode needs
 // and nothing more.
 class MessageHost {
@@ -227,10 +290,14 @@ class DemoApp {
   DemoApp(const DemoApp&) = delete;
   DemoApp& operator=(const DemoApp&) = delete;
 
-  // Creates and shows the frame and its children. False when Windows refuses to make the window,
-  // or when the control could not be created in it -- the control is what the demo is for, so a
-  // frame without one is not a window worth showing.
-  bool create(int show_command);
+  // Creates the frame and its children, without showing them: a host opens the document first,
+  // so the window appears with the document already on it. False when Windows refuses to make the
+  // window, or when the control could not be created in it -- the control is what the demo is for,
+  // so a frame without one is not a window worth showing.
+  bool create();
+
+  // Shows the frame the way the system asked for, once the document is open or has failed to open.
+  void show(int show_command);
 
   // Opens `path`, or reports why it could not be opened and keeps the document that was open.
   void open_file(const wchar_t* path);
@@ -255,6 +322,19 @@ class DemoApp {
   // selection, so scrolling with the wheel does not rewrite it.
   void sync_page_combo();
   void set_page_text(const std::wstring& text);
+  // Rebuilds the outline pane from the document on show: empty and hidden when there is nothing
+  // to outline, otherwise one item per entry with its page in `lParam`. Rebuilds when the entry
+  // count changed -- and after every open, which the count alone cannot see -- so a page change
+  // costs a walk of the tree, not a walk of the document.
+  void sync_outline();
+  // Moves the tree's selection to the first entry that names `page`, leaving it where it is when
+  // no entry does.
+  void select_outline_page(int page);
+  // Jumps to the page `item` names; an entry that names none -- a heading -- does nothing.
+  void activate_outline_item(HTREEITEM item);
+  void handle_outline_notification(const NMHDR* header);
+  // Places the pane and the control inside the client area, after the pane was shown or hidden.
+  void relayout();
   void show_error(const wchar_t* what, const ofd::Error& error);
 
   HINSTANCE instance_{nullptr};
@@ -267,6 +347,12 @@ class DemoApp {
   HWND zoom_combo_{nullptr};
   HWND page_combo_{nullptr};
   HWND page_label_{nullptr};
+  HWND outline_tree_{nullptr};
+  // Whether the pane is on screen: what `layout()` reads, and what `sync_outline()` keeps true to
+  // what the document declares.
+  bool outline_shown_{false};
+  // How many entries the pane currently lists, so a page change does not rebuild it.
+  int outline_entries_{0};
   // How many pages the page combo currently lists: the count it was last built for, so a repaint
   // or a scroll does not rebuild it.
   int combo_pages_{0};
@@ -275,7 +361,7 @@ class DemoApp {
   std::optional<ofd::View> view_;
 };
 
-bool DemoApp::create(int show_command) {
+bool DemoApp::create() {
   WNDCLASSEXW window_class{};
   window_class.cbSize = sizeof window_class;
   window_class.lpfnWndProc = &DemoApp::frame_proc;
@@ -295,12 +381,15 @@ bool DemoApp::create(int show_command) {
   frame_ = ::CreateWindowExW(0, kFrameClassName, kWindowTitle, WS_OVERLAPPEDWINDOW,
                              CW_USEDEFAULT, CW_USEDEFAULT, ::MulDiv(1100, system_dpi, 96),
                              ::MulDiv(800, system_dpi, 96), nullptr, nullptr, instance_, this);
+  return frame_ != nullptr;
+}
+
+void DemoApp::show(int show_command) {
   if (frame_ == nullptr) {
-    return false;
+    return;
   }
   ::ShowWindow(frame_, show_command);
   ::UpdateWindow(frame_);
-  return true;
 }
 
 LRESULT CALLBACK DemoApp::frame_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -333,6 +422,9 @@ LRESULT DemoApp::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_COMMAND:
       command(static_cast<int>(LOWORD(wparam)), static_cast<int>(HIWORD(wparam)));
       return 0;
+    case WM_NOTIFY:
+      handle_outline_notification(reinterpret_cast<const NMHDR*>(lparam));
+      return 0;
     case WM_DPICHANGED: {
       // The rectangle is the one the system suggests for this frame at the new scale; the
       // control is a child of it and is sent WM_DPICHANGED_AFTERPARENT by Windows, so nothing
@@ -363,6 +455,13 @@ LRESULT DemoApp::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
 }
 
 bool DemoApp::create_children(HWND frame) {
+  // The tree view is a common control: its class is registered by this call, before the window
+  // that uses it exists.
+  INITCOMMONCONTROLSEX controls{};
+  controls.dwSize = sizeof controls;
+  controls.dwICC = ICC_TREEVIEW_CLASSES;
+  ::InitCommonControlsEx(&controls);
+
   open_button_ = create_child(frame, L"BUTTON", L"Open", BS_PUSHBUTTON, kIdOpen, instance_);
   prev_button_ = create_child(frame, L"BUTTON", L"Prev", BS_PUSHBUTTON, kIdPrev, instance_);
   next_button_ = create_child(frame, L"BUTTON", L"Next", BS_PUSHBUTTON, kIdNext, instance_);
@@ -372,10 +471,18 @@ bool DemoApp::create_children(HWND frame) {
                              kIdPageCombo, instance_);
   page_label_ = create_child(frame, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, kIdPage,
                              instance_);
+  outline_tree_ = create_child(frame, WC_TREEVIEWW, L"",
+                               WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT |
+                                   TVS_SHOWSELALWAYS,
+                               kIdOutline, instance_);
   if (open_button_ == nullptr || prev_button_ == nullptr || next_button_ == nullptr ||
-      zoom_combo_ == nullptr || page_combo_ == nullptr || page_label_ == nullptr) {
+      zoom_combo_ == nullptr || page_combo_ == nullptr || page_label_ == nullptr ||
+      outline_tree_ == nullptr) {
     return false;
   }
+  // A pane with nothing to show is not a pane: it stays out of the way until a document declares
+  // an outline, and `layout()` gives its width back to the pages.
+  ::ShowWindow(outline_tree_, SW_HIDE);
 
   for (const ZoomChoice& choice : kZoomChoices) {
     ::SendMessageW(zoom_combo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice.label));
@@ -438,9 +545,17 @@ void DemoApp::layout(int width, int height) {
   const int label_width = remaining < page_width ? remaining : page_width;
   ::MoveWindow(page_label_, x, top, label_width > 0 ? label_width : 0, control_height, TRUE);
 
+  const int viewer_height = height > toolbar ? height - toolbar : 0;
+  const int pane_width = ::MulDiv(kOutlineWidth, base, 96);
+  if (outline_shown_) {
+    ::MoveWindow(outline_tree_, 0, toolbar, pane_width, viewer_height, TRUE);
+  }
   if (view_.has_value()) {
-    const int viewer_height = height > toolbar ? height - toolbar : 0;
-    ::MoveWindow(view_->hwnd(), 0, toolbar, width, viewer_height, TRUE);
+    // The pane sits flush against the left edge, so the viewer starts after it and the gutter
+    // between them; with the pane hidden the viewer keeps the whole width.
+    const int viewer_x = outline_shown_ ? pane_width + margin : 0;
+    const int viewer_width = width > viewer_x ? width - viewer_x : 0;
+    ::MoveWindow(view_->hwnd(), viewer_x, toolbar, viewer_width, viewer_height, TRUE);
   }
 }
 
@@ -532,6 +647,9 @@ void DemoApp::open_file(const wchar_t* path) {
     // The control is left showing the previous document, so the demo does too.
     show_error(L"The document could not be opened.", error);
   }
+  // Whatever the document is now, its outline is not the tree that is up: even a document with
+  // as many entries as the last one has its own titles and its own pages.
+  outline_entries_ = -1;
   update_page_text();
 }
 
@@ -590,6 +708,8 @@ void DemoApp::update_page_text() {
                   backend_label(view_->backend()) + L"    " + std::to_wstring(percent) + L"%");
   }
   sync_page_combo();
+  sync_outline();
+  select_outline_page(view_->current_page());
 }
 
 void DemoApp::sync_page_combo() {
@@ -618,6 +738,89 @@ void DemoApp::set_page_text(const std::wstring& text) {
   if (page_label_ != nullptr) {
     ::SetWindowTextW(page_label_, text.c_str());
   }
+}
+
+void DemoApp::sync_outline() {
+  if (outline_tree_ == nullptr) {
+    return;
+  }
+  const int entries = view_.has_value() ? view_->outline_count() : 0;
+  if (entries == outline_entries_ && outline_shown_ == (entries > 0)) {
+    return;
+  }
+  outline_entries_ = entries;
+  ::SendMessageW(outline_tree_, TVM_DELETEITEM, 0, reinterpret_cast<LPARAM>(TVI_ROOT));
+  if (entries > 0) {
+    insert_outline(outline_tree_, TVI_ROOT, view_->outline_first());
+  }
+  const bool shown = entries > 0;
+  if (shown != outline_shown_) {
+    outline_shown_ = shown;
+    ::ShowWindow(outline_tree_, shown ? SW_SHOW : SW_HIDE);
+    relayout();
+  }
+}
+
+void DemoApp::select_outline_page(int page) {
+  if (outline_tree_ == nullptr || !outline_shown_) {
+    return;
+  }
+  const HTREEITEM match = item_of_page(outline_tree_, tree_next(outline_tree_, nullptr, TVGN_ROOT),
+                                       page);
+  if (match == nullptr) {
+    return;
+  }
+  if (tree_next(outline_tree_, nullptr, TVGN_CARET) != match) {
+    ::SendMessageW(outline_tree_, TVM_SELECTITEM, TVGN_CARET, reinterpret_cast<LPARAM>(match));
+  }
+}
+
+void DemoApp::activate_outline_item(HTREEITEM item) {
+  if (!view_.has_value() || outline_tree_ == nullptr) {
+    return;
+  }
+  int page = -1;
+  if (item == nullptr || !item_page(outline_tree_, item, &page) || page < 0) {
+    // A heading is part of the outline and jumps nowhere: the click finds no page to go to, which
+    // is not a failure to report.
+    return;
+  }
+  try {
+    view_->go_to_page(page);
+  } catch (const ofd::Error& error) {
+    // A page the package cannot lay out leaves the control where it was, with the reason on show.
+    set_page_text(widen(error.what()));
+  }
+  update_page_text();
+}
+
+void DemoApp::handle_outline_notification(const NMHDR* header) {
+  if (header == nullptr || outline_tree_ == nullptr || header->hwndFrom != outline_tree_) {
+    return;
+  }
+  // A double click on an entry, or Enter on the selected one, is what a reader does to activate
+  // it; everything else the tree says -- a selection, an expand -- is the reader moving around.
+  if (header->code == NM_DBLCLK) {
+    // A tree view reports the double click on `itemNew`: the entry under the pointer, or none
+    // when the click was on the empty part of the pane.
+    const auto* const click = reinterpret_cast<const NMTREEVIEWW*>(header);
+    activate_outline_item(click->itemNew.hItem != nullptr
+                              ? click->itemNew.hItem
+                              : tree_next(outline_tree_, nullptr, TVGN_CARET));
+  } else if (header->code == TVN_KEYDOWN) {
+    const auto* const key = reinterpret_cast<const NMTVKEYDOWN*>(header);
+    if (key->wVKey == VK_RETURN) {
+      activate_outline_item(tree_next(outline_tree_, nullptr, TVGN_CARET));
+    }
+  }
+}
+
+void DemoApp::relayout() {
+  RECT client{};
+  if (::GetClientRect(frame_, &client) == FALSE) {
+    return;
+  }
+  layout(client.right - client.left, client.bottom - client.top);
 }
 
 void DemoApp::show_error(const wchar_t* what, const ofd::Error& error) {
@@ -754,11 +957,14 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
   }
 
   DemoApp app(instance, requested);
-  if (!app.create(show_command)) {
+  if (!app.create()) {
     return 1;
   }
   if (!input.empty()) {
     app.open_file(input.c_str());
   }
+  // Shown after the open, so the window never flashes empty and a test that reads the pane reads
+  // it with the document already in it.
+  app.show(show_command);
   return app.run();
 }

@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "doc/outline.hpp"
 #include "ofd/outline.hpp"
 #include "ofd/package.hpp"
 #include "ofd/units.hpp"
@@ -335,4 +336,48 @@ TEST(doc_outline_answers_each_destination_type_in_points) {
   CHECK_EQ(odd->page_index, 0);
   ofd_doc_close(document);
   ofd_shutdown();
+}
+
+TEST(doc_outline_nodes_link_the_tree_by_address) {
+  // The C API's shape: one node per entry, pre-order, linked by child, next and parent, with the
+  // title and the URI pointing at the node's own strings.
+  const std::vector<std::byte> bytes = ofd::test::make_outlined_ofd(4, R"(
+    <ofd:OutlineElem Title="One"><ofd:Actions><ofd:Action Event="CLICK">
+      <ofd:Goto><ofd:Dest Type="XYZ" PageID="2"/></ofd:Goto>
+    </ofd:Action></ofd:Actions>
+      <ofd:OutlineElem Title="One.A"><ofd:Actions><ofd:Action Event="CLICK">
+        <ofd:Goto><ofd:Dest Type="XYZ" PageID="4"/></ofd:Goto>
+      </ofd:Action></ofd:Actions></ofd:OutlineElem>
+    </ofd:OutlineElem>
+    <ofd:OutlineElem Title="Two"><ofd:Actions><ofd:Action Event="CLICK">
+      <ofd:Goto><ofd:Dest Type="XYZ" PageID="1"/></ofd:Goto>
+    </ofd:Action></ofd:Actions></ofd:OutlineElem>)");
+  const ofd::Package package = ofd::Package::open_bytes(ofd::test::copy_bytes(bytes));
+  const ofd::doc::Outline outline(package);
+  REQUIRE(outline.count() == 3);
+  const ofd_outline_info* const one = outline.first();
+  REQUIRE(one != nullptr);
+  CHECK_EQ(std::string(one->title), std::string("One"));
+  CHECK_EQ(one->page_index, 1);
+  CHECK_EQ(one->child_count, 1);
+  REQUIRE(one->child != nullptr);
+  CHECK_EQ(std::string(one->child->title), std::string("One.A"));
+  CHECK_EQ(one->child->page_index, 3);
+  CHECK(one->child->parent == one);
+  REQUIRE(one->next != nullptr);
+  CHECK_EQ(std::string(one->next->title), std::string("Two"));
+  CHECK(one->next->parent == nullptr);
+  CHECK(one->next->next == nullptr);
+  CHECK(outline.at(-1) == nullptr);
+  CHECK(outline.at(3) == nullptr);
+}
+
+TEST(doc_outline_is_empty_when_the_document_has_none) {
+  const std::vector<std::byte> bytes =
+      ofd::test::make_page_ofd("<ofd:Layer/>");
+  const ofd::Package package = ofd::Package::open_bytes(ofd::test::copy_bytes(bytes));
+  const ofd::doc::Outline outline(package);
+  CHECK_EQ(outline.count(), 0);
+  CHECK(outline.first() == nullptr);
+  CHECK(outline.at(0) == nullptr);
 }

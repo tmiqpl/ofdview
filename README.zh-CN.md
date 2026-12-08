@@ -263,6 +263,7 @@ GDI+ 为每个字符定下一种字形；Direct2D 把这段文字按字体链指
 | `ofd_view_backend` | 控件绘制所用的后端，自创建起固定 |
 | `ofd_view_open` / `ofd_view_close` | 从 UTF-16 路径打开一个 OFD 包，或关闭已打开的那个 |
 | `ofd_view_page_count` / `ofd_view_current_page` / `ofd_view_go_to_page` | 页数（从 0 计）、当前页、翻到某一页 |
+| `ofd_view_outline_count` / `ofd_view_outline_first` / `ofd_view_outline_at` | 文档大纲，与文档 API 同样的链表节点：标题、目标页、目标区域、父/子/兄弟指针 |
 | `ofd_view_set_zoom` / `ofd_view_zoom` | 缩放，1.0 表示 100%，限制在 0.1 到 8.0 之间 |
 | `ofd_view_fit` | 适应宽度、适应页面，或回到实际大小 |
 | `ofd_view_last_error` | 最近一次失败的文本，UTF-8 编码 |
@@ -338,6 +339,11 @@ for (const ofd_outline_info* n = ofd_doc_outline_first(doc); n != NULL; n = n->n
 为 0，这正是表 54 给的默认值）、`zoom`（1.0 即 100%，0 表示保持阅读器当前的缩放），以及条目打开的
 那个 `uri`。
 
+控件为它正在显示的文档交出同一批节点 —— `ofd_view_outline_count`、`ofd_view_outline_first` 和
+`ofd_view_outline_at`，同样的有效期、同样的文档顺序、同样用 -1 表示「跳不到任何页」—— 因为大纲
+是文档的，不是窗口的。自己绘制页面的宿主和显示控件的宿主因此写同一个侧边栏：demo 的那个就是
+一次 `ofd_view_outline_first` 遍历。
+
 绘制出的页面就是控件显示的页面：同一个解析器和排版过程，同样的模板与印章处理，在同一个后端
 下就是同样的像素 —— 测试套件会断言它与 `ofd_view_render_to_bitmap` 逐字节一致。两个后端之间
 仍然彼此不同，与它们对控件时完全一样。下面控件的"已知限制"同样适用于这个 API：文字只被绘制，
@@ -363,7 +369,9 @@ for (const ofd_outline_info* n = ofd_doc_outline_first(doc); n != NULL; n = n->n
 
 `build/Debug/ofdview_demo.exe` 是一个朴素的 Win32 宿主：工具栏上有 Open、Prev、Next，
 一个缩放下拉框（50/75/100/150/200%、适应宽度、适应页面），一个可直接跳到任意页的页面列表，
-以及一个指示器，说明文档有多少页、由哪个后端在绘制，控件占据窗口的其余部分。它可以从文件
+以及一个指示器，说明文档有多少页、由哪个后端在绘制，控件占据窗口的其余部分。文档声明了大纲时，
+左侧会多出一个树形窗格，按文档所写的折叠状态显示；激活一个条目就跳到它的页，没有大纲的文档
+则把这个窗格藏起来。它可以从文件
 对话框、命令行上的路径，或者拖放到窗口上的文件打开一个包，并且是每显示器 DPI 感知的。
 
 `--backend auto|direct2d|gdiplus` 为这次运行选定光栅化器（`auto` 是默认值，让控件自己选）。
@@ -524,8 +532,9 @@ for (const ofd_outline_info* n = ofd_doc_outline_first(doc); n != NULL; n = n->n
   四个是 CMYK，大于 1 的值按 8 位刻度，分量也可以写成十六进制（`#ee #20 #25`、`#0`）。文档
   的 `DefaultCS` 不会被带进那个回退逻辑，也不应用任何 ICC `Profile`。
 
-- 注释、附件、自定义标签、扩展、大纲、书签、动作、图案、Gouraud 底纹和版本列表都从 schema
-  建模，但此阅读器不绘制。
+- 注释、附件、自定义标签、扩展、书签、动作、图案、Gouraud 底纹和版本列表都从 schema 建模，
+  但此阅读器不绘制。大纲会被读取并交给宿主，demo 把它画在侧边栏里；阅读器把哪些条目展开
+  不写回文档，`VPreferences/PageMode=UseOutlines` 也不生效。
 - 解析器不得不回退的页面 —— 读不懂的值，或文档漏掉的必需属性 —— 每页通过
   `OFD_EVENT_ERROR` 报告一次，指出第一个有问题的元素。兼容性写法（数组里的逗号、
   `DrawParamID`、`Data`、以属性写颜色、`ZOrder="Body"`）不算问题，也不会这样报告：它带一条

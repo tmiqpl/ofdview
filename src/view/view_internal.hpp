@@ -28,10 +28,11 @@
 
 #include <windows.h>
 
+#include "doc/outline.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/package.hpp"
-#include "ofd/resources.hpp"
 #include "ofd/page_layout.hpp"
+#include "ofd/resources.hpp"
 #include "ofdview/ofdview.h"
 #include "render/backend.hpp"
 
@@ -83,6 +84,10 @@ struct ViewCore {
   // The open document. Optional because Package is move-only with no empty state, and "no
   // document" is what a control that was created but not opened holds.
   std::optional<ofd::Package> package;
+  // The document's outline, read once when the document opened: the nodes the host is handed by
+  // address, which is why they are built here, before anything can lay a page out, and why the
+  // package they were read from is the one whose lifetime they share.
+  std::optional<ofd::doc::Outline> outline;
   ofd::ResourceSet resources;
 
   int current_page{0};
@@ -149,6 +154,11 @@ struct ViewCore {
   ~ViewCore() = default;
 
   int page_count() const noexcept;
+  // The outline of the document on show, as ofdview.h hands it out: 0 and null when no document
+  // is open, and when the open one declares no outline.
+  int outline_count() const noexcept;
+  const ofd_outline_info* outline_first() const noexcept;
+  const ofd_outline_info* outline_at(int index) const noexcept;
   float dpi_scale() const noexcept { return static_cast<float>(dpi) / 96.0f; }
   // The pixels per inch a page rendered at `zoom_factor` is rasterised at: the control's DPI the
   // page is scaled by, times the zoom, so `width / dpi * 25.4` is the page's width in millimetres
