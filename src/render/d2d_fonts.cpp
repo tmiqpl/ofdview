@@ -523,7 +523,7 @@ void D2dFontLibrary::Provider::add_embedded_font(std::string family_name,
                                                  std::span<const std::byte> ttf,
                                                  std::size_t index) {
   const int slot = load_embedded(std::move(family_name), ttf);
-  // The slot is what a run's `embedded_font` names: the display list lists its files in order and
+  // The slot is what a run's font reference names: the display list lists its files in order and
   // the library offers them in that order, so index i here is index i there. A file this provider
   // refused keeps its slot as -1, which is what stops a run written with it from being drawn with
   // a *different* file that happens to share its family name.

@@ -295,6 +295,36 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_layers_a_group_under_a_zoomed_ma
   CHECK(is_white(bitmap, 50, 95));
 }
 
+TEST_REQUIRES_BACKEND(GdiPlus, a_nested_group_inside_an_empty_clip_stays_in_its_parent) {
+  // A group whose visible clip is empty opens no surface and is a layer the page draws straight
+  // through -- but "through" is the group around it, not the page. A is open at half alpha over
+  // the page; inside it an empty clip makes B's save_layer open nothing, and the two rects drawn
+  // from B must reach A, whose empty clip keeps them out, rather than the page, where they would
+  // show outside A's clip and at full opacity. The rect drawn after the clip is popped is A's own
+  // ink, at A's alpha.
+  const Paint fill = opaque_black();
+  const Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.save_layer(0.5f);  // A
+    canvas.save();
+    canvas.clip_path(rect_path(0.0f, 0.0f, 100.0f, 120.0f));  // A's clip
+    canvas.save();
+    canvas.clip_path(Path{});  // an empty region, so B below has no surface to open
+    canvas.save_layer(0.5f);   // B
+    canvas.draw_path(rect_path(10.0f, 10.0f, 30.0f, 30.0f), &fill, nullptr);    // in A's clip
+    canvas.draw_path(rect_path(110.0f, 10.0f, 130.0f, 30.0f), &fill, nullptr);  // outside it
+    canvas.restore();  // pops B, and puts A's clip back
+    canvas.draw_path(rect_path(40.0f, 40.0f, 60.0f, 60.0f), &fill, nullptr);
+    canvas.restore();
+    canvas.restore_layer();
+  });
+  // Nothing B drew reached the page: neither the rect inside A's clip nor the one outside it shows.
+  // The rect A draws itself is black at half alpha, and the page beyond A's clip carries no ink.
+  CHECK(is_white(bitmap, 20, 20));
+  CHECK(is_white(bitmap, 120, 20));
+  CHECK(close_to(grey_of(bitmap, 50, 50), 128, 3));
+  CHECK(is_white(bitmap, 150, 100));
+}
+
 TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_places_a_glyph_run) {
   ensure_gdiplus();
   GdiPlusFontLibrary fonts;

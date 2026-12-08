@@ -242,8 +242,14 @@ GdiPlusCanvas::~GdiPlusCanvas() {
 }
 
 Gdiplus::Graphics* GdiPlusCanvas::current() noexcept {
-  if (!layers_.empty() && layers_.back().graphics != nullptr) {
-    return layers_.back().graphics;
+  // A group an empty clip left unopened has no surface of its own, and the group around it does:
+  // the innermost open layer is the answer, and only a page with none draws on the graphics it was
+  // given. Falling straight to the page would put a nested group's ink outside its parent's clip
+  // and its alpha, which is the one answer a clip must never give.
+  for (auto layer = layers_.rbegin(); layer != layers_.rend(); ++layer) {
+    if (layer->graphics != nullptr) {
+      return layer->graphics;
+    }
   }
   return graphics_;
 }

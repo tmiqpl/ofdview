@@ -81,10 +81,12 @@ target_link_libraries(ofdview_objects PRIVATE ofd_pugixml ofd_zlib windowscodecs
 # knows no OFD vocabulary. Six surface files are the exception -- a backend's own frame and the
 # export convenience `render_page` keep their DisplayList parameter -- and they are named here one
 # by one, so a file added to src/render/ is inside the rule by default. Two questions are asked:
-# does a file outside the whitelist include the display list, and does any file -- these six
-# included -- carry a word the layer must not speak (`hscale`, `CGTransform` from an OFD text
-# object's glyph transform, `mm_to_dip` from the document's millimetres, `white_is_transparent`
-# from its paper rule).
+# does a file outside the whitelist include the display list or the header that carries it
+# (`render/backend.hpp`), and does any file -- these six included -- carry a word the layer must
+# not speak (`hscale`, `CGTransform` from an OFD text object's glyph transform, `mm_to_dip` from
+# the document's millimetres, `white_is_transparent` from its paper rule, `embedded_font` from its
+# font reference). A word is matched as an identifier, so `add_embedded_font` is the font library's
+# own method and not the display list's field.
 #
 # It is a configuration check rather than a test because a violation has no runtime behaviour to
 # observe: a sink that named a display list would compile, link and draw exactly the same pixels.
@@ -103,18 +105,22 @@ foreach(ofdview_render_source IN LISTS ofdview_render_sources)
        ${ofdview_render_source})
   file(READ ${ofdview_render_source} ofdview_render_source_text)
   if(NOT ofdview_render_source_path IN_LIST ofdview_render_surface_files)
-    string(FIND "${ofdview_render_source_text}" "ofd/display_list.hpp" ofdview_display_list_at)
-    if(NOT ofdview_display_list_at EQUAL -1)
-      message(FATAL_ERROR
-              "${ofdview_render_source_path}: the render layer may not name the display list "
-              "(ofd/display_list.hpp). Only the surface files may: "
-              "${ofdview_render_surface_files}. Everything else under src/render/ draws canvas "
-              "primitives, and src/ofd/paint_page.cpp is the one place a display list is read.")
-    endif()
+    foreach(ofdview_display_list_header ofd/display_list.hpp render/backend.hpp)
+      string(FIND "${ofdview_render_source_text}" "${ofdview_display_list_header}"
+             ofdview_display_list_at)
+      if(NOT ofdview_display_list_at EQUAL -1)
+        message(FATAL_ERROR
+                "${ofdview_render_source_path}: the render layer may not name the display list "
+                "(${ofdview_display_list_header}). Only the surface files may: "
+                "${ofdview_render_surface_files}. Everything else under src/render/ draws canvas "
+                "primitives, and src/ofd/paint_page.cpp is the one place a display list is read.")
+      endif()
+    endforeach()
   endif()
-  foreach(ofdview_render_word hscale CGTransform mm_to_dip white_is_transparent)
-    string(FIND "${ofdview_render_source_text}" "${ofdview_render_word}" ofdview_word_at)
-    if(NOT ofdview_word_at EQUAL -1)
+  foreach(ofdview_render_word hscale CGTransform mm_to_dip white_is_transparent embedded_font)
+    string(REGEX MATCH "(^|[^A-Za-z0-9_])${ofdview_render_word}([^A-Za-z0-9_]|$)"
+           ofdview_word_hit "${ofdview_render_source_text}")
+    if(NOT ofdview_word_hit STREQUAL "")
       message(FATAL_ERROR
               "${ofdview_render_source_path}: the render layer may not use "
               "'${ofdview_render_word}'. It is OFD vocabulary, and resolving it is the "
