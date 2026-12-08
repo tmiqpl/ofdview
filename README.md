@@ -1,5 +1,7 @@
 # ofdview
 
+[English](README.md) | [中文](README.zh-CN.md)
+
 An embeddable OFD document viewer for Windows (C++20): a platform-independent parsing/layout
 library, a render backend of your choice (Direct2D/DirectWrite or GDI+), and two C APIs over it
 -- a Win32 child-window control with a header-only C++ wrapper, and a windowless document API
