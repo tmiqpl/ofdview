@@ -1098,6 +1098,75 @@ TEST(layout_nested_composites_compose_their_frames) {
   CHECK(near(direct->transform[5], ofd::mm_to_dip(47.0f)));
 }
 
+TEST(layout_a_translucent_composite_brackets_exactly_its_children) {
+  // A group's `Alpha` is one opacity over the flattened children, so the layout writes them inside a
+  // single OpacityGroup: a renderer pushes one layer for the span and pops it at its end. The span is
+  // exactly the children -- the layer's own clip pair stays outside it, so a group never closes a
+  // clip it did not open.
+  auto composite = composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f},
+                                    {path_object("M 0 0 L 10 0"), path_object("M 0 10 L 10 10")});
+  composite->alpha = 102;
+
+  const DisplayList list = layout_objects({composite});
+  // The layer's clip, the group, its two children, and the pop for the clip.
+  REQUIRE(list.items.size() == std::size_t{5});
+  const ofd::OpacityGroup* group = std::get_if<ofd::OpacityGroup>(&list.items[1]);
+  REQUIRE(group != nullptr);
+  CHECK(near(group->opacity, 0.4f));
+  CHECK_EQ(group->item_count, std::size_t{2});
+  CHECK(std::get_if<PathItem>(&list.items[2]) != nullptr);
+  CHECK(std::get_if<PathItem>(&list.items[3]) != nullptr);
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[4]));
+}
+
+TEST(layout_nested_translucent_composites_nest_their_spans) {
+  // Two translucent groups are two spans over the same item stream, one inside the other, so a
+  // renderer that pops at each span's end pops the inner one first. A group's own Boundary brackets
+  // its children with a clip, so the inner span ends before that cut does: the pop stays inside the
+  // outer span, which is what keeps the two layers' lifetimes nested rather than interleaved.
+  auto inner = composite_object(BBox{0.0f, 0.0f, 42.0f, 42.0f}, {path_object("M 0 0 L 1 0")});
+  inner->alpha = 51;
+  auto outer = composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f},
+                                {inner, path_object("M 0 21 L 1 21")});
+  outer->alpha = 102;
+
+  const DisplayList list = layout_objects({outer});
+  // The layer's clip, the outer group, the inner group's own cut, the inner group, its child, the pop
+  // for that cut, the outer group's second child, and the pop for the layer's clip.
+  REQUIRE(list.items.size() == std::size_t{8});
+  CHECK(std::holds_alternative<ClipItem>(list.items[0]));
+  const ofd::OpacityGroup* outer_group = std::get_if<ofd::OpacityGroup>(&list.items[1]);
+  REQUIRE(outer_group != nullptr);
+  CHECK(near(outer_group->opacity, 0.4f));
+  CHECK_EQ(outer_group->item_count, std::size_t{5});
+  CHECK(std::holds_alternative<ClipItem>(list.items[2]));
+  const ofd::OpacityGroup* inner_group = std::get_if<ofd::OpacityGroup>(&list.items[3]);
+  REQUIRE(inner_group != nullptr);
+  CHECK(near(inner_group->opacity, 0.2f));
+  CHECK_EQ(inner_group->item_count, std::size_t{1});
+  CHECK(std::get_if<PathItem>(&list.items[4]) != nullptr);
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[5]));
+  CHECK(std::get_if<PathItem>(&list.items[6]) != nullptr);
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[7]));
+  // The inner span ends before the outer one does, so the layers pop innermost first.
+  CHECK_EQ(std::size_t{3} + 1 + inner_group->item_count, std::size_t{5});
+  CHECK_EQ(std::size_t{1} + 1 + outer_group->item_count, std::size_t{7});
+}
+
+TEST(layout_a_fully_transparent_composite_paints_nothing) {
+  // `Alpha="0"` is nothing to see -- not a group painted at full strength, which is what an Alpha
+  // the viewer ignored used to mean -- and an empty group is not written at all.
+  auto composite =
+      composite_object(BBox{41.0f, 47.0f, 42.0f, 42.0f}, {path_object("M 0 0 L 10 0")});
+  composite->alpha = 0;
+
+  const DisplayList list = layout_objects({composite});
+  // Nothing but the layer's own clip pair is left.
+  REQUIRE(list.items.size() == std::size_t{2});
+  CHECK(std::holds_alternative<ClipItem>(list.items[0]));
+  CHECK(std::holds_alternative<ClipPopItem>(list.items[1]));
+}
+
 TEST(layout_composite_clip_turns_with_its_group) {
   // A group's `Clips` are written in the group's own space, so a turn of the group turns its clip:
   // the rectangle is built as four corners through the frame, which a page-space pair of ranges
