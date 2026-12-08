@@ -104,8 +104,20 @@ TEST(paint_page_sets_one_matrix_for_the_page_placement) {
   CHECK(first.kind == RecordingCanvas::Kind::SetMatrix);
   CHECK(near(first.matrix.a, 6.0f, 1e-5f));  // placement.scale * pixels_per_dip
   CHECK(near(first.matrix.d, 6.0f, 1e-5f));
-  CHECK(near(first.matrix.e, 5.0f, 1e-5f));
-  CHECK(near(first.matrix.f, 7.0f, 1e-5f));
+  CHECK(near(first.matrix.e, 30.0f, 1e-5f));  // the offset is zoomed with the page: 5 * 6
+  CHECK(near(first.matrix.f, 42.0f, 1e-5f));  // and 7 * 6
+}
+
+TEST(paint_page_counts_the_items_it_skipped) {
+  // One drawable path and one image the translator cannot draw yet: the path still paints and the
+  // count names the one item the page went without.
+  ofd::ImageItem picture;
+  picture.image_index = 0;
+  RecordingDevice device;
+  const std::size_t skipped =
+      ofd::paint_page(page_of({filled_path(), picture}), device, placement_of(0, 0, 1));
+  CHECK(skipped == 1);
+  CHECK(count_of(device, RecordingCanvas::Kind::DrawPath) == 1);
 }
 
 TEST(a_path_arrives_with_its_object_matrix_baked_into_the_points) {
@@ -123,6 +135,15 @@ TEST(a_path_arrives_with_its_object_matrix_baked_into_the_points) {
   REQUIRE(drawn.path.segments().size() == 1);
   CHECK(near(drawn.path.segments()[0].x[0], 12.0f, 1e-5f));
   CHECK(near(drawn.path.segments()[0].x[1], 24.0f, 1e-5f));
+}
+
+TEST(a_path_carries_its_even_odd_fill_rule) {
+  // The rule travels with the path, so a sink that fills it needs no second word from the caller.
+  ofd::PathItem item = filled_path();
+  item.even_odd = true;
+  RecordingDevice device;
+  ofd::paint_page(page_of({item}), device, placement_of(0, 0, 1));
+  CHECK(draw(device).path.fill_rule() == ofd::render::FillRule::EvenOdd);
 }
 
 TEST(a_scaled_path_scales_its_stroke_and_dash_by_the_root_of_its_determinant) {
@@ -162,6 +183,17 @@ TEST(a_path_with_a_non_finite_coordinate_draws_nothing) {
   REQUIRE(drawn.path.segments().size() == 1);
   CHECK(near(drawn.path.segments()[0].x[0], 1.0f, 1e-5f));
   CHECK(near(drawn.path.segments()[0].x[1], 2.0f, 1e-5f));
+}
+
+TEST(a_path_with_no_paint_and_no_stroke_draws_nothing) {
+  // Neither half set: the item is not handed over as an empty draw, and it counts as skipped.
+  ofd::PathItem bare;
+  bare.segs.push_back({PathSeg::Kind::MoveTo, {0.0f, 0.0f}});
+  bare.segs.push_back({PathSeg::Kind::LineTo, {10.0f, 10.0f}});
+  RecordingDevice device;
+  const std::size_t skipped = ofd::paint_page(page_of({bare}), device, placement_of(0, 0, 1));
+  CHECK(count_of(device, RecordingCanvas::Kind::DrawPath) == 0);
+  CHECK(skipped == 1);
 }
 
 TEST(a_clip_is_popped_and_an_unbalanced_list_is_closed_at_the_end) {
@@ -210,6 +242,39 @@ TEST(a_mirroring_matrix_keeps_the_stroke_width_positive) {
   const auto& drawn = draw(device);
   REQUIRE(drawn.has_stroke);
   CHECK(near(drawn.stroke.stroke_width, 3.0f, 1e-5f));
+}
+
+TEST(a_stroke_of_no_width_paints_only_the_fill) {
+  // A pen the document gave no width is no pen at all: the path is painted with its fill alone,
+  // where a zero-width stroke would paint a hairline the document never asked for.
+  ofd::PathItem item;
+  item.segs.push_back({PathSeg::Kind::MoveTo, {0.0f, 0.0f}});
+  item.segs.push_back({PathSeg::Kind::LineTo, {10.0f, 10.0f}});
+  item.fill = 0xFF000000u;
+  item.stroke = 0xFF0000FFu;
+  item.stroke_width_dip = 0.0f;
+  {
+    RecordingDevice device;
+    ofd::paint_page(page_of({item}), device, placement_of(0, 0, 1));
+    const auto& drawn = draw(device);
+    REQUIRE(drawn.has_fill);
+    CHECK(!drawn.has_stroke);
+  }
+  {
+    // The same pen with a width, on a CTM that collapses every length on it to zero: sqrt(|det|)
+    // is 0, so the scaled width is 0 and the stroke is dropped the same way.
+    ofd::PathItem collapsed = item;
+    collapsed.stroke_width_dip = 3.0f;
+    collapsed.transform[0] = 0;
+    collapsed.transform[1] = 0;
+    collapsed.transform[2] = 0;
+    collapsed.transform[3] = 0;
+    RecordingDevice device;
+    ofd::paint_page(page_of({collapsed}), device, placement_of(0, 0, 1));
+    const auto& drawn = draw(device);
+    REQUIRE(drawn.has_fill);
+    CHECK(!drawn.has_stroke);
+  }
 }
 
 TEST(an_opacity_group_layers_its_own_items_and_no_more) {

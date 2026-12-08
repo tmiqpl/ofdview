@@ -85,23 +85,34 @@ void add_figures(const std::vector<PathSeg>& segs, const render::Matrix& transfo
 // Hands one path item to the canvas: its points with the object's CTM folded in, its stroke and
 // dash pattern scaled by that same CTM, and one Paint per half the item paints with. An item that
 // paints nothing -- no segments, a coordinate or matrix no rasteriser should see, or neither half
-// set -- is skipped instead of being drawn empty.
-void draw_path_item(render::Canvas& canvas, const PathItem& item) {
-  if (item.segs.empty() || !all_finite(item.segs) || !all_finite(item.transform) ||
-      (!item.fill && !item.stroke)) {
-    return;
+// paintable -- is skipped instead of being drawn empty, and the answer says so because the caller
+// counts what it skipped.
+bool draw_path_item(render::Canvas& canvas, const PathItem& item) {
+  if (item.segs.empty() || !all_finite(item.segs) || !all_finite(item.transform)) {
+    return false;
   }
 
   const render::Matrix transform = matrix_from(item.transform);
-  render::Path path;
-  path.set_fill_rule(item.even_odd ? render::FillRule::EvenOdd : render::FillRule::NonZero);
-  add_figures(item.segs, transform, path);
 
   // The CTM scales the stroke width and the dash lengths with the geometry. For a similarity
   // sqrt(|det|) is exactly the scale; it is also a sane answer for a skewed CTM, where no single
   // width is right anyway, and it stays positive for a mirroring one -- a negative determinant is
   // a side of the area, not a length.
   const float stroke_scale = std::sqrt(std::fabs(transform.determinant()));
+  const float stroke_width = item.stroke_width_dip * stroke_scale;
+
+  // A stroke is only painted when its scaled width is one a rasteriser can lay down. A pen the
+  // document gave no width -- which is the default -- and a CTM so degenerate that a length on it
+  // collapses to zero both scale to 0, and a width that overflows to infinity is the same answer
+  // no sink accepts. A path with such a stroke is its fill alone, or nothing at all.
+  const bool paints_stroke = item.stroke && std::isfinite(stroke_width) && stroke_width > 0.0f;
+  if (!item.fill && !paints_stroke) {
+    return false;
+  }
+
+  render::Path path;
+  path.set_fill_rule(item.even_odd ? render::FillRule::EvenOdd : render::FillRule::NonZero);
+  add_figures(item.segs, transform, path);
 
   // A flat colour is a Shader of kind Solid carrying the item's own 0xAARRGGBB word, whose alpha
   // is what a translucent fill rides in. A gradient fill or stroke is a later task's.
@@ -110,9 +121,9 @@ void draw_path_item(render::Canvas& canvas, const PathItem& item) {
     fill.shader.color = *item.fill;
   }
   render::Paint stroke;
-  if (item.stroke) {
+  if (paints_stroke) {
     stroke.shader.color = *item.stroke;
-    stroke.stroke_width = item.stroke_width_dip * stroke_scale;
+    stroke.stroke_width = stroke_width;
     stroke.dash.reserve(item.dash.size());
     for (const float length : item.dash) {
       stroke.dash.push_back(length * stroke_scale);
@@ -125,7 +136,8 @@ void draw_path_item(render::Canvas& canvas, const PathItem& item) {
 
   // Only the halves the item paints: a stroke-only outline hands over no fill at all, where a
   // transparent one would make every sink paint an invisible layer for nothing.
-  canvas.draw_path(path, item.fill ? &fill : nullptr, item.stroke ? &stroke : nullptr);
+  canvas.draw_path(path, item.fill ? &fill : nullptr, paints_stroke ? &stroke : nullptr);
+  return true;
 }
 
 // Pushes one clip, inside the save() that gives its pop something to put back. The item's areas are
@@ -151,12 +163,14 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
   render::Canvas& canvas = device.canvas();
 
   // The page's one transform: the placement in document DIP, then the DIP-to-device-pixel scale.
+  // The displacement is applied first, so the offset is zoomed with the page and lands at
+  // `x_dip * scale * pixels_per_dip` device pixels, exactly as both backends place a page today.
   // It is set rather than composed onto whatever the target had, so one frame cannot inherit the
   // previous one's -- which is what a resized window and an offscreen export both rely on.
   const float scale = placement.scale * device.pixels_per_dip();
   const render::Matrix translate{1.0f, 0.0f, 0.0f, 1.0f, placement.x_dip, placement.y_dip};
   const render::Matrix device_scale{scale, 0.0f, 0.0f, scale, 0.0f, 0.0f};
-  canvas.set_matrix(translate * device_scale);
+  canvas.set_matrix(device_scale * translate);
 
   // The state the list leaves open, counted so an unbalanced list cannot leak into the next page.
   // A clip is undone with restore() and a layer with restore_layer(), so they are counted apart:
@@ -174,7 +188,9 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
 
     const auto& item = list.items[i];
     if (const auto* path = std::get_if<PathItem>(&item)) {
-      draw_path_item(canvas, *path);
+      if (!draw_path_item(canvas, *path)) {
+        ++skipped;
+      }
     } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
       push_clip(canvas, *clip);
       ++clip_depth;
