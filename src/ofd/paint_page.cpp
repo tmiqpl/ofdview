@@ -41,9 +41,12 @@ render::Spread spread_of(int extend) {
 // carries fewer paints the item's colour instead of a ramp with nothing in it; its stops are sorted
 // by position and each position clamped to [0,1] because a Shader documents both and that interval
 // is the whole domain a ramp is defined on -- the layout guarantees both, a damaged document does
-// not. Everything else is copied verbatim: it is page DIP already, because OFD's object frame makes
-// the ramp sweep the page while the objects it paints stay where their Boundary puts them, so
-// nothing here transforms it.
+// not, and a position that is not finite is stored as 0 so the sort below still has a strict weak
+// ordering to sort by. A ramp whose own geometry is not finite paints the item's colour as well: a
+// centre or a radius no sink can read is no ramp, and that is the same degradation an index naming
+// no ramp takes. The geometry is otherwise copied verbatim: it is page DIP already, because OFD's
+// object frame makes the ramp sweep the page while the objects it paints stay where their Boundary
+// puts them, so nothing here transforms it.
 render::Shader shader_of(const DisplayList& list, int gradient, std::uint32_t solid) {
   render::Shader shader;
   if (gradient < 0 || static_cast<std::size_t>(gradient) >= list.gradients.size()) {
@@ -55,11 +58,24 @@ render::Shader shader_of(const DisplayList& list, int gradient, std::uint32_t so
     shader.color = solid;
     return shader;
   }
+  // A centre or a radius travels to the sink as directly as a path's points do, and every pixel a
+  // sink maps through a non-finite one comes out NaN: such a ramp paints the item's colour.
+  if (!std::isfinite(ramp.x0) || !std::isfinite(ramp.y0) || !std::isfinite(ramp.x1) ||
+      !std::isfinite(ramp.y1) || !std::isfinite(ramp.r0) || !std::isfinite(ramp.r1)) {
+    shader.color = solid;
+    return shader;
+  }
   shader.kind = ramp.kind == GradientItem::Kind::Radial ? render::Shader::Kind::Radial
                                                         : render::Shader::Kind::Axial;
   shader.stops.reserve(ramp.stops.size());
   for (const GradientStopItem& stop : ramp.stops) {
-    shader.stops.push_back(render::GradientStop{std::clamp(stop.position, 0.0f, 1.0f), stop.bgra});
+    // `std::clamp` passes a NaN through unchanged, and the sort below compares with `<`, which is
+    // not a strict weak ordering once a NaN is among the stops -- formally undefined behaviour, and
+    // in practice a ramp neither sorted nor inside [0,1] reaching a sink. A position that is not a
+    // number becomes 0, so every stored position is finite and the ramp starts where it can.
+    const float position =
+        std::isfinite(stop.position) ? std::clamp(stop.position, 0.0f, 1.0f) : 0.0f;
+    shader.stops.push_back(render::GradientStop{position, stop.bgra});
   }
   // Sorted stably, so two stops the document puts at one position keep the order it wrote them in:
   // a ramp reads from the first circle to the last, and a sink that sweeps the stops in the order

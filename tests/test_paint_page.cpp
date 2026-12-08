@@ -756,6 +756,29 @@ TEST(an_unsorted_ramp_reaches_the_canvas_sorted) {
   CHECK(near(shader.stops[3].position, 1.0f, 1e-6f));
 }
 
+TEST(a_ramp_with_a_non_finite_stop_is_painted_from_the_seam) {
+  // A NaN position is one `std::clamp` passes through unchanged, and it makes the seam's own sort
+  // compare through a `<` that is no strict weak ordering -- formally undefined behaviour. The seam
+  // stores it as 0 instead, so every position the canvas receives is finite, inside [0,1] and in
+  // non-decreasing order, and the two stops now at 0 keep the order the document wrote them in.
+  GradientItem ramp = ramp_of(1);
+  ramp.stops[1].position = std::nanf("");  // green
+
+  const ofd::render::Shader shader = shader_of(ramp);
+  REQUIRE(shader.stops.size() == 3);
+  CHECK_EQ(shader.stops[0].bgra, 0xFF0000FFu);  // blue, at 0 as written
+  CHECK_EQ(shader.stops[1].bgra, 0xFF00FF00u);  // green, the NaN stored as 0 too
+  CHECK_EQ(shader.stops[2].bgra, 0xFFFF0000u);  // red, still at 1
+  for (std::size_t i = 0; i < shader.stops.size(); ++i) {
+    CHECK(std::isfinite(shader.stops[i].position));
+    CHECK(shader.stops[i].position >= 0.0f);
+    CHECK(shader.stops[i].position <= 1.0f);
+    if (i > 0) {
+      CHECK(shader.stops[i - 1].position <= shader.stops[i].position);
+    }
+  }
+}
+
 TEST(an_unknown_extend_value_pads) {
   // 7 is not an Extend any reader defines. Padding is what every reader shows for the common case,
   // so an unknown value falls back to it rather than to a mode that would tile the page.
@@ -770,6 +793,27 @@ TEST(a_ramp_with_one_stop_paints_the_solid_colour) {
   item.fill_gradient = 0;
   GradientItem ramp = ramp_of(1);
   ramp.stops.resize(1);
+  DisplayList list = page_of({item});
+  list.gradients.push_back(ramp);
+
+  RecordingDevice device;
+  ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  const ofd::render::Shader shader = draw(device).fill.shader;
+  CHECK(shader.kind == ofd::render::Shader::Kind::Solid);
+  CHECK_EQ(shader.color, 0xFF112233u);
+  CHECK(shader.stops.empty());
+}
+
+TEST(a_ramp_with_a_non_finite_radius_paints_the_solid_colour) {
+  // The ramp's own geometry is what a sink maps every pixel it paints through, so a radius no
+  // rasteriser can read is no ramp at all: the item degrades to the colour it carries, exactly as
+  // an index naming no ramp does, rather than handing a sink a sweep of NaN.
+  PathItem item = filled_path();
+  item.fill = 0xFF112233u;
+  item.fill_gradient = 0;
+  GradientItem ramp = ramp_of(1);
+  ramp.r1 = std::nanf("");
   DisplayList list = page_of({item});
   list.gradients.push_back(ramp);
 
