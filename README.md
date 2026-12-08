@@ -292,6 +292,7 @@ answers every one of those names with the same sans face and would set a 宋体 
 | `ofd_view_backend` | the backend the control paints with, fixed since it was created |
 | `ofd_view_open` / `ofd_view_close` | opens an OFD package from a UTF-16 path, or closes the open one |
 | `ofd_view_page_count` / `ofd_view_current_page` / `ofd_view_go_to_page` | the pages, counted from 0 |
+| `ofd_view_outline_count` / `ofd_view_outline_first` / `ofd_view_outline_at` | the document's outline as the same linked nodes the document API hands out -- title, page, destination, parent, child and next |
 | `ofd_view_set_zoom` / `ofd_view_zoom` | the zoom, 1.0 meaning 100%, clamped to 0.1 through 8.0 |
 | `ofd_view_fit` | fits the width, fits the page, or returns to actual size |
 | `ofd_view_last_error` | the text of the most recent failure, in UTF-8 |
@@ -375,6 +376,12 @@ entry does: the jump's `Dest@Type` (one of `OFD_DEST_XYZ`, `OFD_DEST_FIT`, `OFD_
 `zoom` (1.0 is 100%, and 0 means "keep the zoom the reader has"), and the `uri` an entry opens
 instead of jumping.
 
+The control answers the same nodes for the document it is showing -- `ofd_view_outline_count`,
+`ofd_view_outline_first` and `ofd_view_outline_at`, with the same lifetime, the same document
+order and the same -1 for an entry that jumps nowhere -- because an outline is the document's and
+not the window's. A host that draws its own pages and one that shows a control therefore write one
+sidebar: the demo's is that one walk over `ofd_view_outline_first`.
+
 The page drawn is the page the control shows: the same parser and layout pass, the same template
 and seal handling, and on the same backend the same pixels -- the suite asserts a byte-for-byte
 match against `ofd_view_render_to_bitmap`. The two backends still differ from each other, exactly
@@ -403,7 +410,9 @@ nothing is shared between threads but the package format.
 `build/Debug/ofdview_demo.exe` is a plain Win32 host: a toolbar with Open, Prev, Next, a
 zoom combo (50/75/100/150/200%, fit width, fit page), a page list to jump straight to any
 page, and an indicator that says how many pages the document has and which backend is
-painting them, with the control filling the rest of the window. It opens a
+painting them, with the control filling the rest of the window. When the document declares an
+outline, a tree pane on the left shows it, collapsed where the document says so; activating an
+entry jumps to its page, and a document with no outline hides the pane. It opens a
 package from the file dialog, from a path on its command line, or from a file dropped on
 the window, and it is per-monitor DPI aware.
 
@@ -600,8 +609,10 @@ These are deliberate for this version, not gaps to be discovered later:
   hex (`#ee #20 #25`, `#0`). The document's `DefaultCS` is not threaded into that fallback, and no
   ICC `Profile` is applied.
 
-- Annotations, attachments, custom tags, extensions, outlines, bookmarks, actions, patterns,
-  Gouraud shading and the version list are modelled from the schema but not drawn by this viewer.
+- Annotations, attachments, custom tags, extensions, bookmarks, actions, patterns, Gouraud shading
+  and the version list are modelled from the schema but not drawn by this viewer. The outline is
+  read and handed to the host, and the demo draws it in a sidebar; which entries a reader left open
+  is not written back, and `VPreferences/PageMode=UseOutlines` is not applied.
 - A page the parser had to fall back on -- a value it could not read, or a required attribute the
   document left out -- is reported once per page through `OFD_EVENT_ERROR`, naming the first
   element that is a problem. A compatibility spelling (a comma in an array, `DrawParamID`, `Data`,
