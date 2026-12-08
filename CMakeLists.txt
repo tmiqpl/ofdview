@@ -116,7 +116,8 @@ endif()
 # control, its renderer and the export -- comes through ofdview.dll, which is what a host ships;
 # windowscodecs and ole32 are here because ofdview.hpp writes its PNG with WIC itself.
 add_executable(ofdview_demo WIN32 demo/main.cpp demo/demo.rc)
-target_link_libraries(ofdview_demo PRIVATE ofdview comdlg32 shell32 windowscodecs ole32)
+target_link_libraries(ofdview_demo PRIVATE ofdview comctl32 comdlg32 shell32 windowscodecs
+                                          ole32)
 if(MSVC)
   target_compile_options(ofdview_demo PRIVATE /W4 /WX /permissive- /utf-8)
 endif()
