@@ -355,7 +355,9 @@ std::vector<PlacedGlyph> place_glyphs(const GlyphRunItem& item, const ShapedSegm
     const float offset_y =
         glyph < segment.offsets_y_dip.size() ? segment.offsets_y_dip[glyph] : 0.0f;
     const float origin_x = item.origin_x + pen + offset_x;
-    const float origin_y = item.origin_y - offset_y - (sideways ? segment.em_dip : 0.0f);
+    // `offsets_y_dip` is the document's downward DeltaY, so it moves the glyph down from the run's
+    // baseline; the sideways lift is the other way and moves it up by its em.
+    const float origin_y = item.origin_y + offset_y - (sideways ? segment.em_dip : 0.0f);
     const render::Matrix translate{1.0f, 0.0f, 0.0f, 1.0f, origin_x, origin_y};
     placed.push_back(PlacedGlyph{segment.glyphs[glyph], translate * turn * squeeze * residual});
     if (glyph < segment.advances_dip.size()) {
