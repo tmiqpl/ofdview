@@ -33,26 +33,27 @@ Canvas；并且要为将来接入 Skia、Cairo，以及 PDF 输出和打印留�
 - 一条平台无关的绘制原语接口 `Canvas`（`src/render/canvas.hpp`）：状态栈、变换、剪切、画路径
   （填充/描边）、画图像、画字形、透明图层。Skia `SkCanvas` 的形状，不是 OFD 的形状。
 - 一份 `DisplayList → Canvas` 的翻译层，**在业务侧**（`src/ofd/paint_page.{hpp,cpp}`）。OFD 语义
-  只在这里解释一次，两个现有后端和将来的 PDF/打印/Skia/Cairo 共享它。
+  只在这里解释一次，两个现有后端共享它。
 - 现有两个后端改写为 `Device`/`Canvas` 实现，外观与今天一致（像素容差内）。
 - 窗口表面、DPI、设备丢失、离屏导出、C ABI 与控件行为全部不变。
 - 现有测试全部通过；像素基准若需重建，逐条记录原因。
-- 新 sink 只实现一套 `Device`（`Canvas` + `FontLibrary` + `Images`）即可：PDF、打印。第二位实现
-  （Skia/Cairo）同理。
+- **给未来留位子**：以后加 PDF、打印、Skia、Cairo 时，只写一套新的 `Device`（`Canvas` +
+  `FontLibrary` + `Images`），不动 `src/ofd/**`、控件、C ABI。本设计**不实现**它们。
 
 ### 非目标
 
+- PDF 输出、打印、Skia、Cairo 的实现（用户已明确：本次只预留）。Cairo/Skia 的构建链、依赖、体积、
+  XP 兼容问题本次一律不定。
 - 跨后端像素一致（沿用 2026-12-04 的判定：不承诺）。
 - 把 `DisplayList` 改成"Canvas 录制流"（方案 B，见 §4）。
-- 现在就把 Skia/Cairo 变成默认构建依赖。
-- 打印/PDF 的排版完美保真。先做到：矢量、尺寸正确、文字可选/可搜索（PDF 文字保留为文字）。
 
 ### 反目标（技术能跑也算失败）
 
 - `src/render/**` 里还能找到 OFD 语义：HScale、`CGTransform`、OFD 的 `Extend` 数字、毫米/DIP 换算、
   印章的近白透明、`DisplayList` 的任一字段名。
-- 加新后端需要改动 `src/ofd/**`、`src/view/**`、`src/doc/**` 或 C ABI。
-- PDF/打印走位图（那还不如直接导出 PNG）。
+- 加新实现需要改动 `src/ofd/**`、`src/view/**`、`src/doc/**` 或 C ABI。
+- 为了以后的 sink 而先把现在做复杂：本次交付里不得出现 PDF/打印/Cairo/Skia 的代码、依赖、
+  CMake 选项或公开 API。
 - 抽象泄漏：`canvas.hpp` 出现 Windows 头、`DisplayList`、OFD 术语。
 - 为了通用而牺牲现有后端：D2D/GDI+ 的行为、性能、失败语义（坏 item 跳过、设备丢失可恢复）不回退。
 
@@ -65,7 +66,7 @@ Canvas；并且要为将来接入 Skia、Cairo，以及 PDF 输出和打印留�
 | 分层 | `src/ofd/**` 不含 Windows 头；`src/render/**` 不含 OFD 语义（本设计新增的约束） |
 | 线程 | 全部在窗口线程；Canvas 与 Typeface 不跨线程 |
 | ABI | C ABI 只增不改；现有导出不变 |
-| 依赖 | 主构建只第三方 zlib + pugixml；Skia/Cairo 只能是默认关闭的可选构建变体 |
+| 依赖 | 主构建只第三方 zlib + pugixml；本次不引入任何新依赖（Skia/Cairo 属将来，§10） |
 | 测试 | 同一份测试二进制；像素容差按后端配置 |
 | 失效语义 | 坏 item 不得让整页消失；设备丢失靠 `Backend::lost/recover` |
 
@@ -83,12 +84,13 @@ src/ofd:  schema → layout → DisplayList ──┐
                                           ├→ paint_page()  ← 唯一解释 OFD 的地方
 src/render: canvas.hpp ←──────────────────┘
               ↑ 实现
-      d2d/   gdiplus/   pdf/   print/   (skia/)  (cairo/)
+      d2d/   gdiplus/          (pdf/ print/ skia/ cairo/ ——将来，§10)
 ```
 
 - 取舍：约 1200–1500 行从 `d2d_renderer.cpp`/`gdiplus_renderer.cpp` 搬进 `paint_page.cpp` 与共享
-  服务；换来的是一份业务逻辑 + 任意多个 sink。接口本身（尤其文本与字体）是主要风险，见 §8。
-- 这是用户已确认的方向。
+  服务；换来的是一份业务逻辑 + 任意多个 sink（本次只交 d2d、gdiplus 两个）。接口本身（尤其文本与
+  字体）是主要风险，见 §8。
+- 这是用户已确认的方向，并明确本次只做这一层、新 sink 只预留（§10）。
 
 **B. `DisplayList` 直接变成 Canvas 录制流（layout 直接录制）**
 
@@ -384,40 +386,32 @@ class FontLibrary {
 - `image_mask.cpp` 的"亮像素显示"规则变成 `Images::masked` 里的共享助手 `binary_mask`（§6.5），不再
   是各后端各自的业务分支。
 
-## 10. PDF 与打印（新 sink）
+## 10. 未来预留（本次不实现）
 
-它们不是 `Backend`（没有窗口、没有设备丢失），但同样是一个 `Device`（再实现一套
-`Canvas`/`FontLibrary`/`Images`）：
+用户明确：PDF、打印、Skia、Cairo **本次不做**，只要求接口不把它们堵死。所以本节只记
+"接口必须满足什么"，不记实现方案。将来做它们时，各自是一个新目录 + 一套 `Device`，**不需要改**
+`src/ofd/**`、`src/view/**`、`src/doc/**` 或 C ABI（除了只追加）。
 
-- **`pdf/PdfDevice`**：写 PDF 内容流。`save/restore` → `q/Q`；`concat` → `cm`；`clip_path` → `W n`；
-  `draw_path` → `m/l/c/h` + `f*/S`；`Shader` → shading pattern（轴向 type 2，径向 type 3，与
-  `gradient_raster` 的焦点模型一致）；`draw_image` → XObject + `SMask`（掩码图，或烘成一张图）；
-  `save_layer` → Form XObject + 透明度组（`/CA`）；`draw_glyphs` → `Tf`+`Tm`+`TJ`（逐字矩阵直接就是
-  `Tm`，所以 HScale 不必退化成轮廓），字形来自 `Typeface`。
-  - **页面几何**：PDF 的纸张大小、DIP→pt 的换算属于 sink 自己的构造参数（`open_pdf(path, w_dip,
-    h_dip)`），不是 `Canvas` 的方法；`Device::pixels_per_dip()` 在这里就是 DIP→pt 的比例。
-  - **字体程序**：PDF 要嵌字体文件。嵌字体直接用文档给的字节；系统字体要拿到字体文件（DWrite 有
-    `IDWriteFontFile`，GDI 有 `GetFontData`）——这条**必须**在实现期验证。
-  - 落地顺序：**先用 Cairo 的 `cairo_pdf_surface` 试水**（体积小、纯 C、只依赖 zlib、有现成 MSVC
-    工程），验证"文字保留为文字 + 字体子集嵌入"可行；不达标再自己写。自己写 PDF 的成本主要在字体
-    子集与 shading，不在内容流。
-- **`print/PrintDevice`**：打印 DC 上的 `GDI+ Graphics`（`Gdiplus::Graphics(graphics, printer_hdc)`）
-  或 `Gdiplus::Metafile` 录制为 EMF 再 `PlayEnhMetaFile`。纸张尺寸与打印机 DPI 同样是构造参数。
-  已知限制照实写进 README：打印不支持透明（`save_layer` 退化为不透明），因为打印机不做 alpha。
+接口为它们付出的、现在已经落定的代价（都很小，都是为了这一步）：
 
-这两条都是**能力增量**，不阻塞 A 的落地；A 完成后它们各自是一个新目录 + 一个 CMake 选项。
+- **`draw_glyphs` 传字形索引而不是轮廓**：PDF/打印才能保留可选文字；不支持的 sink 用
+  `Typeface::glyph_outline` 自己退化。
+- **逐字 2×3 矩阵**：对应 PDF 的 `Tm`。若只传位置 + 旋转角，`HScale` 挤压的 run 就只能退化成轮廓。
+- **`concat`**：轴对齐 `Rect` 表达不了镜像/旋转的图像，而图像矩阵无法烘进几何。
+- **矩阵用 SVG 顺序 (a b c d e f)**：与 `DisplayList` 的现有矩阵同序，也是 PDF `cm` 的顺序。
+- **`Device::pixels_per_dip()`**：一个 sink 能自由决定"一页 DIP 等于多少它自己的单位"，所以
+  纸张尺寸/打印机 DPI/PDF 的 pt 都是 sink 自己的构造参数，不需要 `Canvas` 多一个方法。
+- **`Shader` 是值语义且已在页面空间规范化**：PDF 的 shading pattern（轴向 type 2、径向 type 3）
+  可以直接吃；`gradient_raster` 的径向焦点模型选的就是 PDF 那一套。
+- **抽象里不出现窗口**：无窗口 sink（导出、将来的 PDF）拿到的 `Device` 与窗口后端同一套，
+  `Backend` 只是"有窗口的那种 Device 宿主"。
 
-## 11. Skia / Cairo（可选构建）
+将来要知道的风险（现在不解决，但不能忘）：Skia 要 GN/Ninja 且早已不支持 XP；Cairo 可用
+`Makefile.win32` 编成 x86 `/MT` 静态库、有 `cairo_pdf_surface` 与 `cairo_win32_printing_surface`，
+但字形索引要靠它自己的 font backend（不能直接吃 DWrite 的结果）——这正是 `Typeface` 把字形归属给
+"本后端的 face"的原因。
 
-- 都做成 `OFDVIEW_WITH_SKIA` / `OFDVIEW_WITH_CAIRO` 的 CMake 选项，默认 `OFF`；打开时给出
-  `skia/`、`cairo/` 两个目录下的 `Device` + `Canvas` + `FontLibrary` + `Images` 实现，并把 `BackendKind`
-  增一个枚举值（公开头 `ofdview.h` 的 `OFD_BACKEND_*` **只追加**，不重排）。
-- 打开时明确不承诺：XP、`/MT` 单 DLL、体积。构建里若两者同时打开，配置期报错（先只支持一个）。
-- 优先级：**Cairo 先于 Skia**。理由：Cairo 顺带把 PDF 与矢量打印两件事一起解决（`cairo_pdf_surface`、
-  `cairo_win32_printing_surface`），而 Skia 只多一个软件光栅器（D2D/WARP 已经覆盖），代价却是整个
-  GN/Ninja/clang 工具链与几十 MB。
-
-## 12. 迁移步骤（每步可独立合并、测试保持绿）
+## 11. 迁移步骤（每步可独立合并、测试保持绿）
 
 1. **定形**：写 `src/render/canvas.hpp`、`src/render/device.hpp`、`src/ofd/paint_page.{hpp,cpp}`（先只
    支持路径与剪切），给两个后端加最小 `Device`/`Canvas` 实现，让 `d2d`/`gdiplus` 的路径绘制走新路径。
@@ -432,12 +426,10 @@ class FontLibrary {
 4. **收口**：`Backend::begin_frame/end_frame`（返 `Device*`）、`Frame`/`PagePlacement` 迁侧，控件与
    `doc` 改三段式；`render_page` 变成便捷函数；两个 `*_renderer.cpp` 归零（文件删除）。闸门：全部
    测试 + `test_doc_api.cpp`、`test_export.cpp`、`test_view*.cpp`、`test_backend.cpp`。
-5. **PDF**：Cairo 试水（或自写）→ `PdfDevice` + 公开 API（`ofd_view_save_pdf` / `ofd_doc_save_pdf`，
-   C ABI 只增）。
-6. **打印**：`PrintDevice` + `ofd_view_print`（或宿主自己给 DC），含多页、页面尺寸、DPI。
-7. **可选后端**：Cairo 后端（复用 5 的 pdf/printing 表面）；Skia 最后，若还要。
+5. **收尾**：删完两个 `*_renderer.*` 之后的头文件与注释清理；把 §10 的预留写进 README 的
+   "下一次可以加什么"。本步不做 PDF/打印/Skia/Cairo 的任何代码。
 
-## 13. 测试与验收
+## 12. 测试与验收
 
 - 现有测试全绿；`test_render_*` / `test_gdiplus_*` 的用例**不改断言**，失败时只允许改容差并逐条在
   `tests/` 里注释原因。
@@ -447,19 +439,17 @@ class FontLibrary {
   每个已实现的 sink 上跑，断言"该黑的地方黑、该空的地方空"，不跨 sink 比像素。
 - 两条与今天逐像素平行的契约（回归风险最高，单列）：`hscale` 挤压与二值图掩码。前者由逐字矩阵
   保证（`test_render_text.cpp`/`test_gdiplus_text.cpp` 的 `hscale_narrows_the_glyph` 不改），后者由
-  共享的 `binary_mask` 保证（`test_render_image.cpp` 不改）。PDF 那边另立粗比对，不承诺像素一致。
+  共享的 `binary_mask` 保证（`test_render_image.cpp` 不改）。
 - 新增**分层测试**（构建期）：`src/render/**` 不得包含 `ofd/display_list.hpp`，不得出现
   `hscale`/`CGTransform`/`Extend`/`extend`/`mm_to_dip`/`white_is_transparent` 等词。
-- 新增**PDF 验收**：生成的 PDF 用 poppler（或 Windows 自带渲染）转图与 D2D 位图做粗比对；文字层
-  用 `pdftotext`（或等价）抽查可提取。
-- 打印验收：手工，Microsoft Print to PDF 输出，页数与尺寸正确；一张含嵌字体的页面不丢字。
+- 新增**PDF 验收**：暂不做（§2 非目标）；本设计只要求 `canvas.hpp` 的签名能让未来的 sink 接上，
+  不产出任何 PDF 代码。
 
-## 14. 留给构建者的决定
+## 13. 留给构建者的决定
 
 - `Canvas` 方法的最终命名与参数是否再合并（例如 `draw_path` 拆成 `fill_path`/`stroke_path`）。
 - `Path` 是值语义构建器还是"后端内部路径句柄 + 一个 builder"（前者一次拷贝，后者一次分配）。
 - `Device` 是否再拆（把 `fonts()`/`images()` 分给两个参数，而不拧在一个 `Device` 上）。
 - 业务侧 memo 缓存是否第一期就上（性能测试说话）。
 - 渐变规范化放在 `paint_page` 还是 `Shader` 的构造函数。
-- PDF 自写 vs Cairo 的最终裁定（以 §10 的试验结果为准）。
-- `BackendKind` 追加枚举与 `OFD_BACKEND_*` 的编号分配。
+- `BackendKind` 将来追加枚举时的编号分配（本次不动）。
