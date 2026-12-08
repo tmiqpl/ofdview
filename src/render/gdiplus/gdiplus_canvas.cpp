@@ -255,7 +255,23 @@ Gdiplus::Graphics* GdiPlusCanvas::current() noexcept {
 }
 
 void GdiPlusCanvas::apply_transform() {
-  const Gdiplus::Matrix transform = to_gdi(matrix_);
+  // A group's surface holds its content at the page's own coordinates, moved up and left by the
+  // corner the group's visible clip starts at: save_layer appended that shift to the matrix it
+  // found, and a group inside it appended its own after that. So the transform the current surface
+  // draws under is the page matrix plus the negated origins of every open group, outermost inward;
+  // with no group open the sum is zero and the transform is the page's alone. Dropping the shift
+  // here would put every item drawn after a save or a concat back at the page origin's distance
+  // from the group, which is not where the surface's (0, 0) is blended from.
+  Gdiplus::REAL origin_x = 0.0f;
+  Gdiplus::REAL origin_y = 0.0f;
+  for (const Layer& layer : layers_) {
+    if (layer.opened) {
+      origin_x += static_cast<Gdiplus::REAL>(layer.bounds.X);
+      origin_y += static_cast<Gdiplus::REAL>(layer.bounds.Y);
+    }
+  }
+  Gdiplus::Matrix transform = to_gdi(matrix_);
+  transform.Translate(-origin_x, -origin_y, Gdiplus::MatrixOrderAppend);
   static_cast<void>(current()->SetTransform(&transform));
 }
 
@@ -648,7 +664,9 @@ void GdiPlusCanvas::save_layer(float alpha) {
   }
   // The surface holds the group at the page's own coordinates, moved up and left by the corner the
   // visible clip starts at: what lands on device pixel (bounds.X, bounds.Y) is the surface's
-  // (0, 0), which is where the blend below reads it from.
+  // (0, 0), which is where the blend below reads it from. Appending to the parent's transform --
+  // which already carries the shift of every group around this one -- leaves the surface's transform
+  // the page matrix plus all the open groups' negated origins.
   transform.Translate(-static_cast<Gdiplus::REAL>(bounds.X), -static_cast<Gdiplus::REAL>(bounds.Y),
                       Gdiplus::MatrixOrderAppend);
   static_cast<void>(surface->SetTransform(&transform));

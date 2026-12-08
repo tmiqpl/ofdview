@@ -295,6 +295,42 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_layers_a_group_under_a_zoomed_ma
   CHECK(is_white(bitmap, 50, 95));
 }
 
+TEST_REQUIRES_BACKEND(GdiPlus, a_group_keeps_its_origin_across_a_save_and_restore_inside_it) {
+  // A group whose visible clip starts away from the page origin is drawn on a surface moved up and
+  // left by that corner, so its transform is the page matrix plus the corner's negation. A save and
+  // restore inside it puts the matrix back, and that put-back has to keep the shift: the rect at
+  // page (50, 50) is drawn after the restore, and with the shift dropped it would land at
+  // (100, 100) -- the corner twice over.
+  const Paint fill = opaque_black();
+  const Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.clip_path(rect_path(50.0f, 50.0f, 150.0f, 120.0f));
+    canvas.save_layer(1.0f);
+    canvas.save();
+    canvas.restore();  // nothing between: the group's surface must come back as it was
+    canvas.draw_path(rect_path(50.0f, 50.0f, 70.0f, 70.0f), &fill, nullptr);
+    // A clip pushed inside the group starts away from the surface's own origin, so the group opened
+    // inside it has a shift of its own to add to the outer one's.
+    canvas.save();
+    canvas.clip_path(rect_path(60.0f, 60.0f, 140.0f, 110.0f));
+    canvas.save_layer(1.0f);
+    canvas.draw_path(rect_path(60.0f, 60.0f, 80.0f, 80.0f), &fill, nullptr);
+    canvas.restore_layer();
+    canvas.restore();
+    canvas.restore_layer();
+  });
+  // Both rects are black at full alpha where the page put them, and the page around them is white.
+  // The second box is where a group that dropped its shift would have landed.
+  CHECK(close_to(grey_of(bitmap, 65, 65), 0, 2));
+  CHECK(ink_in(bitmap, 50, 50, 70, 70) > 350);
+  CHECK_EQ(ink_in(bitmap, 100, 100, 120, 120), 0);
+  CHECK(is_white(bitmap, 110, 110));
+  CHECK(is_white(bitmap, 48, 60));
+  CHECK(is_white(bitmap, 72, 55));
+  CHECK(is_white(bitmap, 65, 45));
+  CHECK(is_white(bitmap, 85, 65));
+  CHECK_EQ(ink_in(bitmap, 80, 60, 90, 80), 0);
+}
+
 TEST_REQUIRES_BACKEND(GdiPlus, a_nested_group_inside_an_empty_clip_stays_in_its_parent) {
   // A group whose visible clip is empty opens no surface and is a layer the page draws straight
   // through -- but "through" is the group around it, not the page. A is open at half alpha over
