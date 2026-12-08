@@ -63,6 +63,15 @@ class Package {
   // The `ofd:Document` element of Document.xml; never empty after a successful open.
   pugi::xml_node document() const noexcept;
 
+  // The outline and the named destinations Document.xml declares, as the schema layer read them:
+  // `load_outline()` resolves an outline entry's jump through the one and the other.
+  const std::vector<schema::CT_OutlineElem>& outlines() const noexcept {
+    return document_model_.outlines;
+  }
+  const std::vector<schema::CT_Bookmark>& bookmarks() const noexcept {
+    return document_model_.bookmarks;
+  }
+
   // The `ofd:Res` root of the document's first PublicRes when Document.xml declares one, an
   // empty node otherwise: test it with .empty(). Parsed on first use and never throws,
   // so a declared PublicRes that is missing, corrupt or not well formed reads as absent

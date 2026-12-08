@@ -93,6 +93,13 @@ std::vector<std::byte> make_minimal_ofd_in(std::string_view ns);
 std::vector<std::byte> make_page_ofd(std::string_view content_children, float w_mm = 210.0f,
                                      float h_mm = 297.0f, std::string_view public_res = {});
 
+// `page_count` pages with IDs "1".."page_count", each an empty content document, and the outline
+// and named destinations the document declares: `outlines_xml` is what goes inside `ofd:Outlines`
+// (empty writes the element not at all) and `bookmarks_xml` what goes inside `ofd:Bookmarks`.
+// Written in the order Document.xsd declares them, Pages then Outlines then Bookmarks.
+std::vector<std::byte> make_outlined_ofd(int page_count, std::string_view outlines_xml,
+                                         std::string_view bookmarks_xml = {});
+
 // One page of w_mm x h_mm that references template page "2" as its Background (or `z_order`)
 // layer, plus that template page's own content. Document.xml declares the TemplatePage with a
 // BaseLoc spelled differently from the archive entry -- "TPLS" against "Tpls" -- which is

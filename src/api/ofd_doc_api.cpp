@@ -321,6 +321,38 @@ ofd_status OFD_API ofd_doc_page_size(const ofd_doc* doc, int index0, double* wid
   });
 }
 
+int OFD_API ofd_doc_outline_count(const ofd_doc* doc) {
+  DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  return handle != nullptr ? handle->document->outline_count() : 0;
+}
+
+const ofd_outline_info* OFD_API ofd_doc_outline_first(const ofd_doc* doc) {
+  DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  if (handle == nullptr) {
+    failure(OFD_E_INVALID_ARG, "no document to read an outline from");
+    return nullptr;
+  }
+  // An outline the document does not declare is no failure: it is an outline with nothing in it,
+  // and the null this answers is how that is said.
+  success();
+  return handle->document->outline_first();
+}
+
+const ofd_outline_info* OFD_API ofd_doc_outline_at(const ofd_doc* doc, int index) {
+  DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  if (handle == nullptr) {
+    failure(OFD_E_INVALID_ARG, "no document to read an outline from");
+    return nullptr;
+  }
+  const ofd_outline_info* const entry = handle->document->outline_at(index);
+  if (entry == nullptr) {
+    failure(OFD_E_INVALID_ARG, "outline index out of range");
+    return nullptr;
+  }
+  success();
+  return entry;
+}
+
 ofd_backend OFD_API ofd_doc_backend(const ofd_doc* doc) {
   DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
   if (handle == nullptr) {

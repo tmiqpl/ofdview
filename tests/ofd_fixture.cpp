@@ -234,6 +234,46 @@ std::vector<std::byte> make_page_ofd(std::string_view content_children, float w_
   return writer.finish();
 }
 
+std::vector<std::byte> make_outlined_ofd(int page_count, std::string_view outlines_xml,
+                                         std::string_view bookmarks_xml) {
+  const std::string namespace_declaration(kOfdNsDeclaration);
+  const std::string declaration(kXmlDeclaration);
+  const std::string box = "0 0 " + format_real(210.0f) + " " + format_real(297.0f);
+
+  std::string pages;
+  for (int page = 0; page < page_count; ++page) {
+    const std::string index = std::to_string(page);
+    const std::string id = std::to_string(page + 1);
+    pages += "<ofd:Page ID=\"" + id + "\" BaseLoc=\"Pages/Page_" + index +
+             "/Content.xml\"/>";
+  }
+  const std::string outlines = outlines_xml.empty()
+                                   ? std::string()
+                                   : "<ofd:Outlines>" + std::string(outlines_xml) +
+                                         "</ofd:Outlines>";
+  const std::string bookmarks = bookmarks_xml.empty()
+                                    ? std::string()
+                                    : "<ofd:Bookmarks>" + std::string(bookmarks_xml) +
+                                          "</ofd:Bookmarks>";
+
+  ZipWriter writer;
+  writer.add("OFD.xml", declaration + "<ofd:OFD " + namespace_declaration +
+                             " DocType=\"OFD\" Version=\"1.0\"><ofd:DocBody><ofd:DocRoot>"
+                             "Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>");
+  writer.add("Doc_0/Document.xml",
+             declaration + "<ofd:Document " + namespace_declaration +
+                 "><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>" + box +
+                 "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>" + pages +
+                 "</ofd:Pages>" + outlines + bookmarks + "</ofd:Document>");
+  for (int page = 0; page < page_count; ++page) {
+    const std::string index = std::to_string(page);
+    const std::string entry = "Doc_0/Pages/Page_" + index + "/Content.xml";
+    writer.add(entry, declaration + "<ofd:Page " + namespace_declaration +
+                           "><ofd:Content></ofd:Content></ofd:Page>");
+  }
+  return writer.finish();
+}
+
 std::vector<std::byte> make_template_ofd(std::string_view page_children,
                                          std::string_view template_children,
                                          std::string_view z_order, float w_mm, float h_mm) {

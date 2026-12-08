@@ -317,6 +317,27 @@ ofd_shutdown();
 以不透明白色返回、墨迹在其上，而纸张没有覆盖到的一切 —— 包括表面的留白 —— 都原样保留，因此
 可以把多个页面拼接进一张位图。
 
+文档的大纲 —— `Document.xml` 里的 `ofd:Outlines` 树 —— 也属于这套文档 API：打开文档时读一次，
+然后把文档自己的节点交给宿主。每个 `ofd_outline_info` 用 `child`、`next` 和 `parent` 指向树的其余
+部分，所以画一个侧边栏就是一次遍历，不需要别记账。
+
+```c
+for (const ofd_outline_info* n = ofd_doc_outline_first(doc); n != NULL; n = n->next) {
+  puts(n->title);                             /* UTF-8，有效期到文档关闭为止 */
+  if (n->page_index >= 0) { show_page(n->page_index); }
+  for (const ofd_outline_info* c = n->child; c != NULL; c = c->next) { /* ... */ }
+}
+```
+
+这些节点指向文档内部，因此活到文档关闭为止，也不需要释放任何东西 —— `ofd_doc_outline_count` 与
+`ofd_doc_outline_at` 是同一批节点按文档顺序（先序遍历：一个条目，然后是它下面的全部内容）的编号
+视图，给更喜欢走数组的绑定层用。`page_index` 是条目跳转到的页，条目没有指向任何页时为 -1 ——
+例如只是一个标题、只打开一个 URI，或者指向本文件没有的页或书签；节点同时说明激活它会做什么：
+跳转目标的 `Dest@Type`（`OFD_DEST_XYZ`、`OFD_DEST_FIT`、`OFD_DEST_FITH`、`OFD_DEST_FITV`、
+`OFD_DEST_FITR` 之一）、该类型决定含义的框（`left`、`top`、`right`、`bottom`，以点计，文档没写的
+为 0，这正是表 54 给的默认值）、`zoom`（1.0 即 100%，0 表示保持阅读器当前的缩放），以及条目打开的
+那个 `uri`。
+
 绘制出的页面就是控件显示的页面：同一个解析器和排版过程，同样的模板与印章处理，在同一个后端
 下就是同样的像素 —— 测试套件会断言它与 `ofd_view_render_to_bitmap` 逐字节一致。两个后端之间
 仍然彼此不同，与它们对控件时完全一样。下面控件的"已知限制"同样适用于这个 API：文字只被绘制，
@@ -331,6 +352,7 @@ ofd_shutdown();
 | `ofd_init` / `ofd_shutdown` / `ofd_init_backend` | 初始化调用线程并定下其后端，由 ofd_init_backend 返回；引用计数按线程计 |
 | `ofd_doc_open` / `ofd_doc_open_memory` / `ofd_doc_close` | 从 UTF-16 路径或从字节打开一个包，并关闭它 |
 | `ofd_doc_page_count` / `ofd_doc_page_size` / `ofd_doc_backend` | 页数、某一页以点计的尺寸，以及绘制它们的光栅化器 |
+| `ofd_doc_outline_first` / `ofd_doc_outline_count` / `ofd_doc_outline_at` | 文档大纲，以链表节点交出：标题、目标页、目标区域、父/子/兄弟指针；也可按文档顺序编号访问 |
 | `ofd_page_open` / `ofd_page_close` / `ofd_page_size` | 单个页面，通过句柄为每次渲染持有自己的排版 |
 | `ofd_page_report` | 页面中存在、但未按标准所写的方式读到的内容，措辞与控件一致 |
 | `ofd_page_render` | 把页面画进调用者的表面，落入一个框内，可旋转、可裁剪 |
