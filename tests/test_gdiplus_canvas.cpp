@@ -202,7 +202,35 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_clips_to_its_region) {
   CHECK(is_white(bitmap, 150, 60));
 }
 
+TEST_REQUIRES_BACKEND(GdiPlus, a_clip_left_open_is_put_back_when_the_canvas_goes) {
+  // A page that reached its end between save() and restore() -- or threw partway through -- leaves
+  // its clip on the graphics the caller lent, which the next frame draws on. The canvas is gone by
+  // then, so it is the destructor that has to put the state back.
+  ensure_gdiplus();
+  Gdiplus::Bitmap page(kWidth, kHeight, PixelFormat32bppPARGB);
+  REQUIRE(page.GetLastStatus() == Gdiplus::Ok);
+  Gdiplus::Graphics graphics(&page);
+  REQUIRE(graphics.GetLastStatus() == Gdiplus::Ok);
+  graphics.Clear(Gdiplus::Color(0xFFFFFFFFu));
+  const Paint fill = opaque_black();
+  {
+    GdiPlusCanvas canvas(graphics, nullptr);
+    canvas.save();
+    canvas.clip_path(rect_path(0.0f, 0.0f, 100.0f, 120.0f));
+  }
+  {
+    // The next frame draws the same graphics, with a rectangle that crosses where the old clip's
+    // edge was; both halves of it must show.
+    GdiPlusCanvas canvas(graphics, nullptr);
+    canvas.draw_path(rect_path(50.0f, 10.0f, 150.0f, 40.0f), &fill, nullptr);
+  }
+  const Bitmap bitmap = read_back(page);
+  CHECK(close_to(grey_of(bitmap, 75, 25), 0, 2));
+  CHECK(close_to(grey_of(bitmap, 125, 25), 0, 2));
+}
+
 TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_mirrors_an_image) {
+  ensure_gdiplus();
   // A picture is drawn into the box the caller names, under whatever matrix the canvas is holding:
   // a mirror about x = 50 turns the quadrant fixture's red top-left corner into its top-right one,
   // which says the picture went through the concatenated transform rather than being laid down as
@@ -241,6 +269,31 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_layers_a_group_once) {
   CHECK(close_to(grey_of(bitmap, 80, 20), 128, 3));
 }
 
+TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_layers_a_group_under_a_zoomed_matrix) {
+  // A group is drawn on a surface of the page's device pixels, so the visible clip is asked for with
+  // the page's matrix taken off it: under a zoom of two the answer with the matrix on is half the
+  // page, and a surface made from it truncates the group.
+  const Paint fill = opaque_black();
+  const Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.set_matrix(Matrix{2.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f});
+    canvas.save_layer(0.5f);
+    canvas.draw_path(rect_path(10.0f, 10.0f, 40.0f, 40.0f), &fill, nullptr);
+    canvas.restore_layer();
+  });
+  // The rect is at 20..80 in device pixels; inside the group it is black at half alpha over the
+  // white page, so every channel is ~128.
+  CHECK(close_to(grey_of(bitmap, 30, 30), 128, 3));
+  CHECK(close_to(grey_of(bitmap, 70, 70), 128, 3));
+  // y 60..80 is the band a surface sized by the query under the page matrix cuts off.
+  CHECK(close_to(grey_of(bitmap, 50, 75), 128, 3));
+  // Outside the doubled box, and in the column the un-doubled box would have covered, there is only
+  // the page: a canvas that ignored the page's matrix would leave ink at 15,50.
+  CHECK(is_white(bitmap, 15, 50));
+  CHECK(is_white(bitmap, 10, 50));
+  CHECK(is_white(bitmap, 90, 50));
+  CHECK(is_white(bitmap, 50, 95));
+}
+
 TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_places_a_glyph_run) {
   ensure_gdiplus();
   GdiPlusFontLibrary fonts;
@@ -254,17 +307,23 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_places_a_glyph_run) {
   const Paint fill = opaque_black();
   const Bitmap bitmap = drawn(
       [&](Canvas& canvas) {
-        // One glyph at the pen the placement names, drawn at the origin of its own matrix: an em of
-        // forty DIP puts the cap well above the baseline at y = 30.
-        const std::vector<std::uint16_t> glyphs{glyph};
+        // Two glyphs at the pens the placements name, each drawn at the origin of its own matrix: an
+        // em of forty DIP puts the cap well above the baseline at y = 30.
+        const std::vector<std::uint16_t> glyphs{glyph, glyph};
         const std::vector<GlyphPlacement> placements{
-            GlyphPlacement{1.0f, 0.0f, 0.0f, 1.0f, 20.0f, 30.0f}};
+            GlyphPlacement{1.0f, 0.0f, 0.0f, 1.0f, 20.0f, 30.0f},
+            GlyphPlacement{1.0f, 0.0f, 0.0f, 1.0f, 100.0f, 30.0f}};
         canvas.draw_glyphs(*face, 40.0f, glyphs, placements, fill);
       },
       &fonts);
-  // Ink inside the box the glyph's own origin starts, and none of it on the page beside it.
+  // The first glyph is inside the box its own origin starts, the second is in its own, and neither
+  // the margin before the first nor the space between them carries any ink. A run that ignored the
+  // placements would put both glyphs at the origin, where none of those holds.
   CHECK(ink_in(bitmap, 18, 0, 80, 34) > 0);
-  CHECK_EQ(ink_in(bitmap, 90, 0, kWidth, kHeight), 0);
+  CHECK(ink_in(bitmap, 100, 0, 150, 34) > 0);
+  CHECK_EQ(ink_in(bitmap, 0, 0, 18, 34), 0);
+  CHECK_EQ(ink_in(bitmap, 60, 0, 90, 34), 0);
+  CHECK_EQ(ink_in(bitmap, 160, 0, kWidth, kHeight), 0);
   CHECK_EQ(ink_in(bitmap, 0, 60, kWidth, kHeight), 0);
 }
 

@@ -1181,10 +1181,3 @@ TEST(gdiplus_hollow_text_strokes_the_outline_instead_of_filling) {
   CHECK(std::abs(filled_box.top - hollow_box.top) <= 3);
   CHECK(std::abs(filled_box.bottom - hollow_box.bottom) <= 3);
 }
-
-
-
-
-
-
-

@@ -611,11 +611,17 @@ void GdiPlusCanvas::save_layer(float alpha) {
   layer.parent = parent;
   layer.alpha = std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 1.0f;
   // The group's content is drawn in device coordinates on a transparent surface the size of what it
-  // can reach on the page, and the surface is blended back once. GDI+ keeps the clip in device
-  // coordinates whatever the transform is, so the bounds are the page's own reach.
+  // can reach on the page, and the surface is blended back once. GetVisibleClipBounds answers in
+  // the page's units, so the page's matrix is taken off first: under a zoom the answer would
+  // otherwise be the page's reach divided by that zoom, and the surface and the shift appended to
+  // the group's transform would both be that much too small. With the identity the answer is device
+  // pixels, and putting the matrix back is a no-op for a page that had none.
   const Gdiplus::GraphicsState parent_state = parent->Save();
   Gdiplus::Rect bounds;
+  const Gdiplus::GraphicsState query_state = parent->Save();
+  static_cast<void>(parent->ResetTransform());
   const Gdiplus::Status status = parent->GetVisibleClipBounds(&bounds);
+  static_cast<void>(parent->Restore(query_state));
   if (status != Gdiplus::Ok || bounds.Width <= 0 || bounds.Height <= 0) {
     // Nothing of the group could show: the clip keeps all of it out, so no surface is made and the
     // page draws through the layer.

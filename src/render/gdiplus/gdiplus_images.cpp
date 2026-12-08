@@ -141,7 +141,13 @@ const Image* GdiPlusImages::masked(const Image& base, const Image& mask) {
       const MaskView mask_view{static_cast<const std::uint8_t*>(mask_data.Scan0),
                                mask_whole.Width, mask_whole.Height,
                                static_cast<std::ptrdiff_t>(mask_data.Stride)};
-      static_cast<void>(apply_binary_mask(picture_view, mask_view));
+      if (!apply_binary_mask(picture_view, mask_view)) {
+        // A cut that could not be made is no picture: answering the base whole would cache an
+        // unmasked image under the masked key, and every later frame would show it.
+        static_cast<void>(mask_pixels->UnlockBits(&mask_data));
+        static_cast<void>(pixels->UnlockBits(&data));
+        return nullptr;
+      }
       static_cast<void>(mask_pixels->UnlockBits(&mask_data));
     }
   }
