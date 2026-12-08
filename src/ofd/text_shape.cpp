@@ -274,6 +274,10 @@ ShapedRun shape_run(const GlyphRunItem& run, FontLibrary& fonts) {
   // has -- the requested face drawing .notdef, counted, because the page is worth more than the
   // glyph. A stretch the chain ends on a face other than the requested one is a degradation too.
   ShapedSegment segment;
+  // The characters no face can draw at all. Where the rest of the run still paints, each of them is
+  // counted once; where nothing could be drawn, the run's own count below reports it once instead --
+  // one count for one degradation, never one per character and then one more for the empty run.
+  int lost = 0;
   for (std::size_t character = 0; character < characters.size(); ++character) {
     const std::uint32_t codepoint = characters[character];
     const Typeface* face = nullptr;
@@ -285,13 +289,18 @@ ShapedRun shape_run(const GlyphRunItem& run, FontLibrary& fonts) {
         face = nullptr;
       }
       if (face == nullptr) {
+        // A character no face has: the requested face draws .notdef for it, and that stand-in is
+        // the degradation.
         face = requested;
-        ++shaped.degraded;
+        if (face != nullptr) {
+          ++shaped.degraded;
+        }
       }
     }
     if (face == nullptr) {
-      // No face to draw anything with at all: the character is counted and the run goes on.
-      ++shaped.degraded;
+      // No face to draw anything with at all, so the character is dropped and the run goes on. Its
+      // loss is counted below, never here.
+      ++lost;
       continue;
     }
     if (segment.face != face) {
@@ -316,6 +325,7 @@ ShapedRun shape_run(const GlyphRunItem& run, FontLibrary& fonts) {
     ++shaped.degraded;  // nothing could be drawn: the page keeps its other items
     return shaped;
   }
+  shaped.degraded += lost;
   finish(shaped);
   return shaped;
 }

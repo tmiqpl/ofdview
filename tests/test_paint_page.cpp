@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <utility>
 #include <variant>
@@ -93,6 +94,18 @@ const RecordingCanvas::Event& only_event_of(const RecordingDevice& device, Kind 
 
 const RecordingCanvas::Event& draw(const RecordingDevice& device) {
   return only_event_of(device, Kind::DrawPath);
+}
+
+// Every event of `kind` the canvas recorded, in the order it recorded them: a case whose item is
+// handed over in more than one call reads them all.
+std::vector<const RecordingCanvas::Event*> events_of(const RecordingDevice& device, Kind kind) {
+  std::vector<const RecordingCanvas::Event*> found;
+  for (const RecordingCanvas::Event& event : device.canvas_.events) {
+    if (event.kind == kind) {
+      found.push_back(&event);
+    }
+  }
+  return found;
 }
 
 std::size_t count_of(const RecordingDevice& device, Kind kind) {
@@ -893,6 +906,54 @@ TEST(a_glyph_run_arrives_as_placements_and_the_paint_the_run_carries) {
   CHECK(skipped == 0);
 }
 
+TEST(a_run_split_across_faces_walks_the_pen_between_its_stretches) {
+  // A character the named face cannot draw is answered by a face the fallback chain holds, so the
+  // run is two stretches of one glyph each. The pen crosses from the first to the second at the
+  // first stretch's own advance: `b` starts at 10 + 4, not back at the run's origin where it would
+  // be drawn over `a`.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f);
+  FakeTypeface wide("Wide");
+  wide.map('b', 7, 0.25f);
+  RecordingDevice device;
+  device.fonts_.installed.push_back(&latin);
+  device.fonts_.fallbacks.push_back(&wide);
+
+  GlyphRunItem run = text_run_of("ab", 10.0f, 20.0f);
+  run.advances_dip = {4.0f, 5.0f};
+  run.advances_are_absolute = true;
+  const std::size_t skipped = ofd::paint_page(page_of({run}), device, placement_of(0, 0, 1));
+
+  CHECK(skipped == 0);
+  const std::vector<const RecordingCanvas::Event*> stretches = events_of(device, Kind::DrawGlyphs);
+  REQUIRE(stretches.size() == 2);
+  CHECK(stretches[0]->typeface == &latin);
+  CHECK(stretches[1]->typeface == &wide);
+  REQUIRE(stretches[0]->placements.size() == 1);
+  REQUIRE(stretches[1]->placements.size() == 1);
+  CHECK(near(stretches[0]->placements[0].e, 10.0f, 1e-5f));
+  CHECK(near(stretches[1]->placements[0].e, 14.0f, 1e-5f));  // 10 + the first stretch's 4
+}
+
+TEST(paint_page_registers_a_pages_embedded_files_before_any_run) {
+  // A page's font files go into the library before any run is shaped, so a run naming one by its
+  // position in `embedded_fonts` finds it, and a repaint recognises the file it already holds.
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f);
+  RecordingDevice device;
+  device.fonts_.installed.push_back(&latin);
+
+  DisplayList list = page_of({text_run_of("a", 10.0f, 20.0f)});
+  list.embedded_fonts.push_back(ofd::EmbeddedFont{"Subset", bytes_of()});
+  const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
+
+  REQUIRE(device.fonts_.asks.size() >= 2);
+  CHECK(device.fonts_.asks[0] == "from_memory:Subset");  // the page's files first
+  CHECK(device.fonts_.asks[1] == "match:Latin");         // and only then the run's own face
+  CHECK(count_of(device, Kind::DrawGlyphs) == 1);
+  CHECK(skipped == 0);
+}
+
 TEST(an_hscale_of_two_narrows_the_glyphs_and_keeps_the_advances) {
   // hscale 2 over two characters advancing 4 each: the squeeze is the glyph's own, so `a` is 2 while
   // the run's transform is the identity, and the pen keeps the document's advance -- the second glyph
@@ -1051,9 +1112,10 @@ TEST(a_text_area_with_no_contours_clips_to_its_glyphs_alone) {
 
 TEST(a_hollow_run_strokes_each_glyph_and_fills_nothing) {
   // `Stroke="true" Fill="false"` -- a hollow title. The letters are their outline, laid down with
-  // the run's pen and no fill at all, inside the save() that gives each glyph's own placement back.
-  // The pen's width travels with the run's residual matrix, exactly as a path's does, so the 2 DIP
-  // pen of a run scaled 2x is laid down 4 DIP wide.
+  // the run's pen and no fill at all, already placed where the glyph sits: a sink is handed paths
+  // whose points are page DIP, so the glyph's own matrix is folded into them rather than pushed onto
+  // the canvas. The pen's width and its dashes travel with the run's residual matrix, exactly as a
+  // path's do, so the 2 DIP pen of a run scaled 2x is laid down 4 DIP wide with dashes twice as long.
   FakeTypeface latin("Latin");
   latin.map('a', 1, 0.5f);
   RecordingDevice device;
@@ -1064,6 +1126,8 @@ TEST(a_hollow_run_strokes_each_glyph_and_fills_nothing) {
   run.stroke_text = true;
   run.stroke_width_dip = 2.0f;
   run.stroke_bgra = 0xFF00FF00u;
+  run.dash = {3.0f, 1.0f};
+  run.dash_offset_dip = 1.0f;
   run.transform[0] = 2.0f;
   run.transform[3] = 2.0f;
   run.advances_dip = {4.0f};
@@ -1077,12 +1141,23 @@ TEST(a_hollow_run_strokes_each_glyph_and_fills_nothing) {
   REQUIRE(drawn.has_stroke);
   CHECK(near(drawn.stroke.stroke_width, 4.0f, 1e-5f));  // 2 * sqrt(|det| = 4)
   CHECK_EQ(drawn.stroke.shader.color, 0xFF00FF00u);
-  REQUIRE(drawn.path.segments().size() == 5);  // the face's own outline, unplaced
+  REQUIRE(drawn.stroke.dash.size() == 2);
+  CHECK(near(drawn.stroke.dash[0], 6.0f, 1e-5f));        // 3 * sqrt(|det| = 4)
+  CHECK(near(drawn.stroke.dash[1], 2.0f, 1e-5f));        // 1 * the same
+  CHECK(near(drawn.stroke.dash_offset, 2.0f, 1e-5f));    // 1 * the same
 
-  const auto& concatenated = only_event_of(device, Kind::Concat);
-  CHECK(near(concatenated.matrix.a, 2.0f, 1e-5f));
-  CHECK(near(concatenated.matrix.e, 10.0f, 1e-5f));  // the glyph's pen
-  CHECK(near(concatenated.matrix.f, 20.0f, 1e-5f));
-  CHECK(count_of(device, Kind::Save) == 1);
-  CHECK(count_of(device, Kind::Restore) == 1);
+  // The face's em square, placed rather than concatenated: its corner at the pen, a run scaled 2x.
+  const std::span<const ofd::render::Path::Segment> segments = drawn.path.segments();
+  REQUIRE(segments.size() == 5);
+  CHECK(segments[0].kind == ofd::render::Path::Segment::Kind::MoveTo);
+  CHECK(near(segments[0].x[0], 10.0f, 1e-5f));
+  CHECK(near(segments[0].x[1], 20.0f, 1e-5f));
+  CHECK(segments[1].kind == ofd::render::Path::Segment::Kind::LineTo);
+  CHECK(near(segments[1].x[0], 30.0f, 1e-5f));  // 0 + one em of 10, twice
+  CHECK(near(segments[1].x[1], 20.0f, 1e-5f));
+  CHECK(near(segments[2].x[0], 30.0f, 1e-5f));
+  CHECK(near(segments[2].x[1], 0.0f, 1e-5f));   // 20 - one em of 10, twice
+  CHECK(count_of(device, Kind::Concat) == 0);   // nothing is pushed onto the canvas
+  CHECK(count_of(device, Kind::Save) == 0);
+  CHECK(count_of(device, Kind::Restore) == 0);
 }
