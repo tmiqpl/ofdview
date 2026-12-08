@@ -594,13 +594,14 @@ TEST(view_paint_cull_follows_the_zoom) {
   REQUIRE(second_top - view.core()->scroll_y_dip > 600.0f);
 
   // The frame is what has to lay the page out: a resize lays out only the page on show.
-  view.core()->page_cache.clear();
+  view.core()->document->drop_cached_layouts();
   ::SendMessage(view.hwnd(), WM_PAINT, 0, 0);
   CHECK(view.core()->last_error.empty());
   // The first page is partly on screen too, and the third is two pages down and is not.
-  REQUIRE(view.core()->page_cache.size() == std::size_t{2});
-  CHECK_EQ(view.core()->page_cache[0].index, 0);
-  CHECK_EQ(view.core()->page_cache[1].index, 1);
+  // The frame laid out the two pages it painted, and only them: the third is two pages down.
+  REQUIRE(view.core()->document->holds_layout(0));
+  REQUIRE(view.core()->document->holds_layout(1));
+  CHECK(!view.core()->document->holds_layout(2));
 }
 
 TEST(view_open_is_reported_before_a_page_failure) {
@@ -640,7 +641,7 @@ TEST(view_page_list_answers_with_the_page_it_was_asked_for) {
 
   // Laid out from scratch, so the report comes out of the layout itself: the callback jumps to the
   // second page, which lays that page out too, in the middle of the call asking for the first.
-  view.core()->page_cache.clear();
+  view.core()->document->drop_cached_layouts();
   const ofd::DisplayList& first = view.core()->page_list(0);
   CHECK_EQ(jump.jumps, 1);
   CHECK_EQ(ofd_view_current_page(view.get()), 1);
@@ -706,7 +707,7 @@ TEST(view_open_from_a_callback_during_layout_is_safe) {
   // The document on show is the one the callback opened, laid out as an open leaves it.
   CHECK_EQ(ofd_view_page_count(view.get()), 1);
   CHECK_EQ(ofd_view_current_page(view.get()), 0);
-  REQUIRE(view.core()->package.has_value());
+  REQUIRE(view.core()->document != nullptr);
   CHECK_EQ(view.core()->page_tops_dip.size(), std::size_t{1});
   CHECK_EQ(view.core()->page_tops_dip[0], 0.0f);
   ::SendMessage(view.hwnd(), WM_PAINT, 0, 0);
@@ -721,18 +722,18 @@ TEST(view_relaying_a_page_reads_no_entry_again) {
   const TemporaryPackage package(make_embedded_font_ofd());
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
   view.resize(400, 400);
-  REQUIRE(view.core()->package.has_value());
+  REQUIRE(view.core()->document != nullptr);
   // The open laid the first page out to measure the fit, which inflated the font's file.
-  const int after_open = view.core()->package->extract_count();
+  const int after_open = view.core()->document->package().extract_count();
   CHECK(after_open > 0);
 
   // Laying the same page out again -- which is what a zoom, a resize and a page change all do --
   // goes through the package's entry cache: neither the page's XML nor its font is inflated a
   // second time.
-  view.core()->page_cache.clear();
+  view.core()->document->drop_cached_layouts();
   const ofd::DisplayList& list = view.core()->page_list(0);
   CHECK_EQ(list.embedded_fonts.size(), std::size_t{1});
-  CHECK_EQ(view.core()->package->extract_count(), after_open);
+  CHECK_EQ(view.core()->document->package().extract_count(), after_open);
 }
 
 TEST(view_keyboard_pagedown_advances_page) {

@@ -24,7 +24,6 @@ namespace ofd::ui {
 namespace {
 
 constexpr wchar_t kWindowClassName[] = L"OfdViewControl";
-constexpr std::size_t kPageCacheLimit = 3;
 // What a window without a usable DPI is measured at. The control keeps its own DPI in DIP and
 // hands it to the backend, so the backend's surface and the control's layout agree on it.
 constexpr UINT kBaseDpi = 96;
@@ -144,19 +143,19 @@ std::vector<std::byte> read_document(const std::wstring& path) {
 }  // namespace
 
 int ViewCore::outline_count() const noexcept {
-  return outline.has_value() ? outline->count() : 0;
+  return document != nullptr ? document->outline_count() : 0;
 }
 
 const ofd_outline_info* ViewCore::outline_first() const noexcept {
-  return outline.has_value() ? outline->first() : nullptr;
+  return document != nullptr ? document->outline_first() : nullptr;
 }
 
 const ofd_outline_info* ViewCore::outline_at(int index) const noexcept {
-  return outline.has_value() ? outline->at(index) : nullptr;
+  return document != nullptr ? document->outline_at(index) : nullptr;
 }
 
 int ViewCore::page_count() const noexcept {
-  return package ? static_cast<int>(package->pages().size()) : 0;
+  return document != nullptr ? document->page_count() : 0;
 }
 
 bool ViewCore::notify(ofd_event_type type, const char* message) noexcept {
@@ -228,41 +227,35 @@ void ViewCore::flush_held_reports() noexcept {
   }
 }
 
-const ofd::DisplayList* ViewCore::cached_page(int index) const noexcept {
-  for (const CachedPage& cached : page_cache) {
-    if (cached.index == index) {
-      return &cached.list;
-    }
-  }
-  return nullptr;
-}
-
 float ViewCore::page_width_dip(int index) const {
-  // Whatever the caller asks about -- a callback may have closed the document or opened a
-  // smaller one under a layout that is still running -- a page the open document does not have
-  // is 0 DIP wide, not a read past the end of it.
-  if (!package || index < 0 || index >= page_count()) {
+  if (document == nullptr) {
     return 0.0f;
   }
-  // The box the page's own content declares beats the one Document.xml does, because it is the box
-  // the paint fills: a fit or a page offset measured against the other one disagrees with what the
-  // client shows.
-  const ofd::DisplayList* const list = cached_page(index);
-  if (list != nullptr && list->width_dip > 0.0f) {
-    return list->width_dip;
+  float width_dip = 0.0f;
+  float height_dip = 0.0f;
+  try {
+    document->page_box_dip(index, &width_dip, &height_dip);
+  } catch (const std::out_of_range&) {
+    // Whatever the caller asks about -- a callback may have closed the document or opened a
+    // smaller one under a layout that is still running -- a page the open document does not have
+    // is 0 DIP wide, not a read past the end of it.
+    return 0.0f;
   }
-  return ofd::mm_to_dip(package->pages()[static_cast<std::size_t>(index)].width_mm);
+  return width_dip;
 }
 
 float ViewCore::page_height_dip(int index) const {
-  if (!package || index < 0 || index >= page_count()) {
+  if (document == nullptr) {
     return 0.0f;
   }
-  const ofd::DisplayList* const list = cached_page(index);
-  if (list != nullptr && list->height_dip > 0.0f) {
-    return list->height_dip;
+  float width_dip = 0.0f;
+  float height_dip = 0.0f;
+  try {
+    document->page_box_dip(index, &width_dip, &height_dip);
+  } catch (const std::out_of_range&) {
+    return 0.0f;
   }
-  return ofd::mm_to_dip(package->pages()[static_cast<std::size_t>(index)].height_mm);
+  return height_dip;
 }
 
 void ViewCore::invalidate() const {
@@ -272,7 +265,7 @@ void ViewCore::invalidate() const {
 }
 
 float ViewCore::content_height_dip() const noexcept {
-  if (!package || page_count() == 0) {
+  if (document == nullptr || page_count() == 0) {
     return 0.0f;
   }
   const auto last = static_cast<std::size_t>(page_count() - 1);
@@ -322,7 +315,7 @@ void ViewCore::zoom_about(float value, float anchor_client_y_dip) {
 
 void ViewCore::on_wheel(int delta, int client_y, bool control_down) {
   debug_assert_ui_thread(hwnd);
-  if (!package || delta == 0) {
+  if (document == nullptr || delta == 0) {
     return;
   }
   const float notches = static_cast<float>(delta) / static_cast<float>(WHEEL_DELTA);
@@ -337,7 +330,7 @@ void ViewCore::on_wheel(int delta, int client_y, bool control_down) {
 
 bool ViewCore::on_key(int virtual_key) {
   debug_assert_ui_thread(hwnd);
-  if (!package || page_count() == 0) {
+  if (document == nullptr || page_count() == 0) {
     return false;
   }
   switch (virtual_key) {
@@ -402,24 +395,17 @@ ViewCore* ViewCore::create(HWND parent, const ViewOptions& options) {
 
 void ViewCore::open(const std::wstring& path) {
   debug_assert_ui_thread(hwnd);
-  ofd::Package opened = ofd::Package::open_bytes(read_document(path));
-  ofd::ResourceSet opened_resources = ofd::load_resources(opened);
-  // Neither table survives a document change (see the backend's reset_document), and the previous
-  // document's laid-out pages are stale the moment the package is replaced. Both are rebuilt
-  // before the new document is committed, so nothing half-opened is left behind.
+  // The bytes first, then the model: the package, the resources, the seals and the outline are
+  // what a document is, and all of it is read before anything is replaced -- a file that is not a
+  // package leaves the document on show alone.
+  std::unique_ptr<ofd::doc::DocCore> opened = ofd::doc::DocCore::open_memory(read_document(path));
+  // What the backend built for the previous document goes now (see its reset_document): it does
+  // not survive a document change.
   backend->reset_document();
-  package = std::move(opened);
-  resources = std::move(opened_resources);
-  // Before the first relayout(), so that an outline the host is handed always describes the
-  // package that is open now: nothing about it is laid out or reported.
-  outline.emplace(*package);
+  document = std::move(opened);
 
   current_page = 0;
   scroll_y_dip = 0.0f;
-  page_cache.clear();
-  // The stamps are laid out once, from the signatures the package carries, so the page that
-  // shows a seal does not pay for parsing the seal's own package on every repaint.
-  seals = ofd::load_seals(*package);
   // Read before the reports start being held, where the backend is fixed and non-null: a string
   // that cannot be allocated must not leave holding_reports true and swallow later reports.
   const std::string backend_name(render::to_string(backend->kind()));
@@ -451,11 +437,7 @@ void ViewCore::open(const std::wstring& path) {
 
 void ViewCore::close() {
   debug_assert_ui_thread(hwnd);
-  package.reset();
-  outline.reset();
-  resources = ofd::ResourceSet{};
-  page_cache.clear();
-  seals = ofd::SealSet{};
+  document.reset();
   page_tops_dip.clear();
   current_page = 0;
   scroll_y_dip = 0.0f;
@@ -470,7 +452,7 @@ void ViewCore::close() {
 
 void ViewCore::go_to_page(int index) {
   debug_assert_ui_thread(hwnd);
-  if (!package) {
+  if (document == nullptr) {
     throw std::invalid_argument("no document is open");
   }
   if (index < 0 || index >= page_count()) {
@@ -538,7 +520,7 @@ void ViewCore::fit(ofd_fit_mode mode) {
 
 void ViewCore::relayout() {
   page_tops_dip.clear();
-  if (package) {
+  if (document != nullptr) {
     const int count = page_count();
     if (count > 0) {
       // The page on show is laid out first, so the fit below is measured against the box that page
@@ -555,14 +537,15 @@ void ViewCore::relayout() {
       // offsets instead of a read past its end -- and the offsets are collected in a vector of
       // their own, because the one the nested layout filled describes that document and not this
       // pass over it.
-      if (!package) {
+      if (document == nullptr) {
         // A closed document has cleared the offsets, the zoom and the scroll itself.
         return;
       }
+      const int pages = page_count();
       std::vector<float> tops;
-      tops.reserve(package->pages().size());
+      tops.reserve(static_cast<std::size_t>(pages));
       float top = 0.0f;
-      for (int index = 0; index < page_count(); ++index) {
+      for (int index = 0; index < pages; ++index) {
         tops.push_back(top);
         top += page_height_dip(index) + options.page_gap_dip;
       }
@@ -576,7 +559,7 @@ void ViewCore::relayout() {
 }
 
 void ViewCore::apply_fit() {
-  if (!package || page_count() == 0 || fit_mode == FitMode::Manual) {
+  if (document == nullptr || page_count() == 0 || fit_mode == FitMode::Manual) {
     return;
   }
   if (client_width <= 0 || client_height <= 0) {
@@ -600,55 +583,31 @@ void ViewCore::apply_fit() {
   zoom = clamp_zoom(value);
 }
 
-const ofd::DisplayList& ViewCore::lay_out_page(int index) {
-  if (!package) {
+const ofd::DisplayList& ViewCore::page_list(int index) {
+  if (document == nullptr) {
     throw std::logic_error("no document is open");
   }
-  if (index < 0 || index >= page_count()) {
-    throw std::out_of_range("page index out of range");
-  }
-
   // The page -- its content, its template pages, its resources and the seals that belong to it --
-  // is laid out by the shared page path, which is what a windowless caller draws through too: one
-  // page path, so the control cannot show a page this API draws any other way.
+  // is laid out by the document model, which is what a windowless caller lays out through too: one
+  // page path, so the control cannot show a page the document API draws any other way.
+  //
+  // A page's report is the model's, complete: the elements it could not read as the standard
+  // writes them, and the text it had to draw with a system font. It is raised only when this call
+  // is what laid the page out -- a repaint of a cached page has nothing new to say.
+  //
+  // The reference the model hands back is deliberately dropped before the report runs: a report is
+  // the host's callback, and it may close this document or open another one, which frees the one
+  // the list lives in. What comes back after it is the page of the document that is open now.
   std::string report;
-  ofd::DisplayList laid_out = ofd::lay_out_page(*package, resources, seals, index, &report);
-  // A page's one report is raised where the layout found it, and it is the host's callback
-  // running: it may close the document or jump pages, so nothing collected before it describes
-  // the view any more. The page is committed afterwards, and the reference returned is to what was
-  // just pushed.
-  if (!report.empty()) {
+  bool laid_out_now = false;
+  document->page_list(index, &report, &laid_out_now);
+  if (laid_out_now && !report.empty()) {
     report_error(std::move(report));
   }
-  if (page_cache.size() >= kPageCacheLimit) {
-    page_cache.erase(page_cache.begin());
+  if (document == nullptr) {
+    throw std::logic_error("no document is open");
   }
-  page_cache.push_back(CachedPage{index, std::move(laid_out)});
-  return page_cache.back().list;
-}
-
-const ofd::DisplayList& ViewCore::page_list(int index) {
-  if (const ofd::DisplayList* const cached = cached_page(index)) {
-    return *cached;
-  }
-  const ofd::DisplayList& laid_out = lay_out_page(index);
-  // Text that fell back to another font is not the document as written, and the count the display
-  // list carries is the one for this page: the font provider only keeps a running total for the
-  // whole document, which says nothing about where the fallback is.
-  const std::string reason = ofd::font_fallback_report(index, laid_out.degraded_font_count);
-  if (reason.empty()) {
-    return laid_out;
-  }
-  report_error(reason);
-  // The host's callback may have re-entered the control -- jumped pages, resized it -- and every
-  // layout goes into a three-page cache, so the page just laid out may be gone and the reference
-  // to it stale. The page asked for is what comes back, laid out again if the re-entrant call
-  // evicted it; that second layout reports nothing, so a callback that re-enters on every error
-  // cannot recurse forever.
-  if (const ofd::DisplayList* const still = cached_page(index)) {
-    return *still;
-  }
-  return lay_out_page(index);
+  return document->page_list(index);
 }
 
 void ViewCore::ensure_backend() {
@@ -829,7 +788,7 @@ bool ViewCore::render_page_bitmap(int page0, float zoom_factor, render::Bitmap* 
   }
   *out = render::Bitmap{};
   debug_assert_ui_thread(hwnd);
-  if (backend == nullptr || !package) {
+  if (backend == nullptr || document == nullptr) {
     return false;
   }
   if (page0 < 0 || page0 >= page_count() || !(zoom_factor > 0.0f) ||

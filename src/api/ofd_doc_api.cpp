@@ -59,12 +59,18 @@ struct Liveness {
 struct DocHandle {
   DocCore* document{nullptr};  // null once the document is closed
   std::shared_ptr<Liveness> liveness;
+  // The rasteriser every page of this document draws with. The document does not own one: the
+  // device state it brings is the drawing half's, and `render_surface` is handed this one.
+  std::unique_ptr<ofd::render::Backend> backend;
 };
 
 // A page handle: which page of which document, and the page's own layout.
 struct PageHandle {
   std::shared_ptr<Liveness> liveness;
   PageCore page;
+  // The document handle's backend, borrowed: the handle makes one when the document opens, owns it
+  // until the document closes, and never re-seats it, so this cannot dangle while the page is valid.
+  ofd::render::Backend* backend{nullptr};
 };
 
 // The pixels ofd_surface_alloc() made, so that ofd_surface_free() can tell its own allocation from
@@ -131,8 +137,6 @@ ofd_status guard(ofd_status fallback, Body&& body) noexcept {
   } catch (const ofd::doc::DocOpenError& error) {
     // The file could not be read at all.
     return failure(OFD_E_OPEN_FAILED, error.what());
-  } catch (const ofd::doc::BackendUnavailable& error) {
-    return failure(OFD_E_BACKEND_UNAVAILABLE, error.what());
   } catch (const ofd::PackageError& error) {
     // It was read, and it is not an OFD package.
     return failure(OFD_E_PARSE_FAILED, error.what());
@@ -149,14 +153,6 @@ ofd_status guard(ofd_status fallback, Body&& body) noexcept {
   } catch (...) {
     return failure(fallback, "unknown failure");
   }
-}
-
-// The backend this thread settled on, as the request DocCore::open_* takes.
-ofd::doc::BackendRequest thread_backend() noexcept {
-  ofd::doc::BackendRequest request;
-  request.kind = g_thread.backend_kind;
-  request.allow_fallback = g_thread.allow_backend_fallback;
-  return request;
 }
 
 // The request the caller's ofd_init_options names: AUTO -- and any value this build does not know
@@ -198,7 +194,11 @@ Surface surface_of(const ofd_surface& surface) noexcept {
   return Surface{surface.pixels, surface.width, surface.height, surface.stride};
 }
 
-ofd_status open_document(std::unique_ptr<DocCore> document, ofd_doc** out) {
+// Opens a document and makes the rasteriser it will draw with. `open` is called first, so a file
+// that cannot be read or is not a package fails for that reason; only then is a backend made, and a
+// machine that can make neither answers the rasteriser's own failure.
+template <class OpenDocument>
+ofd_status open_document(OpenDocument&& open, ofd_doc** out) {
   if (out == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no place to put the document");
   }
@@ -206,9 +206,18 @@ ofd_status open_document(std::unique_ptr<DocCore> document, ofd_doc** out) {
   if (g_thread.references <= 0) {
     return failure(OFD_E_INVALID_ARG, "ofd_init() has not been called on this thread");
   }
+  std::unique_ptr<DocCore> document = open();
+  std::string error;
+  std::unique_ptr<ofd::render::Backend> backend =
+      ofd::render::create(g_thread.backend_kind, g_thread.allow_backend_fallback, &error);
+  if (backend == nullptr) {
+    return failure(OFD_E_BACKEND_UNAVAILABLE,
+                   error.empty() ? "no graphics backend is available" : error);
+  }
   std::unique_ptr<DocHandle> handle = std::make_unique<DocHandle>();
   handle->liveness = std::make_shared<Liveness>();
   handle->document = document.release();
+  handle->backend = std::move(backend);
   *out = reinterpret_cast<ofd_doc*>(handle.release());
   return success();
 }
@@ -264,7 +273,7 @@ ofd_status OFD_API ofd_doc_open(const wchar_t* utf16_path, ofd_doc** out) {
     return failure(OFD_E_INVALID_ARG, "ofd_init() has not been called on this thread");
   }
   return guard(OFD_E_OPEN_FAILED, [utf16_path, out] {
-    return open_document(DocCore::open_path(utf16_path, thread_backend()), out);
+    return open_document([utf16_path] { return DocCore::open_path(utf16_path); }, out);
   });
 }
 
@@ -282,7 +291,10 @@ ofd_status OFD_API ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc
   return guard(OFD_E_OPEN_FAILED, [bytes, length, out] {
     const auto* const first = static_cast<const std::byte*>(bytes);
     return open_document(
-        DocCore::open_memory(std::vector<std::byte>(first, first + length), thread_backend()), out);
+        [first, length] {
+          return DocCore::open_memory(std::vector<std::byte>(first, first + length));
+        },
+        out);
   });
 }
 
@@ -298,6 +310,9 @@ void OFD_API ofd_doc_close(ofd_doc* doc) {
   }
   delete handle->document;
   handle->document = nullptr;
+  // The rasteriser goes with the document it was made for, after it: a page handle still points at
+  // it, and a page of a closed document is already refused as such.
+  handle->backend.reset();
 }
 
 int OFD_API ofd_doc_page_count(const ofd_doc* doc) {
@@ -358,7 +373,7 @@ ofd_backend OFD_API ofd_doc_backend(const ofd_doc* doc) {
   if (handle == nullptr) {
     return OFD_BACKEND_AUTO;
   }
-  return public_backend(handle->document->backend_kind());
+  return public_backend(handle->backend->kind());
 }
 
 ofd_status OFD_API ofd_page_open(ofd_doc* doc, int index0, ofd_page** out) {
@@ -383,6 +398,7 @@ ofd_status OFD_API ofd_page_open(ofd_doc* doc, int index0, ofd_page** out) {
     // the open rather than at the first render, and every render through the handle reuses what it
     // holds instead of asking the document again.
     page->page.list = document->page_list(index0, &page->page.report);
+    page->backend = handle->backend.get();
     *out = reinterpret_cast<ofd_page*>(page.release());
     return success();
   });
@@ -421,9 +437,9 @@ ofd_status OFD_API ofd_page_render(ofd_page* page, ofd_surface* surface, int lef
   }
   return guard(OFD_E_RENDER_FAILED, [opened, surface, left, top, width, height, rotate] {
     std::string error;
-    const ofd::doc::RenderResult drawn =
-        ofd::doc::render_surface(*opened->page.document, opened->page, surface_of(*surface), left,
-                                 top, width, height, rotate, &error);
+    const ofd::doc::RenderResult drawn = ofd::doc::render_surface(
+        *opened->backend, *opened->page.document, opened->page, surface_of(*surface), left, top,
+        width, height, rotate, &error);
     switch (drawn) {
       case ofd::doc::RenderResult::Drawn:
         return success();

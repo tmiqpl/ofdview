@@ -148,6 +148,12 @@ child itself when the monitor's scale changes): the host sizes and places it lik
 child, and forwards the wheel if it wants that to reach the pages. It never pumps messages,
 never creates a thread and never destroys itself.
 
+Behind it is the document API's model: the package, its resources, its seals, the laid-out pages
+and the outline are read once when the document opens, and the control adds what is a window's --
+its device, the scroll position, the zoom, the fit -- and paints those pages with its own
+rasteriser. The two faces therefore lay a page out with one piece of code, and neither owns the
+other's device.
+
 Every call belongs to the thread that owns the control's window. Nothing throws: a failure
 comes back as an `ofd_status` (`OFD_OK` is 0, every failure is positive) and the readable
 text of the most recent one is `ofd_view_last_error()`, in UTF-8.
@@ -389,7 +395,10 @@ as they do for the control. The control's "Known limitations" below are this API
 drawn and cannot be extracted, nothing is edited or saved, and a seal is drawn and not verified.
 
 The rasteriser is the thread's, settled by its first `ofd_init` and answerable per document with
-`ofd_doc_backend`; `OFD_BACKEND_AUTO` reads `OFDVIEW_BACKEND` the way the control does. A document
+`ofd_doc_backend`; `OFD_BACKEND_AUTO` reads `OFDVIEW_BACKEND` the way the control does. It belongs
+to the document handle, which makes it when the document opens and draws every page through it: the
+document model itself lays pages out without one, so a package still parses and lays out on a
+machine whose rasterisers cannot be made. A document
 and its pages belong to the thread that opened them, several documents may be open at once, and
 nothing is shared between threads but the package format.
 
@@ -625,8 +634,10 @@ These are deliberate for this version, not gaps to be discovered later:
 include/ofdview/    the public C API (ofdview.h) and the C++ wrapper (ofdview.hpp)
 src/ofd/schema/     the standard's object model: one header per schema document, and its parsers
 src/ofd/            platform-independent OFD model, ZIP/DEFLATE, XML, discovery, layout
+src/doc/            the document model (package, resources, seals, laid-out pages, outline) and
+                    the document API's implementation -- no rasteriser of its own
 src/render/         the backends: Direct2D (factory, target, renderer, fonts, images) and GDI+
-src/view/           the control: window, input, scrolling, painting
+src/view/           the control: its window, input, scrolling and painting, over a document model
 src/api/            the C API implementation: the exception-free boundary
 demo/               the Win32 demo host
 tests/              test harness, test cases and the synthetic OFD fixtures

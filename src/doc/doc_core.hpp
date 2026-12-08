@@ -32,20 +32,6 @@ struct DocOpenError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-// The rasteriser this document asked for could not be made. The C API reports it as
-// OFD_E_BACKEND_UNAVAILABLE; a document that named Direct2D is told it cannot have it rather than
-// quietly getting the other one.
-struct BackendUnavailable : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-
-// Which rasteriser a document is opened with, and whether the other one will do when the first
-// cannot be made: the C API's ofd_backend request, resolved.
-struct BackendRequest {
-  render::BackendKind kind{render::BackendKind::Direct2D};
-  bool allow_fallback{true};
-};
-
 // One page drawn into: `height` rows of `width` pixels, four bytes each, rows `stride` bytes
 // apart. The caller owns the pixels.
 struct Surface {
@@ -55,25 +41,28 @@ struct Surface {
   int stride{0};
 };
 
-// One open document. It belongs to the thread that made it, and so do its pages: the backend's
-// COM apartment and GDI+ state are the calling thread's.
+// One open document: its package, resources, seals, laid-out pages and outline. It belongs to the
+// thread that made it, and so do its pages.
+//
+// It owns no rasteriser. Laying a page out needs none -- a display list is the model's product --
+// and the device state a rasteriser brings belongs to whoever draws: the C API's document handle on
+// one side, the control on the other. `render_surface` therefore takes the backend it draws with.
 class DocCore {
  public:
-  // `path` is UTF-16. Throws DocOpenError when the file cannot be read, PackageError when it is
-  // not a package, and BackendUnavailable when the rasteriser cannot be made.
-  static std::unique_ptr<DocCore> open_path(const std::wstring& path,
-                                            const BackendRequest& request);
-  // The bytes are the whole file. Throws the same two failures a package and a backend can be.
-  static std::unique_ptr<DocCore> open_memory(std::vector<std::byte> bytes,
-                                             const BackendRequest& request);
+  // `path` is UTF-16. Throws DocOpenError when the file cannot be read and PackageError when it is
+  // not a package.
+  static std::unique_ptr<DocCore> open_path(const std::wstring& path);
+  // The bytes are the whole file. Throws the same two failures a package can be.
+  static std::unique_ptr<DocCore> open_memory(std::vector<std::byte> bytes);
 
   DocCore(const DocCore&) = delete;
   DocCore& operator=(const DocCore&) = delete;
   ~DocCore();
 
   int page_count() const noexcept;
-  render::BackendKind backend_kind() const noexcept;
-  render::Backend& backend() noexcept { return *backend_; }
+  // The package the document was read from. Handed out for what only a test reads of it -- the
+  // entry cache and what it extracted -- and never parsed through again.
+  const Package& package() const noexcept { return package_; }
   // How many pages this document has laid out since it opened. Nothing draws differently for it: it
   // is the one number that says whether a page handle reused the layout it opened with instead of
   // asking the document for the page again.
@@ -99,11 +88,24 @@ class DocCore {
   // The report is the page's whole message: what the schema layer could not read as the standard
   // writes it, and the text that fell back to a system font, in the words the control raises for
   // the same page.
-  const DisplayList& page_list(int index0, std::string* report = nullptr);
+  // `laid_out_now`, when it is not null, says whether this call laid the page out (true) or
+  // answered from the cache (false): the control raises a page's report only for a fresh layout,
+  // which is what makes it one report per page rather than one per frame.
+  const DisplayList& page_list(int index0, std::string* report = nullptr,
+                               bool* laid_out_now = nullptr);
+
+  // The page's box in DIP without laying anything out: the laid-out box when the page is cached,
+  // the `PageArea` Document.xml declares otherwise. Throws std::out_of_range for an index the
+  // document does not have.
+  void page_box_dip(int index0, float* width_dip, float* height_dip) const;
+
+  // Whether the page is among the ones laid out and kept (the cache holds the last three).
+  bool holds_layout(int index0) const noexcept;
+  // Forgets every laid-out page: a test's "lay it out again", with the same store the model uses.
+  void drop_cached_layouts() noexcept;
 
  private:
-  DocCore(Package package, ResourceSet resources, SealSet seals,
-          std::unique_ptr<render::Backend> backend);
+  DocCore(Package package, ResourceSet resources, SealSet seals);
 
   struct CachedPage {
     int index{-1};
@@ -116,7 +118,6 @@ class DocCore {
   Package package_;
   ResourceSet resources_;
   SealSet seals_;
-  std::unique_ptr<render::Backend> backend_;
   Outline outline_;
   int layout_count_{0};
   // The last few laid-out pages, newest last, the way the control keeps them: a host that renders
@@ -153,12 +154,17 @@ enum class RenderResult { Drawn, InvalidArgument, BackendFailed };
 // page covers are opaque white paper with the page's content on top; the rest of the surface is
 // left exactly as it was, so a caller may tile several pages into one buffer.
 //
+// The drawing is the caller's rasteriser: `backend` is the one the document handle made and owns,
+// or the control's own. The document answers what belongs to it -- which document the page is,
+// its index, its layout -- and nothing about the device.
+//
 // RenderResult::InvalidArgument, with `*error` set, when the page cannot be drawn for a reason the
 // caller can fix -- a box or a surface with no area, a box larger than a rasteriser can measure, a
 // stride shorter than a row, a rotation that is not a quarter turn, a page of another document --
 // and RenderResult::BackendFailed when the rasteriser itself could not draw the page. Throws
 // PackageError when the page cannot be read at all.
-RenderResult render_surface(DocCore& document, const PageCore& page, const Surface& surface, int left,
-                            int top, int width, int height, int rotate, std::string* error);
+RenderResult render_surface(render::Backend& backend, DocCore& document, const PageCore& page,
+                            const Surface& surface, int left, int top, int width, int height,
+                            int rotate, std::string* error);
 
 }  // namespace ofd::doc
