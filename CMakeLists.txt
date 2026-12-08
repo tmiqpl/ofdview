@@ -49,7 +49,8 @@ add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.c
                                     src/ofd/layout.cpp src/ofd/layout_text.cpp
                                     src/ofd/layout_path.cpp src/ofd/layout_paint.cpp
                                     src/ofd/layout_image.cpp src/ofd/layout_composite.cpp
-                                    src/ofd/display_list.cpp src/ofd/page_layout.cpp
+                                    src/ofd/display_list.cpp src/ofd/paint_page.cpp
+                                    src/ofd/page_layout.cpp
                                     src/ofd/outline.cpp src/doc/outline.cpp
                                     src/ofd/signature.cpp src/render/backend.cpp
                                     src/render/d2d_factory.cpp
@@ -140,7 +141,7 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp
                            tests/test_gdiplus_text.cpp tests/test_font_name.cpp
                            tests/test_no_d3d_imports.cpp tests/test_doc_api.cpp
-                           tests/test_canvas_path.cpp
+                           tests/test_canvas_path.cpp tests/test_paint_page.cpp
                            tests/test_outline.cpp tests/test_view_outline.cpp
                            tests/test_exports.cpp
                            tests/doc_header_is_c.c)

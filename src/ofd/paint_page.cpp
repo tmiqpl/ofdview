@@ -1,0 +1,211 @@
+#include "ofd/paint_page.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <vector>
+
+#include "render/canvas.hpp"
+
+namespace ofd {
+namespace {
+
+// The display list's six floats are already an SVG-order matrix, so handing them on is a copy and
+// never a translation of six numbers.
+render::Matrix matrix_from(const float transform[6]) {
+  return render::Matrix{transform[0], transform[1], transform[2],
+                        transform[3], transform[4], transform[5]};
+}
+
+// Malformed input from a damaged document can parse to coordinates no rasteriser should see, so
+// such an item is dropped here rather than handed on. The guard is on this side because a Canvas
+// only fails for a device-level reason and has no way to skip a single call.
+bool all_finite(const std::vector<PathSeg>& segs) {
+  for (const PathSeg& seg : segs) {
+    for (const float coordinate : seg.x) {
+      if (!std::isfinite(coordinate)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// The CTM belongs to the same guard: a non-finite entry turns every point it touches into a NaN,
+// and the stroke width and the dash lengths are derived from its determinant.
+bool all_finite(const float (&transform)[6]) {
+  for (const float value : transform) {
+    if (!std::isfinite(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Appends `segs` to `path` with `transform` folded into every point, so the path's coordinates are
+// page DIP by the time a sink sees them. Figures the item leaves open stay open: the fill rule
+// closes them implicitly when filled, and a stroke draws exactly the outline the document wrote.
+void add_figures(const std::vector<PathSeg>& segs, const render::Matrix& transform,
+                 render::Path& path) {
+  for (const PathSeg& seg : segs) {
+    switch (seg.kind) {
+      case PathSeg::Kind::MoveTo: {
+        float x = 0.0f;
+        float y = 0.0f;
+        transform.transform_point(seg.x[0], seg.x[1], x, y);
+        path.move_to(x, y);
+        break;
+      }
+      case PathSeg::Kind::LineTo: {
+        float x = 0.0f;
+        float y = 0.0f;
+        transform.transform_point(seg.x[0], seg.x[1], x, y);
+        path.line_to(x, y);
+        break;
+      }
+      case PathSeg::Kind::CubicTo: {
+        float x1 = 0.0f;
+        float y1 = 0.0f;
+        float x2 = 0.0f;
+        float y2 = 0.0f;
+        float x = 0.0f;
+        float y = 0.0f;
+        transform.transform_point(seg.x[0], seg.x[1], x1, y1);
+        transform.transform_point(seg.x[2], seg.x[3], x2, y2);
+        transform.transform_point(seg.x[4], seg.x[5], x, y);
+        path.cubic_to(x1, y1, x2, y2, x, y);
+        break;
+      }
+      case PathSeg::Kind::Close:
+        path.close();
+        break;
+    }
+  }
+}
+
+// Hands one path item to the canvas: its points with the object's CTM folded in, its stroke and
+// dash pattern scaled by that same CTM, and one Paint per half the item paints with. An item that
+// paints nothing -- no segments, a coordinate or matrix no rasteriser should see, or neither half
+// set -- is skipped instead of being drawn empty.
+void draw_path_item(render::Canvas& canvas, const PathItem& item) {
+  if (item.segs.empty() || !all_finite(item.segs) || !all_finite(item.transform) ||
+      (!item.fill && !item.stroke)) {
+    return;
+  }
+
+  const render::Matrix transform = matrix_from(item.transform);
+  render::Path path;
+  path.set_fill_rule(item.even_odd ? render::FillRule::EvenOdd : render::FillRule::NonZero);
+  add_figures(item.segs, transform, path);
+
+  // The CTM scales the stroke width and the dash lengths with the geometry. For a similarity
+  // sqrt(|det|) is exactly the scale; it is also a sane answer for a skewed CTM, where no single
+  // width is right anyway, and it stays positive for a mirroring one -- a negative determinant is
+  // a side of the area, not a length.
+  const float stroke_scale = std::sqrt(std::fabs(transform.determinant()));
+
+  // A flat colour is a Shader of kind Solid carrying the item's own 0xAARRGGBB word, whose alpha
+  // is what a translucent fill rides in. A gradient fill or stroke is a later task's.
+  render::Paint fill;
+  if (item.fill) {
+    fill.shader.color = *item.fill;
+  }
+  render::Paint stroke;
+  if (item.stroke) {
+    stroke.shader.color = *item.stroke;
+    stroke.stroke_width = item.stroke_width_dip * stroke_scale;
+    stroke.dash.reserve(item.dash.size());
+    for (const float length : item.dash) {
+      stroke.dash.push_back(length * stroke_scale);
+    }
+    stroke.dash_offset = item.dash_offset_dip * stroke_scale;
+    stroke.cap = item.cap;
+    stroke.join = item.join;
+    stroke.miter_limit = item.miter_limit;
+  }
+
+  // Only the halves the item paints: a stroke-only outline hands over no fill at all, where a
+  // transparent one would make every sink paint an invisible layer for nothing.
+  canvas.draw_path(path, item.fill ? &fill : nullptr, item.stroke ? &stroke : nullptr);
+}
+
+// Pushes one clip, inside the save() that gives its pop something to put back. The item's areas are
+// already page DIP, so its own matrix is the identity; the rule is the item's, because a text
+// area's glyph contours have to fill as the union of the same item's rectangles. A clip whose
+// contours are unusable goes on clipping -- to an empty region -- because showing content a
+// boundary was meant to keep out is the one answer a clip must never give. `ClipItem::texts` is a
+// later task's; for now the area is its contours alone.
+void push_clip(render::Canvas& canvas, const ClipItem& item) {
+  render::Path region;
+  region.set_fill_rule(item.even_odd ? render::FillRule::EvenOdd : render::FillRule::NonZero);
+  if (all_finite(item.segs)) {
+    add_figures(item.segs, render::Matrix{}, region);
+  }
+  canvas.save();
+  canvas.clip_path(region);
+}
+
+}  // namespace
+
+std::size_t paint_page(const DisplayList& list, render::Device& device,
+                       const PagePlacement& placement) {
+  render::Canvas& canvas = device.canvas();
+
+  // The page's one transform: the placement in document DIP, then the DIP-to-device-pixel scale.
+  // It is set rather than composed onto whatever the target had, so one frame cannot inherit the
+  // previous one's -- which is what a resized window and an offscreen export both rely on.
+  const float scale = placement.scale * device.pixels_per_dip();
+  const render::Matrix translate{1.0f, 0.0f, 0.0f, 1.0f, placement.x_dip, placement.y_dip};
+  const render::Matrix device_scale{scale, 0.0f, 0.0f, scale, 0.0f, 0.0f};
+  canvas.set_matrix(translate * device_scale);
+
+  // The state the list leaves open, counted so an unbalanced list cannot leak into the next page.
+  // A clip is undone with restore() and a layer with restore_layer(), so they are counted apart:
+  // `group_ends` holds the index each open layer closes at, and an item_count that runs past the
+  // end simply never reaches its index and is closed after the walk.
+  std::size_t clip_depth = 0;
+  std::vector<std::size_t> group_ends;
+  std::size_t skipped = 0;
+
+  for (std::size_t i = 0; i < list.items.size(); ++i) {
+    while (!group_ends.empty() && group_ends.back() == i) {
+      canvas.restore_layer();
+      group_ends.pop_back();
+    }
+
+    const auto& item = list.items[i];
+    if (const auto* path = std::get_if<PathItem>(&item)) {
+      draw_path_item(canvas, *path);
+    } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
+      push_clip(canvas, *clip);
+      ++clip_depth;
+    } else if (std::holds_alternative<ClipPopItem>(item)) {
+      // A pop with nothing to pop is ignored rather than restoring past the page's own state.
+      if (clip_depth > 0) {
+        canvas.restore();
+        --clip_depth;
+      }
+    } else if (const auto* group = std::get_if<OpacityGroup>(&item)) {
+      // The group's alpha applies once to everything drawn into the layer, which is what an OFD
+      // composite object means; the layer closes before the item its count ends at.
+      canvas.save_layer(group->opacity);
+      group_ends.push_back(i + 1 + group->item_count);
+    } else {
+      // A glyph run or an image: a later task draws those.
+      ++skipped;
+    }
+  }
+
+  // Hand the canvas back in the state the call found it, layers first and clips after, so neither
+  // a layer nor a clip outlives the page that opened it.
+  while (!group_ends.empty()) {
+    canvas.restore_layer();
+    group_ends.pop_back();
+  }
+  while (clip_depth > 0) {
+    canvas.restore();
+    --clip_depth;
+  }
+  return skipped;
+}
+
+}  // namespace ofd
