@@ -491,6 +491,108 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_attach_with_empty_client_is_not_a_failur
   CHECK(backend.has_surface_for_testing());
 }
 
+// ---------------------------------------------------------------------------------------------
+// The frame seam. begin_frame() answers the surface to paint through, or nothing when there is
+// nowhere to present to; end_frame() presents the frame and answers its status; and a caller that
+// breaks the once-per-begin rule is answered rather than left with a backend that cannot paint the
+// frame after it.
+// ---------------------------------------------------------------------------------------------
+
+TEST_REQUIRES_BACKEND(Direct2D, a_frame_needs_no_surface_and_says_so_without_failing) {
+  // A control makes its backend before it is shown, sized or given a window, so the first frame a
+  // backend is asked for is one it has nothing to present to. begin_frame() answers null -- no
+  // window is a frame with nothing to say, not a failure -- and end_frame() is still made, and
+  // answers 0, the way a frame that reached the window does. This is the interface's own promise,
+  // so both rasterisers are asked it.
+  GdiPlusBackend gdiplus;
+  D2dBackend direct2d;
+  for (Backend* const backend :
+       {static_cast<Backend*>(&gdiplus), static_cast<Backend*>(&direct2d)}) {
+    CHECK(backend->begin_frame(200, 200, 96, 0xFFFFFFFFu) == nullptr);
+    CHECK_EQ(backend->end_frame(), 0);
+    CHECK(!backend->lost(0));
+  }
+}
+
+TEST(end_frame_reports_a_frame_that_was_drawn) {
+  // What begin_frame() hands back is the surface itself, so a page painted through it is on the
+  // buffer end_frame() presents: the status is 0, and the ink and the frame's background are both
+  // there to read. A status-only test would pass on a surface that never took the page. The GDI+
+  // surface can be read back, which is why this case is its backend's.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  GdiPlusBackend backend;
+  REQUIRE(backend.attach(host.get(), 96, 80, 96));
+
+  DisplayList page;
+  page.width_dip = 96.0f;
+  page.height_dip = 80.0f;
+  page.items.push_back(filled_rect(10.0f, 10.0f, 60.0f, 50.0f, kRed));
+  // At (20, 10) DIP and no zoom, the rectangle covers device (30, 20) to (79, 59).
+  const PagePlacement placed{&page, 20.0f, 10.0f, 1.0f};
+
+  ofd::render::Device* const device = backend.begin_frame(96, 80, 96, kGreen);
+  REQUIRE(device != nullptr);
+  static_cast<void>(ofd::paint_page(page, *device, placed));
+  CHECK_EQ(backend.end_frame(), 0);
+
+  Bitmap surface;
+  REQUIRE(backend.surface_bitmap_for_testing(&surface));
+  const std::uint8_t* const inside = pixel_at(surface, 35, 30);
+  REQUIRE(inside != nullptr);
+  CHECK(inside[2] > 200);  // the page's red
+  CHECK(inside[1] < 60);
+  // And the background the frame began with is everywhere the page put no ink.
+  const std::uint8_t* const outside = pixel_at(surface, 5, 5);
+  REQUIRE(outside != nullptr);
+  CHECK(outside[1] > 200);  // the frame's green
+  CHECK(outside[0] < 60);
+}
+
+TEST(a_frame_that_ends_twice_is_not_a_crash_and_the_second_answer_is_the_surfaces) {
+  // The contract is one end_frame() per begin_frame(). A caller that ends a second time is not
+  // following it, and the backend has to answer rather than crash: with nothing left to present
+  // the answer is 0, the surface is left as it is, and the pair after it paints as though the
+  // broken one had never been made.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  GdiPlusBackend backend;
+  REQUIRE(backend.attach(host.get(), 32, 24, 96));
+
+  DisplayList page;
+  page.width_dip = 32.0f;
+  page.height_dip = 24.0f;
+  page.items.push_back(filled_rect(4.0f, 4.0f, 20.0f, 16.0f, kBlue));
+  const PagePlacement placed{&page, 0.0f, 0.0f, 1.0f};
+
+  ofd::render::Device* device = backend.begin_frame(32, 24, 96, kGreen);
+  REQUIRE(device != nullptr);
+  static_cast<void>(ofd::paint_page(page, *device, placed));
+  REQUIRE(backend.end_frame() == 0);
+  // The second end: nothing is left to present, so there is nothing to fail.
+  CHECK_EQ(backend.end_frame(), 0);
+
+  // And the surface is not left in a state that cannot paint: the next pair is a whole frame.
+  device = backend.begin_frame(32, 24, 96, kRed);
+  REQUIRE(device != nullptr);
+  static_cast<void>(ofd::paint_page(page, *device, placed));
+  CHECK_EQ(backend.end_frame(), 0);
+
+  Bitmap surface;
+  REQUIRE(backend.surface_bitmap_for_testing(&surface));
+  // The second frame's background, not the first's: the pair after the broken one really painted.
+  const std::uint8_t* const background = pixel_at(surface, 1, 1);
+  REQUIRE(background != nullptr);
+  CHECK(background[2] > 200);  // the second frame's red
+  CHECK(background[0] < 60);
+  const std::uint8_t* const inside = pixel_at(surface, 10, 10);
+  REQUIRE(inside != nullptr);
+  CHECK(inside[0] > 200);  // the page's blue
+  CHECK(inside[2] < 60);
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, backend_lost_is_only_recreate_target) {
   // A Direct2D 1.0 render target reports a device that left it with one status, and that is the
   // only one the caller is told to recover from.
