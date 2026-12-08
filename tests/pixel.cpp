@@ -94,6 +94,18 @@ const std::uint8_t* Bitmap::at(int x, int y) const {
   return px.data() + offset;
 }
 
+Bitmap read_target(WicTarget& target, int width, int height) {
+  ComPtr<IWICBitmapLock> lock;
+  const WICRect whole{0, 0, width, height};
+  check(target.bitmap->Lock(&whole, WICBitmapLockRead, lock.GetAddressOf()), "IWICBitmap::Lock");
+  UINT stride = 0;
+  UINT available = 0;
+  BYTE* data = nullptr;
+  check(lock->GetStride(&stride), "IWICBitmapLock::GetStride");
+  check(lock->GetDataPointer(&available, &data), "IWICBitmapLock::GetDataPointer");
+  return copy_rows(data, stride, width, height);
+}
+
 Bitmap render_display_list(const ofd::DisplayList& list, float scale,
                            ofd::render::FontProvider* fonts,
                            ofd::render::ImageCache* images, float offset_y_dip) {
@@ -120,15 +132,7 @@ Bitmap render_display_list(const ofd::DisplayList& list, float scale,
   cache.clear_target();
 
   // The pixels come back through WIC: a Direct2D 1.0 bitmap cannot be mapped by the CPU.
-  ComPtr<IWICBitmapLock> lock;
-  const WICRect whole{0, 0, width, height};
-  check(target.bitmap->Lock(&whole, WICBitmapLockRead, lock.GetAddressOf()), "IWICBitmap::Lock");
-  UINT stride = 0;
-  UINT available = 0;
-  BYTE* data = nullptr;
-  check(lock->GetStride(&stride), "IWICBitmapLock::GetStride");
-  check(lock->GetDataPointer(&available, &data), "IWICBitmapLock::GetDataPointer");
-  return copy_rows(data, stride, width, height);
+  return read_target(target, width, height);
 }
 
 Bitmap render_page_with(ofd::render::BackendKind kind, const ofd::DisplayList& list, float scale) {

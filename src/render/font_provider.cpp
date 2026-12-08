@@ -743,6 +743,111 @@ ComPtr<IDWriteFontFace> FontProvider::face_for(const FontChoice& choice, int wei
   return face;
 }
 
+FontProvider::NamedFace FontProvider::named_face(std::string_view family, int weight,
+                                                 bool italic, bool fixed_width,
+                                                 bool serif) const {
+  NamedFace answer;
+  if (family.empty()) {
+    return answer;
+  }
+  // The file the document embedded under this name comes first, exactly as it does in choose().
+  if (const LoadedFont* loaded = loaded_font_for(family)) {
+    answer.face = face_for(FontChoice{loaded->family, true, false, loaded->collection.Get()},
+                           weight, italic);
+    // A subset can be stripped of its `name` table, and then no collection lookup finds it: the face
+    // built straight from the file is the one its glyph indices address.
+    if (answer.face == nullptr) {
+      answer.face = loaded->face;
+    }
+    if (answer.face != nullptr) {
+      answer.family = loaded->family;
+    }
+    return answer;
+  }
+  // The installed family the document named.
+  const std::string requested(family);
+  if (family_in(system_.Get(), requested)) {
+    answer.face = find_face(system_.Get(), requested, weight, italic);
+    if (answer.face != nullptr) {
+      answer.family = requested;
+    }
+    return answer;
+  }
+  // A name that declares its style -- a Song face is a serif, a Hei a sans -- gets the installed
+  // stand-in for that style first, and then the shape 表 44's `FixedWidth`/`Serif` describe.
+  const std::string stand_in = style_stand_in(requested);
+  if (!stand_in.empty() && family_in(system_.Get(), stand_in)) {
+    answer.face = find_face(system_.Get(), stand_in, weight, italic);
+    if (answer.face != nullptr) {
+      answer.family = stand_in;
+    }
+    return answer;
+  }
+  for (const std::string& substitute : style_substitutes(fixed_width, serif)) {
+    if (family_in(system_.Get(), substitute)) {
+      answer.face = find_face(system_.Get(), substitute, weight, italic);
+      if (answer.face != nullptr) {
+        answer.family = substitute;
+      }
+      return answer;
+    }
+  }
+  // Nothing this machine has answers the name, and nothing stands in for the style it declares: the
+  // caller decides what a run written in it falls back to.
+  return answer;
+}
+
+FontProvider::NamedFace FontProvider::embedded_face(std::size_t index) const {
+  NamedFace answer;
+  const LoadedFont* loaded = loaded_font_at(index);
+  if (loaded == nullptr) {
+    return answer;
+  }
+  answer.family = loaded->family;
+  // The file's own face when DirectWrite could build one from it, which is the only reference a
+  // nameless subset has; otherwise the first face of the collection the file was loaded into.
+  if (loaded->face != nullptr) {
+    answer.face = loaded->face;
+    return answer;
+  }
+  ComPtr<IDWriteFontFamily> family;
+  ComPtr<IDWriteFont> font;
+  if (loaded->collection != nullptr &&
+      SUCCEEDED(loaded->collection->GetFontFamily(0, family.GetAddressOf())) &&
+      SUCCEEDED(family->GetFont(0, font.GetAddressOf()))) {
+    static_cast<void>(font->CreateFontFace(answer.face.GetAddressOf()));
+  }
+  return answer;
+}
+
+FontProvider::NamedFace FontProvider::fallback_face(std::uint32_t codepoint,
+                                                    std::string_view family, bool bold,
+                                                    bool italic) const {
+  NamedFace answer;
+  // The chain maps a text, not a code point: one character is a text of one or two UTF-16 units,
+  // because a character outside the basic plane is a surrogate pair.
+  std::wstring text;
+  if (codepoint >= 0x10000 && codepoint <= 0x10FFFF) {
+    const std::uint32_t pair = codepoint - 0x10000;
+    text.push_back(static_cast<wchar_t>(0xD800 + (pair >> 10)));
+    text.push_back(static_cast<wchar_t>(0xDC00 + (pair & 0x3FF)));
+  } else if (codepoint <= 0xFFFF) {
+    text.push_back(static_cast<wchar_t>(codepoint));
+  } else {
+    return answer;
+  }
+  const FallbackFont mapped = fallback_font(text, family, system_.Get(), bold, italic);
+  answer.face = mapped.face;
+  answer.family = mapped.family;
+  return answer;
+}
+
+void FontProvider::reset_embedded_fonts() {
+  embedded_.clear();
+  embedded_slots_.clear();
+  rejected_.clear();
+}
+
 FontProvider::FallbackFont FontProvider::fallback_font(const std::wstring& text,
                                                        std::string_view base_family,
                                                        IDWriteFontCollection* base_collection,

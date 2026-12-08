@@ -55,6 +55,11 @@ struct Bitmap {
   const std::uint8_t* at(int x, int y) const;
 };
 
+// The pixels `target` has drawn, `width` by `height`, in this file's layout. A Direct2D 1.0 bitmap
+// cannot be mapped by the CPU, so they come back through the WIC bitmap under the target. Throws
+// std::runtime_error when the lock or the copy fails.
+Bitmap read_target(WicTarget& target, int width, int height);
+
 // Draws `list` into a 32bppPBGRA WIC surface of `width_dip * scale` by `height_dip * scale`
 // pixels, cleared to opaque white first, and copies the result out: the same software target
 // export uses, so what a test sees is what a host gets. `fonts` is the provider the

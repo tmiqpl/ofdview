@@ -3,8 +3,15 @@
 // Fonts for the renderer: embedded fonts loaded from memory, plus the chain that finds a
 // system font when the document's own font is not available. The provider owns the shaping
 // helper as well, so the renderer only has to place the glyphs it hands back.
+//
+// This is the DirectWrite plumbing a canvas backend needs -- the factory, the embedded files, the
+// family and per-character lookups -- and it held it for the display-list renderer first. The
+// canvas takes it through D2dFontLibrary (render/d2d_fonts.hpp), which asks the questions below;
+// the display-list renderer keeps its shaping until it goes, and both go once the backend paints
+// the canvas.
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
@@ -99,6 +106,38 @@ class FontProvider {
   // several subsets of one face, and each subset holds different glyphs.
   void add_embedded_font(std::string family_name, std::span<const std::byte> ttf,
                          std::size_t index);
+
+  // One face, with the family name it reports: what a renderer that draws glyphs itself needs, and
+  // what the two lookups below answer with. A null face means there is none.
+  struct NamedFace {
+    Microsoft::WRL::ComPtr<IDWriteFontFace> face;
+    // The name the face itself reports, which is what the collection -- not the document -- knows it
+    // by: a file's own name rather than the name the document registered it under, and the requested
+    // name when the file carries none at all (a nameless subset).
+    std::string family;
+  };
+
+  // The face `family` names at `weight` and `italic`: an embedded file of that name first, then an
+  // installed family, then the installed family that stands in for the style the document's name
+  // declares or the shape the resource asks for. A null face means none of them is there --
+  // `choose()` guesses at the end of its chain, and a caller that has to tell an answer from a guess
+  // asks this instead.
+  NamedFace named_face(std::string_view family, int weight, bool italic, bool fixed_width = false,
+                       bool serif = false) const;
+
+  // The face of the embedded file the display list lists at `index`, or a null face when this
+  // provider refused that file or was never offered it. Unlike named_face(), this is the file a
+  // run's glyph indices address and not some other file that happens to share its family name.
+  NamedFace embedded_face(std::size_t index) const;
+
+  // The installed face the system fallback chain offers for `codepoint` when the family a run names
+  // cannot draw it, or a null face when no installed font claims it.
+  NamedFace fallback_face(std::uint32_t codepoint, std::string_view family, bool bold,
+                          bool italic) const;
+
+  // Drops every embedded font and every refusal remembered for the last document, keeping the
+  // DirectWrite factory and the system collection: what a provider kept between documents gets.
+  void reset_embedded_fonts();
 
   // The font a request resolves to: an embedded font first, then a system family of that
   // name, then the system fallback chain, then "Segoe UI" as the last resort. Only the last
