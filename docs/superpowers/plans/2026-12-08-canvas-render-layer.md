@@ -520,7 +520,8 @@ const render::Matrix local = translate(origin)
 `hscale` is clamped to `(0, 8]`, a non-finite one is 1. Then one `draw_glyphs` call per segment with
 the segment's `face`, `em_dip`, glyphs and placements, and a `Paint` from the run's colour/gradient
 (the Task 3 `Shader` helper). `stroke_text` adds, per glyph, `face->glyph_outline(em_dip, glyph,
-path)`, a `save`, the same `local` translation, and a `draw_path` with the stroke `Paint` and a
+path)`, a `save`, the same `local` translation, and a `draw_path(path, nullptr, &stroke)` -- no fill, since a
+hollow run paints only its outline -- with the stroke `Paint` and a
 translated width (`stroke_width_dip * sqrt(|det(local)|)`), then `restore`.
 `ClipItem::texts` appends the same outlines -- positioned exactly as the fill would be -- to the clip
 path before `clip_path`.

@@ -228,7 +228,9 @@ class Canvas {
   virtual void concat(const Matrix& local_to_current) = 0;
 
   virtual void clip_path(const Path& region) = 0;      // 与当前剪切求交
-  virtual void draw_path(const Path& path, const Paint& fill, const Paint* stroke) = 0;
+  // 两半各自可选：null 的那一半不画，所以只描边的路径交一个空 fill，
+  // 不是一个透明 fill（否则每个 sink 都为什么都不画的东西开销一次）。
+  virtual void draw_path(const Path& path, const Paint* fill, const Paint* stroke) = 0;
   // 在当前矩阵下画，`dest` 是图像自己的矩形；镜像/旋转由调用方 concat 完成。
   virtual void draw_image(const Image& image, const Rect& dest, float opacity) = 0;
   // 逐字矩阵已由业务侧算好（位置、HScale、turn、sideways、DeltaY 全解掉了）。
