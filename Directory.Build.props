@@ -18,8 +18,8 @@
   on the older machine.
 
   This file is found by MSBuild walking up from the project it builds, so it reaches every vcxproj
-  CMake writes under the source tree and no project outside it. A build directory elsewhere --
-  `cmake -B %TEMP%\...`, say -- silently builds without the thunks for that reason alone.
+  CMake writes under the source tree and no project outside it. A build directory elsewhere, as in
+  `cmake -B %TEMP%\...`, silently builds without the thunks for that reason alone.
 -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.vcxproj'">
