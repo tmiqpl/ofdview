@@ -411,6 +411,55 @@ TEST(an_opacity_group_that_runs_past_the_list_still_closes) {
   CHECK(kinds[2] == RecordingCanvas::Kind::RestoreLayer);
 }
 
+TEST(a_group_nested_inside_a_group_closes_innermost_first) {
+  // OpacityGroup{0.5, 3} around OpacityGroup{0.25, 2} and two paths: the outer layer opens, the
+  // inner one opens inside it, both draws belong to both, and the inner layer is closed before the
+  // outer -- the stack a nested composite object is.
+  ofd::OpacityGroup outer{0.5f, 3};
+  ofd::OpacityGroup inner{0.25f, 2};
+  RecordingDevice device;
+  ofd::paint_page(page_of({outer, inner, filled_path(), filled_path()}), device,
+                  placement_of(0, 0, 1));
+
+  const std::vector<Kind> kinds = drawn_kinds(device);
+  REQUIRE(kinds.size() == 6);
+  CHECK(kinds[0] == Kind::SaveLayer);
+  CHECK(kinds[1] == Kind::SaveLayer);
+  CHECK(kinds[2] == Kind::DrawPath);
+  CHECK(kinds[3] == Kind::DrawPath);
+  CHECK(kinds[4] == Kind::RestoreLayer);
+  CHECK(kinds[5] == Kind::RestoreLayer);
+
+  const std::vector<const RecordingCanvas::Event*> layers = events_of(device, Kind::SaveLayer);
+  REQUIRE(layers.size() == 2);
+  CHECK(near(layers[0]->alpha, 0.5f, 1e-6f));
+  CHECK(near(layers[1]->alpha, 0.25f, 1e-6f));
+}
+
+TEST(a_group_closes_after_the_clip_it_holds_is_popped) {
+  // OpacityGroup{0.5, 3} around ClipItem, DrawPath, ClipPopItem: the clip's restore() comes before
+  // the group's restore_layer(), so the layer is not closed while a clip it pushed is still on it.
+  ofd::OpacityGroup group{0.5f, 3};
+  ofd::ClipItem clip;
+  clip.segs.push_back({PathSeg::Kind::MoveTo, {0.0f, 0.0f}});
+  clip.segs.push_back({PathSeg::Kind::LineTo, {10.0f, 0.0f}});
+  clip.segs.push_back({PathSeg::Kind::LineTo, {10.0f, 10.0f}});
+  clip.segs.push_back({PathSeg::Kind::Close, {}});
+
+  RecordingDevice device;
+  ofd::paint_page(page_of({group, clip, filled_path(), ofd::ClipPopItem{}}), device,
+                  placement_of(0, 0, 1));
+
+  const std::vector<Kind> kinds = drawn_kinds(device);
+  REQUIRE(kinds.size() == 6);
+  CHECK(kinds[0] == Kind::SaveLayer);
+  CHECK(kinds[1] == Kind::Save);  // the save the clip's pop restores
+  CHECK(kinds[2] == Kind::ClipPath);
+  CHECK(kinds[3] == Kind::DrawPath);
+  CHECK(kinds[4] == Kind::Restore);      // the clip, before the layer
+  CHECK(kinds[5] == Kind::RestoreLayer);
+}
+
 TEST(an_image_is_decoded_then_masked_then_drawn_under_its_matrix) {
   // ImageItem{image_index=0, mask_index=1} under a mirroring CTM: the picture is decoded, its mask
   // is decoded through the same cache, the two are combined, and only then does the canvas see the
@@ -745,6 +794,9 @@ TEST(a_gradient_item_becomes_a_shader_with_its_spread_rule) {
   ramp.extend = 1;
   const ofd::render::Shader shader = shader_of(ramp);
   CHECK(shader.kind == ofd::render::Shader::Kind::Radial);
+  // A sink that cannot build the ramp paints the item's own colour, which for a gradient is its
+  // first stop.
+  CHECK_EQ(shader.color, 0xFF0000FFu);
   REQUIRE(shader.stops.size() == 3);
   CHECK_EQ(shader.stops[0].bgra, 0xFF0000FFu);
   CHECK_EQ(shader.stops[1].bgra, 0xFF00FF00u);

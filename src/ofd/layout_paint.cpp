@@ -1,6 +1,7 @@
 #include "ofd/layout_internal.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -196,7 +197,10 @@ int append_paint(DisplayList& list, const Paint& paint, const BBox& boundary, fl
   for (const GradientStop& stop : source.stops) {
     Color color = stop.color;
     color.alpha *= alpha;
-    item.stops.push_back(GradientStopItem{stop.position, to_bgra(color)});
+    // A position that is not a number becomes 0 here, as the translator stores it, so the sort
+    // below compares finite positions and stays a strict weak ordering.
+    const float position = std::isfinite(stop.position) ? stop.position : 0.0f;
+    item.stops.push_back(GradientStopItem{position, to_bgra(color)});
   }
   // Both rasterisers want the stops in order, and neither takes the same position twice: the
   // last stop written at a position wins, which keeps the reading a document's own order gives.

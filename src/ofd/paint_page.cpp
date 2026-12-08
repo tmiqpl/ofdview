@@ -70,6 +70,9 @@ render::Shader shader_of(const DisplayList& list, int gradient, std::uint32_t so
   }
   shader.kind = ramp.kind == GradientItem::Kind::Radial ? render::Shader::Kind::Radial
                                                         : render::Shader::Kind::Axial;
+  // The paint's colour is the ramp's first stop, which is what a sink paints when it cannot build
+  // the ramp: the layout already sorted the stops, so `front()` is the colour the ramp starts at.
+  shader.color = ramp.stops.front().bgra;
   shader.stops.reserve(ramp.stops.size());
   for (const GradientStopItem& stop : ramp.stops) {
     // `std::clamp` passes a NaN through unchanged, and the sort below compares with `<`, which is

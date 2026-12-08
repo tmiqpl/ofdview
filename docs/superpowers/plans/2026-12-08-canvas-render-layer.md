@@ -140,10 +140,11 @@ Expected: build failure -- `render/canvas.hpp` does not exist.
 - [ ] **Step 3: Write `src/render/canvas.hpp` and `src/render/canvas.cpp`**
 
 Declare everything the Interfaces block lists. `Path::cubic_to(float x1,float y1,float x2,float y2,float x,float y)`
-stores the six numbers in `x[0..5]`; `close()` appends `Kind::Close`. `Matrix::operator*` returns
-`{a1*a2 + b1*c2, a1*b2 + b1*d2, c1*a2 + d1*c2, c1*b2 + d1*d2, e1*a2 + f1*c2 + e2, e1*b2 + f1*d2 + f2}`.
-Header keeps the type definitions and the `Canvas` declaration; `canvas.cpp` holds `Matrix`'s three
-methods and `Path`'s methods so the header stays readable.
+stores the six numbers in `x[0..5]`; `close()` appends `Kind::Close`. `Matrix::operator*` returns the
+column-vector product
+`{a1*a2 + c1*b2, b1*a2 + d1*b2, a1*c2 + c1*d2, b1*c2 + d1*d2, a1*e2 + c1*f2 + e1, b1*e2 + d1*f2 + f1}`,
+where rhs is applied first. Header keeps the type definitions and the `Canvas` declaration;
+`canvas.cpp` holds `Matrix`'s three methods and `Path`'s methods so the header stays readable.
 
 - [ ] **Step 4: Run the test to make sure it passes**
 
