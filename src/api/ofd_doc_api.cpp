@@ -344,6 +344,48 @@ ofd_status OFD_API ofd_doc_outline_info(const ofd_doc* doc, int index, ofd_outli
   return success();
 }
 
+ofd_status OFD_API ofd_doc_outline_action(const ofd_doc* doc, int index, ofd_action* out) {
+  DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  if (handle == nullptr || out == nullptr) {
+    return failure(OFD_E_INVALID_ARG, "no document, or no place to put the outline action");
+  }
+  const std::vector<ofd::OutlineEntry>& entries = handle->document->outline();
+  if (index < 0 || static_cast<std::size_t>(index) >= entries.size()) {
+    return failure(OFD_E_INVALID_ARG, "outline index out of range");
+  }
+  const ofd::OutlineEntry& entry = entries[static_cast<std::size_t>(index)];
+  switch (entry.dest_type) {
+    case ofd::DestType::Xyz:
+      out->dest_type = OFD_DEST_XYZ;
+      break;
+    case ofd::DestType::Fit:
+      out->dest_type = OFD_DEST_FIT;
+      break;
+    case ofd::DestType::FitH:
+      out->dest_type = OFD_DEST_FITH;
+      break;
+    case ofd::DestType::FitV:
+      out->dest_type = OFD_DEST_FITV;
+      break;
+    case ofd::DestType::FitR:
+      out->dest_type = OFD_DEST_FITR;
+      break;
+    case ofd::DestType::None:
+      out->dest_type = OFD_DEST_NONE;
+      break;
+  }
+  out->page_index = entry.page_index;
+  // The layer above the schema works in DIP; this API answers page geometry in points, like
+  // ofd_doc_page_size, so a host compares the destination with the page it just measured.
+  out->left = static_cast<double>(ofd::dip_to_pt(entry.left));
+  out->top = static_cast<double>(ofd::dip_to_pt(entry.top));
+  out->right = static_cast<double>(ofd::dip_to_pt(entry.right));
+  out->bottom = static_cast<double>(ofd::dip_to_pt(entry.bottom));
+  out->zoom = static_cast<double>(entry.zoom);
+  out->uri = entry.uri.c_str();
+  return success();
+}
+
 ofd_backend OFD_API ofd_doc_backend(const ofd_doc* doc) {
   DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
   if (handle == nullptr) {

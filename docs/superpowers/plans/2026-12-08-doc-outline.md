@@ -315,6 +315,30 @@ git add include/ofdview/ofd_doc.h src/doc/doc_core.hpp src/doc/doc_core.cpp src/
 git commit -m "feat(doc): answer a document's outline by index"
 ```
 
+### Task 2b: what activating an entry does
+
+**Files:**
+- Modify: `src/ofd/outline.hpp` (`DestType`, the destination fields on `OutlineEntry`),
+  `src/ofd/outline.cpp` (`apply_dest`/`apply_action`), `include/ofdview/ofd_doc.h` (`ofd_dest_type`,
+  `ofd_action`, `ofd_doc_outline_action`), `src/api/ofd_doc_api.cpp`, `src/api/ofdview.def`,
+  `tests/test_outline.cpp`, `README.md`, `README.zh-CN.md`
+
+**Interfaces:**
+- Produces: `ofd::DestType{None, Xyz, Fit, FitH, FitV, FitR}`; `OutlineEntry::dest_type`, `left`,
+  `top`, `right`, `bottom` (DIP, 0 when the document wrote none), `zoom` (0 = keep the reader's),
+  `uri`; and the exported `ofd_doc_outline_action(const ofd_doc*, int, ofd_action*)` filling
+  `ofd_action{dest_type, page_index, left, top, right, bottom, zoom, uri}` with the box in points.
+
+- [ ] **Step 1: Write the failing tests** -- one for the shared layer (each `Type`, an absent
+  coordinate reading as 0, an absent `Zoom` reading as 0, a `FitR` box, a `URI` action, an unknown
+  `Type`), one for the API (the same numbers in points, the failures, a heading).
+- [ ] **Step 2: Watch them fail** -- `ofd::DestType` does not exist.
+- [ ] **Step 3: Read `Dest@Type`/`Left`/`Top`/`Right`/`Bottom`/`Zoom` and `Action/URI` in
+  `apply_action`, converting millimetres with `mm_to_dip`; convert to points in the API with
+  `dip_to_pt`.** A `Goto` that names a bookmark follows the bookmark's own `Dest`.
+- [ ] **Step 4: Run the suite** (`ctest --test-dir build-x86 -C Debug --output-on-failure`).
+- [ ] **Step 5: Commit** -- `feat(doc): report what activating an outline entry does`.
+
 ### Task 3: the real sample, then the pull request
 
 **Files:** none committed (a throwaway test, then `docs/superpowers/` and the PR body)

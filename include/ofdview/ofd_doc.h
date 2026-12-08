@@ -178,6 +178,54 @@ int OFD_API ofd_doc_outline_count(const ofd_doc* doc);
 // and an index that is not an entry of this document's outline.
 ofd_status OFD_API ofd_doc_outline_info(const ofd_doc* doc, int index, ofd_outline_info* out);
 
+// How the target of a jump describes the part of the page to show (表54).
+//
+// A `Goto` names a page and, by this type, says which of its four coordinates place the view in it:
+// `OFD_DEST_XYZ` uses `left`, `top` and `zoom`; `OFD_DEST_FIT` frames the whole page;
+// `OFD_DEST_FITH` the page's width and only `top`; `OFD_DEST_FITV` its height and only `left`;
+// `OFD_DEST_FITR` the box the four coordinates make. `OFD_DEST_NONE` means the entry's action is
+// not a `Goto` at all -- it opens a URI, or the entry is a plain heading -- or that it names a type
+// this build does not know, in which case the page is still the page and only the box is unknown.
+typedef enum ofd_dest_type {
+  OFD_DEST_NONE = 0,
+  OFD_DEST_XYZ,
+  OFD_DEST_FIT,
+  OFD_DEST_FITH,
+  OFD_DEST_FITV,
+  OFD_DEST_FITR
+} ofd_dest_type;
+
+// What activating an outline entry does (CT_Action, 表51): either a jump inside this document, or
+// the URI the entry opens. `ofd_doc_outline_action()` fills it.
+//
+// A jump's box is in points -- 1/72 inch, the unit `ofd_doc_page_size` answers a page in -- taken
+// from the page's own space, so `left` and `top` are where the page's top-left corner moves to and
+// can be compared with the page's size as it is reported here. A coordinate the document did not
+// write is 0, which is what 表54 defaults it to; which of the four a `dest_type` gives meaning to
+// is 表54's business. `zoom` is 1.0 for 100%, and 0 -- the standard's "absent" -- means the view
+// keeps the zoom it has.
+//
+// `uri` is the address a `URI` action opens, in UTF-8, pointing at the document's own copy: valid
+// until the document is closed, and "" for every entry that does not open one.
+typedef struct ofd_action {
+  ofd_dest_type dest_type;
+  int page_index;
+  double left;
+  double top;
+  double right;
+  double bottom;
+  double zoom;
+  const char* uri;
+} ofd_action;
+
+// Reads what activating outline entry `index` does into *out: the page it jumps to and the box and
+// zoom it lands with, or the URI it opens. `page_index` is the same value ofd_doc_outline_info()
+// reports, -1 when the entry names no page of this document.
+//
+// Fails with OFD_E_INVALID_ARG, and writes nothing, for a null or closed document, a null `out`,
+// and an index that is not an entry of this document's outline.
+ofd_status OFD_API ofd_doc_outline_action(const ofd_doc* doc, int index, ofd_action* out);
+
 // The rasteriser this document's pages are drawn with: OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS,
 // never OFD_BACKEND_AUTO. A null handle has no document behind it and answers OFD_BACKEND_AUTO --
 // the answer of a query with nothing to report, not a signal -- and a handle that has been closed

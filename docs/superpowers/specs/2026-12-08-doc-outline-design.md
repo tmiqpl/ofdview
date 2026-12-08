@@ -15,14 +15,18 @@ So this is a plumbing problem with one real decision in it: what the C surface l
 
 - A host can walk the document's outline in document order and read, for each entry, its title,
   the page it points at, its parent, its child count and whether it starts expanded.
+- A host can read what activating an entry does: the jump's destination (表54's `Type`, its box and
+  its zoom) or the URI the entry opens.
 - Nothing is allocated by the caller and nothing leaks: reading the outline takes no handle and no
   close.
 - Failure is the API's existing shape: an `ofd_status` and the thread's last error.
 
 ## Non-goals
 
-- The destination's geometry (`Dest@Left/Top/Zoom`, `Type`). Deferred; see "Left out" below.
-- Non-`Goto` actions (URI, GotoA, Sound, Movie).
+- The actions a reader cannot follow from here: `GotoA` (an attachment), `Sound` and `Movie`. They
+  are recorded in the standard and nothing in this library opens an attachment or plays media.
+- `Action@Region`, the clickable area of a link on a page. An outline entry is activated from a
+  list, not from a region, and the page-object action model is a separate piece of work.
 - Reading outlines without a document (`Bookmarks` alone are not a tree).
 - The control (`ofdview.h`) -- it gets nothing; the earlier plan to retire it is on hold.
 
@@ -108,11 +112,39 @@ ofd_status OFD_API ofd_doc_outline_info(const ofd_doc* doc, int index, ofd_outli
 - The struct carries no `struct_size`: like `ofd_bitmap`, a later field becomes a function of its
   own rather than an extension of this one.
 
+and, for what activating an entry does (表17: `Actions` is "the action carried out when the entry is
+activated"), a second call rather than more fields on the first:
+
+```c
+typedef enum ofd_dest_type {
+  OFD_DEST_NONE = 0, OFD_DEST_XYZ, OFD_DEST_FIT, OFD_DEST_FITH, OFD_DEST_FITV, OFD_DEST_FITR
+} ofd_dest_type;
+
+typedef struct ofd_action {
+  ofd_dest_type dest_type;
+  int page_index;
+  double left, top, right, bottom;  /* points; 表54 defaults each to 0 */
+  double zoom;                      /* 1.0 is 100%; 0 = keep the reader's zoom */
+  const char* uri;                  /* "" unless the action opens one */
+} ofd_action;
+
+ofd_status OFD_API ofd_doc_outline_action(const ofd_doc* doc, int index, ofd_action* out);
+```
+
+Why the payload is reported with 表54's defaults instead of "written / not written" flags: the
+standard gives every coordinate the default 0 and gives `Zoom` the meaning "keep the current zoom"
+when it is 0 or absent, so an attribute the document left out and one it wrote as 0 mean the same
+thing. `Dest@Type` is what says which of the four coordinates matter.
+
+Units: the document writes the box in millimetres, the layer above the schema works in DIP, and
+this API answers page geometry in points (`ofd_doc_page_size`), so the box is converted on the way
+out -- `ofd/units.hpp` already carries both factors.
+
 ## Left out, and why
 
-- **`Dest` geometry.** Nothing in the library consumes it, and reporting it drags in a unit
-  decision (the document writes millimetres where `ofd_doc_page_size` answers points) plus a way to
-  say "this one has no `Top`". A separate issue, once a host asks for it.
+- **`Count`.** 表17 calls it "a reference value for the number of leaf nodes under this node; the
+  children that actually appear govern", so `child_count` is counted from the tree and `Count` is
+  not read at all.
 - **`VPreferences/PageMode=UseOutlines`.** It says a reader should open with the outline showing --
   a UI decision a headless API does not make.
 
@@ -124,5 +156,8 @@ ofd_status OFD_API ofd_doc_outline_info(const ofd_doc* doc, int index, ofd_outli
 - The two exported functions through `ofd_doc_open_memory`: count, order, `parent`/`child_count`
   reconstructing the tree, null and closed-document and out-of-range answers, and a title pointer
   that is `""` rather than null.
+- The action: each `Dest@Type`, a box with an attribute missing (表54's 0), a `Zoom` absent (0), a
+  `FitR` box, a `URI` action, a `Type` this build does not know, and the points the API answers
+  millimetres in.
 - The real sample (`电子文件存储格式标准(带书签).ofd`, 110 entries, 4 levels) checked by hand
   against the implementation, not committed: tests do not read files from outside the repo.
