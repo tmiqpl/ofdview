@@ -196,8 +196,8 @@ struct ViewCore {
   void relayout();
 
   // One page laid out, from the document's cache when it is there, with the page's report raised
-  // the once it is laid out. The reference is valid until the next call. Throws PackageError when
-  // the page cannot be read.
+  // once -- when this call is what laid it out. The reference is valid until the next call. Throws
+  // PackageError when the page cannot be read.
   const ofd::DisplayList& page_list(int index);
 
   // One page rasterised offscreen through the backend the control paints with, at the control's

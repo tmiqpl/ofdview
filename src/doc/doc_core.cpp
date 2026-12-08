@@ -161,18 +161,19 @@ void DocCore::page_box_dip(int index0, float* width_dip, float* height_dip) cons
   if (index0 < 0 || index0 >= page_count()) {
     throw std::out_of_range("page index out of range");
   }
-  if (const CachedPage* const cached = cached_page(index0)) {
-    if (cached->list.width_dip > 0.0f && cached->list.height_dip > 0.0f) {
-      *width_dip = cached->list.width_dip;
-      *height_dip = cached->list.height_dip;
-      return;
-    }
-  }
-  // The declared box until the page has been measured: a fit or a page offset that read through a
-  // layout would make opening a long document lay all of it out.
+  // The box the page's own content declares beats the one Document.xml does, dimension by
+  // dimension: it is the box the paint fills, so a fit or a page offset measured against the other
+  // one would disagree with what the client shows. A dimension the content did not measure falls
+  // back to the declared one -- the declared box until the page is laid out at all, because a fit
+  // that read through a layout would make opening a long document lay all of it out.
   const PageInfo& page = package_.pages()[static_cast<std::size_t>(index0)];
-  *width_dip = mm_to_dip(page.width_mm);
-  *height_dip = mm_to_dip(page.height_mm);
+  const float declared_width = mm_to_dip(page.width_mm);
+  const float declared_height = mm_to_dip(page.height_mm);
+  const CachedPage* const cached = cached_page(index0);
+  const bool measured = cached != nullptr && cached->list.width_dip > 0.0f &&
+                        cached->list.height_dip > 0.0f;
+  *width_dip = measured ? cached->list.width_dip : declared_width;
+  *height_dip = measured ? cached->list.height_dip : declared_height;
 }
 
 bool DocCore::holds_layout(int index0) const noexcept { return cached_page(index0) != nullptr; }

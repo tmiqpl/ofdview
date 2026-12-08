@@ -291,7 +291,9 @@ ofd_status OFD_API ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc
   return guard(OFD_E_OPEN_FAILED, [bytes, length, out] {
     const auto* const first = static_cast<const std::byte*>(bytes);
     return open_document(
-        [first, length] { return DocCore::open_memory(std::vector<std::byte>(first, first + length)); },
+        [first, length] {
+          return DocCore::open_memory(std::vector<std::byte>(first, first + length));
+        },
         out);
   });
 }
