@@ -174,8 +174,9 @@ git commit -m "feat(render): a platform-free canvas interface and a value-semant
   `advance(float em_dip, uint16_t) const -> float`, `glyph_outline(float em_dip, uint16_t, Path&) const`); `FontLibrary` (`from_memory(span<const byte>,
   string_view name, size_t index) -> const Typeface*`, `match(const FontRequest&) -> const Typeface*`,
   `fallback_for(uint32_t codepoint, const FontRequest&) -> const Typeface*`,
-  `embedded(std::size_t index) const -> const Typeface*` (the face registered for a
-  `DisplayList::embedded_fonts` position, nullptr when the library holds nothing there),
+  `embedded(std::size_t index, const FontRequest&) const -> const Typeface*` (the face registered
+  for a `DisplayList::embedded_fonts` position, resolved with the run's own weight and italic so a
+  subset without an italic face is slanted as DirectWrite would, nullptr when nothing is there),
   `reset()`).
 - Produces `ofd::render::DecodeOptions{key_near_white}`; `Image` (`width()`, `height()`); `Images`
   (`decode(string_view id, span<const byte>, DecodeOptions) -> const Image*`,
@@ -510,7 +511,8 @@ placement is the composition the two renderers write out today, in one place:
 
 ```cpp
 // pen += advances[g]; origin = (run.origin_x + pen_before + offsets_x[g],
-//                              run.origin_y - offsets_y[g] - (sideways ? em_dip : 0));
+//                              run.origin_y + offsets_y[g] - (sideways ? em_dip : 0));
+// offsets_y_dip is downward, so it is added: a DeltaY row sits below the run's origin.
 // placement = translate(origin) * rotate(turn in degrees) * scale(hscale, 1) * run.transform
 const render::Matrix local = translate(origin)
                            * rotate_deg(item.turn)

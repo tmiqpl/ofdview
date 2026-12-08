@@ -341,7 +341,7 @@ class FontLibrary {
                                 std::size_t index) = 0;
   // 嵌字体已经登记时，按它在 DisplayList::embedded_fonts 里的位置取回那个 face（没有就是 nullptr）。
   // 用 glyph_ids 直接寻址的 run 必须画在它指的那个文件上，所以取形只问这个，不问 match。
-  virtual const Typeface* embedded(std::size_t index) const = 0;
+  virtual const Typeface* embedded(std::size_t index, const FontRequest& request) const = 0;
   // 系统 family 精确匹配，找不到给 nullptr（不猜、不回落）。
   virtual Typeface* match(std::string_view family, bool bold, bool italic, int weight,
                           bool serif, bool fixed_width) = 0;
