@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -110,14 +111,28 @@ std::uint32_t pixel_of(const ofd::doc::Surface& surface, int x, int y) {
   return word;
 }
 
-// The backend request every case that does not care about the rasteriser makes: whatever the
-// machine can make, Direct2D first.
-ofd::doc::BackendRequest any_backend() {
-  ofd::doc::BackendRequest request;
-  request.kind = ofd::render::BackendKind::Direct2D;
-  request.allow_fallback = true;
-  return request;
+// The rasteriser these cases draw through: the one this run's OFDVIEW_BACKEND names, made once for
+// the suite. A document has no backend of its own, so the drawing half brings one -- what the C
+// API's document handle does, and what a host of the model would do.
+ofd::render::Backend& test_backend() {
+  static std::unique_ptr<ofd::render::Backend> backend = [] {
+    const ofd::render::BackendChoice choice = ofd::render::choose_backend(OFD_BACKEND_AUTO);
+    std::string error;
+    return ofd::render::create(choice.kind, choice.allow_fallback, &error);
+  }();
+  return *backend;
 }
+
+// Refuses every rasteriser for as long as it exists, and clears the probe however the test ends:
+// a probe left in place would make every later create() in the run fail.
+struct ProbeRefusal {
+  ProbeRefusal() {
+    ofd::render::set_backend_probe_for_testing(+[](ofd::render::BackendKind) { return false; });
+  }
+  ProbeRefusal(const ProbeRefusal&) = delete;
+  ProbeRefusal& operator=(const ProbeRefusal&) = delete;
+  ~ProbeRefusal() { ofd::render::set_backend_probe_for_testing(nullptr); }
+};
 
 }  // namespace
 
@@ -143,7 +158,7 @@ TEST(doc_page_size_is_points) {
   // pdfium's unit: a 210 x 297 mm page is 595.28 x 841.89 points.
   const std::vector<std::byte> bytes = page_ofd("0 0 210 297", "0 0 210 297", "");
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes), any_backend());
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
   REQUIRE(document != nullptr);
   CHECK_EQ(document->page_count(), 1);
 
@@ -159,7 +174,7 @@ TEST(doc_page_size_reads_the_page_box_not_the_document_page_area) {
   // Document.xml's PageArea says 210 x 297, the page says 100 x 50.
   const std::vector<std::byte> bytes = page_ofd("0 0 210 297", "0 0 100 50", "");
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes), any_backend());
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
   REQUIRE(document != nullptr);
 
   double width_pt = 0.0;
@@ -171,10 +186,9 @@ TEST(doc_page_size_reads_the_page_box_not_the_document_page_area) {
 
 TEST(doc_open_distinguishes_an_unreadable_file_from_a_bad_package) {
   CHECK(ofd::test::throws<ofd::doc::DocOpenError>(
-      [] { ofd::doc::DocCore::open_path(L"no such file.ofd", any_backend()); }));
+      [] { ofd::doc::DocCore::open_path(L"no such file.ofd"); }));
   CHECK(ofd::test::throws<ofd::PackageError>([] {
-    ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(ofd::test::as_bytes("nope")),
-                                  any_backend());
+    ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(ofd::test::as_bytes("nope")));
   }));
 }
 
@@ -191,11 +205,9 @@ TEST(doc_open_reads_a_file) {
   }
 
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_path(file.wstring(), any_backend());
+      ofd::doc::DocCore::open_path(file.wstring());
   REQUIRE(document != nullptr);
   CHECK_EQ(document->page_count(), 1);
-  CHECK(document->backend_kind() == ofd::render::BackendKind::Direct2D ||
-        document->backend_kind() == ofd::render::BackendKind::GdiPlus);
   std::error_code ignored;
   std::filesystem::remove(file, ignored);
 }
@@ -207,13 +219,18 @@ void check_translucent_composite(ofd::render::BackendKind kind) {
       <ofd:PathObject ID="3" Boundary="0 0 60 50" Fill="true" FillColor="0 0 0" Stroke="false" Data="M 0 0 L 60 0 L 60 50 L 0 50 C"/>
       <ofd:PathObject ID="4" Boundary="30 0 60 50" Fill="true" FillColor="0 0 0" Stroke="false" Data="M 0 0 L 60 0 L 60 50 L 0 50 C"/>
     </ofd:CompositeObject></ofd:Layer>)");
-  auto document = ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes), {kind, false});
+  auto document = ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
   REQUIRE(document != nullptr);
+  // A document has no rasteriser of its own: the caller brings the one the page is drawn with.
+  std::string open_error;
+  std::unique_ptr<ofd::render::Backend> backend =
+      ofd::render::create(kind, false, &open_error);
+  REQUIRE(backend != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
   OwnedSurface surface = make_surface(100, 50, 0);
   std::string error;
-  REQUIRE(ofd::doc::render_surface(*document, page, surface.view, 0, 0, 100, 50, 0, &error) ==
-          ofd::doc::RenderResult::Drawn);
+  REQUIRE(ofd::doc::render_surface(*backend, *document, page, surface.view, 0, 0, 100, 50, 0,
+                                   &error) == ofd::doc::RenderResult::Drawn);
   // The two black paths form one 40%-opaque group, including where they overlap.
   CHECK_EQ(pixel_of(surface.view, 15, 25), 0xFF999999u);
   CHECK_EQ(pixel_of(surface.view, 45, 25), 0xFF999999u);
@@ -232,13 +249,13 @@ TEST_REQUIRES_BACKEND(GdiPlus, doc_translucent_composite_gdiplus) {
 TEST(doc_render_draws_the_ink_and_the_paper_and_nothing_beyond_the_box) {
   const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes), any_backend());
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
   REQUIRE(document != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
 
   OwnedSurface owned = make_surface(128, 128, 0);
   std::string error;
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, owned.view, 0, 0, 100, 50, 0, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, owned.view, 0, 0, 100, 50, 0, &error));
   CHECK_EQ(error, std::string());
 
   // 100 x 50 mm at a 100 x 50 pixel box is one pixel per millimetre: the left half is the ink,
@@ -253,7 +270,7 @@ TEST(doc_render_draws_the_ink_and_the_paper_and_nothing_beyond_the_box) {
 TEST(doc_render_respects_a_padded_stride_and_the_box_origin) {
   const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes), any_backend());
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
   REQUIRE(document != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
 
@@ -261,7 +278,7 @@ TEST(doc_render_respects_a_padded_stride_and_the_box_origin) {
   // box's left 10 columns.
   OwnedSurface owned = make_surface(64, 64, 16);
   std::string error;
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, owned.view, 10, 7, 20, 10, 0, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, owned.view, 10, 7, 20, 10, 0, &error));
 
   // The box's columns 0-9 are the page's left half -- the ink -- and 10-19 its paper.
   CHECK_EQ(pixel_of(owned.view, 10, 7), kInk);
@@ -290,7 +307,7 @@ TEST(doc_render_respects_a_padded_stride_and_the_box_origin) {
 TEST(doc_render_clips_a_box_that_runs_off_the_surface) {
   const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes), any_backend());
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
   REQUIRE(document != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
 
@@ -298,7 +315,7 @@ TEST(doc_render_clips_a_box_that_runs_off_the_surface) {
   std::string error;
   // A box 100 x 50 pixels at (-20, -10): its top-left corner is off the surface, and what fits is
   // drawn. Source (20, 10) lands on the surface's (0, 0) and is ink; source (65, 40) is paper.
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, owned.view, -20, -10, 100, 50, 0, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, owned.view, -20, -10, 100, 50, 0, &error));
   CHECK_EQ(pixel_of(owned.view, 0, 0), kInk);
   CHECK_EQ(pixel_of(owned.view, 10, 0), kInk);
   // Destination (29, 0) is source (49, 10): still the page's left half, and ink.
@@ -312,14 +329,14 @@ TEST(doc_render_clips_a_box_that_runs_off_the_surface) {
 TEST(doc_render_refuses_a_box_with_no_size) {
   const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes), any_backend());
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
   REQUIRE(document != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
 
   OwnedSurface owned = make_surface(16, 16, 0);
   std::string error;
   CHECK(ofd::doc::RenderResult::InvalidArgument ==
-        ofd::doc::render_surface(*document, page, owned.view, 0, 0, 0, 10, 0, &error));
+        ofd::doc::render_surface(test_backend(), *document, page, owned.view, 0, 0, 0, 10, 0, &error));
   CHECK_EQ(error, std::string("the box has no area"));
   CHECK_EQ(pixel_of(owned.view, 0, 0), kSentinel);
 }
@@ -329,25 +346,25 @@ TEST(doc_render_rotates_clockwise_by_a_quarter) {
   // rotated fit. The ink was the page's left half and is now the top half of the box.
   const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes), any_backend());
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
   REQUIRE(document != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
 
   OwnedSurface owned = make_surface(64, 128, 0);
   std::string error;
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, owned.view, 0, 0, 50, 100, 90, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, owned.view, 0, 0, 50, 100, 90, &error));
   CHECK_EQ(pixel_of(owned.view, 25, 10), kInk);
   CHECK_EQ(pixel_of(owned.view, 25, 90), kPaper);
   CHECK_EQ(pixel_of(owned.view, 55, 50), kSentinel);
 
   // A half turn puts the ink on the right and a three-quarter turn on the bottom.
   OwnedSurface half = make_surface(128, 64, 0);
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, half.view, 0, 0, 100, 50, 180, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, half.view, 0, 0, 100, 50, 180, &error));
   CHECK_EQ(pixel_of(half.view, 25, 25), kPaper);
   CHECK_EQ(pixel_of(half.view, 75, 25), kInk);
 
   OwnedSurface three_quarters = make_surface(64, 128, 0);
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, three_quarters.view, 0, 0, 50, 100, 270, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, three_quarters.view, 0, 0, 50, 100, 270, &error));
   CHECK_EQ(pixel_of(three_quarters.view, 25, 10), kPaper);
   CHECK_EQ(pixel_of(three_quarters.view, 25, 90), kInk);
 }
@@ -355,14 +372,14 @@ TEST(doc_render_rotates_clockwise_by_a_quarter) {
 TEST(doc_render_refuses_a_rotation_that_is_not_a_quarter) {
   const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes), any_backend());
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
   REQUIRE(document != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
 
   OwnedSurface owned = make_surface(32, 32, 0);
   std::string error;
   CHECK(ofd::doc::RenderResult::InvalidArgument ==
-        ofd::doc::render_surface(*document, page, owned.view, 0, 0, 32, 32, 45, &error));
+        ofd::doc::render_surface(test_backend(), *document, page, owned.view, 0, 0, 32, 32, 45, &error));
   CHECK_EQ(error, std::string("rotate must be 0, 90, 180 or 270"));
   CHECK_EQ(pixel_of(owned.view, 0, 0), kSentinel);
 }
@@ -393,23 +410,25 @@ TEST(doc_render_matches_the_control_export) {
   ofd_bitmap exported{};
   REQUIRE(ofd_view_render_to_bitmap(view, 0, 1.0f, &exported) == OFD_OK);
 
-  // The document is opened with the backend the control actually got, and no fallback: the two
-  // backends do not agree with each other, so comparing across them would test nothing.
-  ofd::doc::BackendRequest same_backend;
-  same_backend.kind = ofd_view_backend(view) == OFD_BACKEND_GDIPLUS
-                          ? ofd::render::BackendKind::GdiPlus
-                          : ofd::render::BackendKind::Direct2D;
-  same_backend.allow_fallback = false;
-  std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_path(file.wstring(), same_backend);
+  // The page is drawn with the backend the control actually got, and no fallback: the two backends
+  // do not agree with each other, so comparing across them would test nothing.
+  const ofd::render::BackendKind same_kind = ofd_view_backend(view) == OFD_BACKEND_GDIPLUS
+                                                 ? ofd::render::BackendKind::GdiPlus
+                                                 : ofd::render::BackendKind::Direct2D;
+  std::string backend_error;
+  std::unique_ptr<ofd::render::Backend> backend =
+      ofd::render::create(same_kind, false, &backend_error);
+  REQUIRE(backend != nullptr);
+  CHECK(backend->kind() == same_kind);
+  std::unique_ptr<ofd::doc::DocCore> document = ofd::doc::DocCore::open_path(file.wstring());
   REQUIRE(document != nullptr);
-  CHECK(document->backend_kind() == same_backend.kind);
   ofd::doc::PageCore page{document.get(), 0};
   page.list = document->page_list(0, &page.report);
   OwnedSurface owned =
       make_surface(static_cast<int>(exported.width), static_cast<int>(exported.height), 0);
   std::string error;
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(*document, page, owned.view, 0, 0,
+  REQUIRE(ofd::doc::RenderResult::Drawn ==
+          ofd::doc::render_surface(*backend, *document, page, owned.view, 0, 0,
                                    static_cast<int>(exported.width),
                                    static_cast<int>(exported.height), 0, &error));
 
@@ -776,8 +795,8 @@ TEST(doc_page_handle_holds_its_own_layout) {
   // A page handle is opened once and drawn many times: what it holds is that page's layout, whatever
   // else the document lays out in between -- four pages, one more than the document keeps.
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(ofd::test::make_minimal_ofd(4, 100.0f, 50.0f)),
-                                    any_backend());
+      ofd::doc::DocCore::open_memory(
+          ofd::test::copy_bytes(ofd::test::make_minimal_ofd(4, 100.0f, 50.0f)));
   REQUIRE(document != nullptr);
   CHECK_EQ(document->page_count(), 4);
 
@@ -794,7 +813,7 @@ TEST(doc_page_handle_holds_its_own_layout) {
   for (const ofd::doc::PageCore& page : pages) {
     for (int render = 0; render < 3; ++render) {
       REQUIRE(ofd::doc::RenderResult::Drawn ==
-              ofd::doc::render_surface(*document, page, owned.view, 0, 0, 100, 50, 0, &error));
+              ofd::doc::render_surface(test_backend(), *document, page, owned.view, 0, 0, 100, 50, 0, &error));
     }
   }
   // Twelve renders later, still four layouts: the document's cache is not what a handle draws from.
@@ -886,5 +905,39 @@ TEST(doc_api_page_report_names_a_system_font_fallback) {
 
   ofd_page_close(page);
   ofd_doc_close(document);
+  ofd_shutdown();
+}
+
+TEST(doc_model_lays_pages_out_without_a_rasteriser) {
+  // Layout is the model's and drawing is not: a machine that can make neither backend still parses
+  // a package and lays a page out.
+  const ProbeRefusal refusal;
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+  std::unique_ptr<ofd::doc::DocCore> document =
+      ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
+  REQUIRE(document != nullptr);
+  REQUIRE(document->page_count() == 1);
+  const ofd::DisplayList& list = document->page_list(0);
+  CHECK(list.width_dip > 0.0f);
+  CHECK(list.height_dip > 0.0f);
+  CHECK(!list.items.empty());
+}
+
+TEST(doc_open_refuses_without_a_rasteriser_after_the_parse) {
+  // A document handle owns the rasteriser, so a machine with neither backend has documents that
+  // cannot be opened -- with the package's own failure still first, so a bad file is not reported
+  // as a missing rasteriser.
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  const ProbeRefusal refusal;
+
+  const std::span<const std::byte> garbage = ofd::test::as_bytes("nope");
+  ofd_doc* document = nullptr;
+  CHECK_EQ(ofd_doc_open_memory(garbage.data(), garbage.size(), &document), OFD_E_PARSE_FAILED);
+  CHECK(document == nullptr);
+
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", "");
+  CHECK_EQ(ofd_doc_open_memory(bytes.data(), bytes.size(), &document),
+           OFD_E_BACKEND_UNAVAILABLE);
+  CHECK(document == nullptr);
   ofd_shutdown();
 }

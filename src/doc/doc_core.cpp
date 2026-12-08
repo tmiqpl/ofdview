@@ -125,12 +125,10 @@ void copy_into(const render::Bitmap& page, const Surface& surface, int left, int
 
 }  // namespace
 
-DocCore::DocCore(Package package, ResourceSet resources, SealSet seals,
-                 std::unique_ptr<render::Backend> backend)
+DocCore::DocCore(Package package, ResourceSet resources, SealSet seals)
     : package_(std::move(package)),
       resources_(std::move(resources)),
       seals_(std::move(seals)),
-      backend_(std::move(backend)),
       // The outline is the document's own data, read once: it names pages by `Page@ID`, which the
       // package resolves here rather than per call, and nothing about it changes while the document
       // is open. Built after `package_` because that is what it reads.
@@ -142,33 +140,22 @@ const ofd_outline_info* DocCore::outline_at(int index) const noexcept {
 
 DocCore::~DocCore() = default;
 
-std::unique_ptr<DocCore> DocCore::open_path(const std::wstring& path,
-                                            const BackendRequest& request) {
-  return open_memory(read_document(path), request);
+std::unique_ptr<DocCore> DocCore::open_path(const std::wstring& path) {
+  return open_memory(read_document(path));
 }
 
-std::unique_ptr<DocCore> DocCore::open_memory(std::vector<std::byte> bytes,
-                                             const BackendRequest& request) {
+std::unique_ptr<DocCore> DocCore::open_memory(std::vector<std::byte> bytes) {
   Package package = Package::open_bytes(std::move(bytes));
   ResourceSet resources = load_resources(package);
   SealSet seals = load_seals(package);
-  // After the package, so a document that is not a package fails for that reason rather than for a
-  // rasteriser it would never have drawn with. The backend is made before the document is handed
-  // out: a machine with neither rasteriser has no document to give, and saying so now is the same
-  // answer the control gives when it cannot be created.
-  std::string error;
-  std::unique_ptr<render::Backend> backend =
-      render::create(request.kind, request.allow_fallback, &error);
-  if (backend == nullptr) {
-    throw BackendUnavailable(error.empty() ? "no graphics backend is available" : error);
-  }
+  // Nothing is made here that a package does not need: no rasteriser, so a machine that cannot make
+  // either backend still has documents that parse and lay out. The handle that hands the document
+  // out is what makes the backend, and reports that failure in its own place.
   return std::unique_ptr<DocCore>(
-      new DocCore(std::move(package), std::move(resources), std::move(seals), std::move(backend)));
+      new DocCore(std::move(package), std::move(resources), std::move(seals)));
 }
 
 int DocCore::page_count() const noexcept { return static_cast<int>(package_.pages().size()); }
-
-render::BackendKind DocCore::backend_kind() const noexcept { return backend_->kind(); }
 
 const DocCore::CachedPage* DocCore::cached_page(int index0) const noexcept {
   for (const CachedPage& cached : cache_) {
@@ -230,9 +217,9 @@ void DocCore::page_size_pt(int index0, double* width_pt, double* height_pt) {
   }
 }
 
-RenderResult render_surface(DocCore& document, const PageCore& page, const Surface& surface,
-                            int left, int top, int width, int height, int rotate,
-                            std::string* error) {
+RenderResult render_surface(render::Backend& backend, DocCore& document, const PageCore& page,
+                            const Surface& surface, int left, int top, int width, int height,
+                            int rotate, std::string* error) {
   const auto fail = [error](std::string why) {
     if (error != nullptr) {
       *error = std::move(why);
@@ -291,7 +278,7 @@ RenderResult render_surface(DocCore& document, const PageCore& page, const Surfa
 
   render::Bitmap bitmap;
   std::string reason;
-  if (!document.backend().render_page(list, scale_dip, dpi, &bitmap, &reason)) {
+  if (!backend.render_page(list, scale_dip, dpi, &bitmap, &reason)) {
     if (error != nullptr) {
       *error = reason.empty() ? "the page could not be rendered" : reason;
     }
