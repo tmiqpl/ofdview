@@ -625,6 +625,14 @@ These are deliberate for this version, not gaps to be discovered later:
   element that is a problem. A compatibility spelling (a comma in an array, `DrawParamID`, `Data`,
   an attribute colour, `ZOrder="Body"`) is not a problem and is not reported that way: it carries a
   `Legacy` diagnostic instead, which the page report does not count or name.
+- Another rasteriser is a sink and nothing more, which is what the render layer was rewritten to
+  cost: it implements the three interfaces in `src/render/` -- `Canvas`, `FontLibrary` and
+  `Images` -- and, when it has a window of its own to present to, a `Backend` and a device. Every
+  piece of OFD vocabulary is resolved for it by `src/ofd/paint_page.cpp`, which is the only place a
+  display list is read; the rule and the `CMakeLists.txt` check that enforces it are written at the
+  top of `src/render/canvas.hpp`. Nothing beyond those interfaces exists here, and PDF output,
+  printing, Skia and Cairo are reserved, not built: each would be a sink, and each is a separate
+  piece of work rather than a hook to be turned on.
 
 ## Layout
 
@@ -654,7 +662,7 @@ TEST(my_case) {
 }
 ```
 
-A case that asserts on Direct2D's own render target or font provider -- things the `Backend`
+A case that asserts on Direct2D's own render target or font library -- things the `Backend`
 interface deliberately does not expose -- is declared with `TEST_REQUIRES_BACKEND(Direct2D, name)`
 instead: it runs in the Direct2D entry and is skipped, and counted, in the GDI+ one. Everything
 else runs under both, so a new case should reach the control through the `Backend` interface unless

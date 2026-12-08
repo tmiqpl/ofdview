@@ -36,11 +36,13 @@ as `Background`.
 ## A masked layer per rectangular clip (2026-12-07) -- open
 
 `D2dCanvas::clip_path` in `src/render/d2d_canvas.cpp` implements every clip as a layer masked by
-the item's geometry: a mask the size of the page and a composite, per clip. (`push_clip` in
+the item's geometry: `PushLayer` with the region's contours as its geometric mask, so the driver
+makes a layer surface the size of the render target -- and a composite -- per clip. (`push_clip` in
 `src/ofd/paint_page.cpp` only decides the region and hands it on as one `save()` and one
-`clip_path()`; the sink owns the mask.) A `Boundary` is always a rectangle
-(`clip_item` builds four corners and a `Close`), so Direct2D's `PushAxisAlignedClip` -- no mask, no
-intermediate surface -- would make the same cut for the overwhelming majority of clips.
+`clip_path()`; the sink owns the mask.) A `Boundary` is always a rectangle (`clip_item` in
+`src/ofd/layout_paint.cpp` builds four corners and a `Close`), so Direct2D's `PushAxisAlignedClip`
+-- no mask, no intermediate surface -- would make the same cut for the overwhelming majority of
+clips.
 
 The layout no longer pushes a clip that covers the page (`covers_page` in
 `src/ofd/layout_composite.cpp`, pinned by `tests/test_layout_geometry.cpp`), which is what made
@@ -66,23 +68,31 @@ paths agreeing on one scale first. The canvas render layer left it exactly there
 a masked layer, and neither the test nor the implementation changed.
 
 
-## A layer bitmap per translucent group (2026-12-08) -- open
+## A layer surface per translucent group (2026-12-08) -- open
 
-`draw_group` in `src/render/gdiplus/gdiplus_renderer.cpp` gives every translucent `CompositeObject` a
-layer of its own: a `PixelFormat32bppPARGB` bitmap, cleared, drawn into, then blended back over the
-page through a colour matrix. Its size is the visible clip, which is the whole client area, so a group
-costs `W x H x 4` bytes -- 8 MB on a 1080p window, 33 MB on a 4K one, 132 MB on that 4K window at
-200% -- allocated, cleared and blended on every repaint, times the nesting depth, and nothing caps
-how many groups a document may carry. Direct2D pays its own version of it, a layer per group, which is
-the cost the section above already describes for clips; the difference is that the driver, not our
-allocator, chooses that surface.
+`GdiPlusCanvas::save_layer` in `src/render/gdiplus/gdiplus_canvas.cpp` gives every translucent
+`CompositeObject` a surface of its own: a `PixelFormat32bppPARGB` bitmap, cleared, drawn into, then
+blended back over the page through a colour matrix. The surfaces are pooled per nesting depth --
+`layer_surface` keeps one per depth of the canvas it belongs to and clears it before every use --
+so a frame with a hundred groups at one depth allocates one surface, not a hundred. What is left is
+their size, and the fact that the pool is a frame's.
 
-The smallest fix: one scratch bitmap per renderer, sized to the surface and reused by every group at
-the outermost depth, with a stack of them for nested groups; or size each to the group's own ink
-bounds, which the display list does not record yet. Either way the allocation stays able to fail: the
-`cannot allocate opacity layer` throw leaves the page undrawn and reports a generic failure (caught in
+A canvas is one frame's (the backend makes one per `begin_frame`), so its pool is too: every
+repaint allocates the surfaces again however many groups the page has, and clearing one is
+`W x H x 4` bytes of write. And the size is the group's visible clip, which at 100% is the whole
+client area: 8 MB on a 1080p window, 33 MB on a 4K one, 132 MB on that 4K window at 200%, per depth
+-- within one frame the surface only grows (`layer_surface` widens and heightens through `max`),
+and the nesting depth is the document's to choose.
+
+The smallest fix is to size each surface to the group's own ink bounds rather than to the clip,
+which the display list does not record yet; a pool that outlived the frame, or one the backend kept,
+would take the per-repaint allocation away as well.
+
+That allocation stays able to fail as it does now: `save_layer` throws `RenderError` when the
+surface cannot be made, which leaves the page undrawn and reports a generic failure (caught in
 `src/render/gdiplus/gdiplus_backend.cpp`) rather than falling back to the opaque group this backend
-drew before the change.
+drew before the change. Direct2D pays its own version of the same cost -- a layer surface per clip
+and per group, with the driver choosing that surface.
 
 
 ## Windows XP needs an image path that does not want WIC (2026-12-07) -- open
@@ -100,7 +110,7 @@ The smallest fix is two paths, and neither needs new code in a format:
 
 - Decoding: `src/render/gdiplus/gdiplus_images.cpp` already decodes with `GdipLoadImageFromStream`
   over a memory stream -- GDI+ 1.0 carries its own PNG, JPEG, BMP, GIF and TIFF codecs and Windows
-  XP ships it -- so the GDI+ backend needs no WIC at all. Only `src/render/image_cache.cpp`, the
+  XP ships it -- so the GDI+ backend needs no WIC at all. Only `src/render/d2d_images.cpp`, the
   Direct2D backend's, does. A picture on XP therefore wants the GDI+ backend, which is what
   OFD_BACKEND_AUTO already falls back to when Direct2D cannot be made.
 - Encoding: `include/ofdview/ofdview.hpp`'s `render_to_png` opens `CLSID_WICImagingFactory` itself

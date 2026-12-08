@@ -11,6 +11,13 @@
 // it is why this file includes no Windows header, no display list and no other render header: the
 // only thing it borrows is the pen's two enums, which the content model and the display list
 // already share (ofd/types.hpp).
+//
+// The rule this file and the two beside it make: a sink implements Canvas, FontLibrary (fonts.hpp)
+// and Images (images.hpp), and nothing OFD-shaped. src/ofd/paint_page.cpp is the only place a
+// DisplayList is read -- it resolves the document's vocabulary into the calls above and hands them
+// to whatever device a backend made -- and CMakeLists.txt checks the boundary at configure time: a
+// file under src/render/ that names the display list, or any of the OFD words the translator owns,
+// stops the build and says which file and which word.
 
 #include <cstdint>
 #include <span>
