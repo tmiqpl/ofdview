@@ -324,16 +324,14 @@ git commit -m "feat(ofd): one business-side translator from a display list to ca
 
 **Files:**
 - Modify: `src/ofd/paint_page.cpp` (image and gradient branches)
-- Modify: `src/render/gradient_raster.hpp`, `src/render/gradient_raster.cpp` (take `const Shader&`
-  instead of `const GradientItem&`)
-- Modify: `tests/test_gradient_raster.cpp` (rename the type it builds, keep every assertion)
 - Modify: `tests/test_paint_page.cpp` (new cases), `tests/fake_device.hpp` (a recording `Images`)
 
 **Interfaces:**
 - Consumes: Task 1's `Shader`/`GradientStop`/`Spread`; Task 2's `Images::decode`/`masked`.
-- Produces: `ofd::render::radial_position(const Shader& ramp, float x, float y) noexcept` and
-  `ramp_colour(const Shader& ramp, float position)` (the names `test_gradient_raster.cpp` already
-  uses), reading `spread` instead of OFD's `extend` integer.
+- Produces: a `Shader` for every gradient an item names (`DisplayList::gradients[index]`), with
+  `spread` set from OFD's `extend`; `gradient_raster`'s retarget from `GradientItem` to `Shader`
+  moves to Task 5, where `D2dCanvas` becomes its one caller and both old renderers are deleted —
+  retargeting it here would mean touching two renderers that die two tasks later (ledger Ruling 8).
 
 - [ ] **Step 1: Write the failing test**
 
@@ -373,14 +371,12 @@ TEST(an_unknown_extend_value_pads) {
 Run: `build-x86/Debug/ofdview_tests.exe --filter an_image_is_decoded`
 Expected: FAIL -- no `DrawImage` event was recorded.
 
-- [ ] **Step 3: Retarget `gradient_raster` to `Shader` and run its test**
+- [ ] **Step 3: Map an item's gradient to a `Shader`**
 
-Change the two signatures to take `const Shader&`, read `spread`, and keep the maths untouched.
-Update `tests/test_gradient_raster.cpp` to build a `Shader` (same stops, same circles) and change
-nothing in its assertions.
-
-Run: `build-x86/Debug/ofdview_tests.exe --filter radial_`
-Expected: PASS, same values as before.
+A local helper in `paint_page.cpp`: `render::Shader shader_from(const ofd::GradientItem&)` copying
+`kind`, `stops` (already `{position,0xAARRGGBB}` in the list), the four coordinates and the two radii
+verbatim -- they are page DIP already -- and mapping `extend` 2 -> `Repeat`, 3 -> `Reflect`,
+everything else -> `Pad`. `gradient_raster` is not touched by this task (ledger Ruling 8).
 
 - [ ] **Step 4: Implement the two branches in `paint_page.cpp`**
 
@@ -398,15 +394,14 @@ Expected: PASS, same values as before.
 - [ ] **Step 5: Run the new cases, then the whole suite**
 
 Run: `build-x86/Debug/ofdview_tests.exe --filter an_image_`, `--filter a_seal_`,
-`--filter a_gradient_`, `--filter an_image_whose_mask_`, `--filter an_unknown_extend`, `--filter radial_`
+`--filter a_gradient_`, `--filter an_image_whose_mask_`, `--filter an_unknown_extend`
 Then: `ctest --test-dir build-x86 -C Debug --output-on-failure`
 Expected: PASS, and the suite unchanged (no backend is using `paint_page` yet).
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add src/ofd/paint_page.cpp src/render/gradient_raster.hpp src/render/gradient_raster.cpp \
-        tests/test_gradient_raster.cpp tests/test_paint_page.cpp tests/fake_device.hpp
+git add src/ofd/paint_page.cpp tests/test_paint_page.cpp tests/fake_device.hpp
 git commit -m "feat(ofd): images, masks and gradients move into the page translator"
 ```
 
@@ -553,6 +548,9 @@ git commit -m "feat(ofd): shaping and glyph placement are business logic, not re
 
 **Files:**
 - Create: `src/render/d2d_canvas.hpp`, `src/render/d2d_canvas.cpp`
+- Modify: `src/render/gradient_raster.hpp`, `src/render/gradient_raster.cpp` (all four functions take
+  `const Shader&`; include `render/canvas.hpp` instead of `ofd/display_list.hpp`),
+  `tests/test_gradient_raster.cpp` (build a `Shader`, keep every assertion)
 - Create: `src/render/d2d_device.hpp`, `src/render/d2d_device.cpp`
 - Rename+rewrite: `src/render/font_provider.hpp/.cpp` -> `src/render/d2d_fonts.hpp/.cpp`
   (`class D2dFontLibrary : public render::FontLibrary`)
