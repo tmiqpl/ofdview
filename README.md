@@ -516,8 +516,10 @@ These are deliberate for this version, not gaps to be discovered later:
   nested inside it -- what generators emit -- or the `CompositeGraphicUnit` its `ResourceID` names
   (第 13 章, 表 49/50), which is the standard's own shape. Its `Boundary`, `CTM` and `Clips` bracket
   the objects, whose coordinates are the group's own, and a group may hold groups. A group's `Alpha`
-  is still not applied: every child paints with its own, which is the same thing only when the
-  children do not overlap.
+  applies once to the flattened group rather than once per child, so two overlapping children darken
+  once where they meet and a translucent mask over a picture keeps the picture beneath it; `Alpha="0"`
+  paints nothing at all. Direct2D draws the group as a layer pushed with that opacity, while GDI+ draws
+  it into a layer bitmap the size of the visible page and blends that over the page.
 - An image's `Border` is modelled with its width, corner radii, dash pattern and colour, and not
   drawn; its `Substitution` is modelled and never chosen. A colour space's `Palette` and the `Index`
   that selects an entry from it are used (see the colour bullet below).

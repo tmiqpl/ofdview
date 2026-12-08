@@ -63,6 +63,25 @@ it -- 377 pixels apart by up to 12. So the work is either that test learning a t
 paths agreeing on one scale first.
 
 
+## A layer bitmap per translucent group (2026-12-08) -- open
+
+`draw_group` in `src/render/gdiplus/gdiplus_renderer.cpp` gives every translucent `CompositeObject` a
+layer of its own: a `PixelFormat32bppPARGB` bitmap, cleared, drawn into, then blended back over the
+page through a colour matrix. Its size is the visible clip, which is the whole client area, so a group
+costs `W x H x 4` bytes -- 8 MB on a 1080p window, 33 MB on a 4K one, 132 MB on that 4K window at
+200% -- allocated, cleared and blended on every repaint, times the nesting depth, and nothing caps
+how many groups a document may carry. Direct2D pays its own version of it, a layer per group, which is
+the cost the section above already describes for clips; the difference is that the driver, not our
+allocator, chooses that surface.
+
+The smallest fix: one scratch bitmap per renderer, sized to the surface and reused by every group at
+the outermost depth, with a stack of them for nested groups; or size each to the group's own ink
+bounds, which the display list does not record yet. Either way the allocation stays able to fail: the
+`cannot allocate opacity layer` throw leaves the page undrawn and reports a generic failure (caught in
+`src/render/gdiplus/gdiplus_backend.cpp`) rather than falling back to the opaque group this backend
+drew before the change.
+
+
 ## Windows XP needs an image path that does not want WIC (2026-12-07) -- open
 
 The binaries are linked for Windows XP now: subsystem 5.01 on x86 and 5.02 on x64, and YY-Thunks
