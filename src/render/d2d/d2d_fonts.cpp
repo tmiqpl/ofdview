@@ -1,10 +1,10 @@
 #include "render/d2d/d2d_fonts.hpp"
+#include "render/d2d/d2d_support.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
-#include <cstdio>
 #include <functional>
 #include <limits>
 #include <string>
@@ -89,18 +89,6 @@ class PathSink final : public ID2D1SimplifiedGeometrySink {
   Path& out_;
   ULONG references_{1};
 };
-
-[[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
-  char code[16];
-  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
-  throw RenderError(std::string(what) + " failed (HRESULT " + code + ')');
-}
-
-void check(HRESULT hr, const char* what) {
-  if (FAILED(hr)) {
-    throw_hresult(what, hr);
-  }
-}
 
 std::string narrow(const std::wstring& wide) {
   std::string text;

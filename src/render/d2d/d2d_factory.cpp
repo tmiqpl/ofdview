@@ -1,7 +1,5 @@
 #include "render/d2d/d2d_factory.hpp"
-
-#include <cstdio>
-#include <string>
+#include "render/d2d/d2d_support.hpp"
 
 #include "render/render_error.hpp"
 #include "render/system_module.hpp"
@@ -14,12 +12,6 @@ namespace {
 using CreateFactoryFn = HRESULT(STDMETHODCALLTYPE*)(D2D1_FACTORY_TYPE factory_type, REFIID iid,
                                                     const D2D1_FACTORY_OPTIONS* options,
                                                     void** factory);
-
-[[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
-  char code[16];
-  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
-  throw RenderError(std::string(what) + " failed (HRESULT " + code + ')');
-}
 
 // WIC and the imaging formats need COM, and neither the window nor the exporter initialises it
 // on the renderer's behalf. Once per process is enough; a different apartment model already in
