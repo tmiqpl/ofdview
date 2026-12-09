@@ -7,6 +7,7 @@
 // the two mistakes apart as directly as these numbers can.
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "render/canvas.hpp"
@@ -95,6 +96,8 @@ TEST(matrix_length_scale_is_the_lengths_scale_and_zero_when_it_has_none) {
   CHECK(near((Matrix{-1, 0, 0, 1, 0, 0}).length_scale(), 1.0f, 1e-5f));  // a mirror
   CHECK(near((Matrix{0, 0, 0, 0, 0, 0}).length_scale(), 0.0f, 1e-6f));
   CHECK(near((Matrix{std::nanf(""), 0, 0, 1, 0, 0}).length_scale(), 0.0f, 1e-6f));
+  CHECK(near((Matrix{std::numeric_limits<float>::infinity(), 0, 0, 1, 0, 0}).length_scale(),
+             0.0f, 1e-6f));
 }
 
 TEST(matrix_of_copies_a_glyph_placement_into_a_matrix) {
@@ -114,4 +117,6 @@ TEST(dash_is_usable_refuses_a_pattern_no_rasteriser_can_lay_down) {
   CHECK(!ofd::render::dash_is_usable(std::vector<float>{4.0f, 0.0f}));
   CHECK(!ofd::render::dash_is_usable(std::vector<float>{-1.0f}));
   CHECK(!ofd::render::dash_is_usable(std::vector<float>{std::nanf("")}));
+  CHECK(!ofd::render::dash_is_usable(
+      std::vector<float>{std::numeric_limits<float>::infinity()}));
 }
