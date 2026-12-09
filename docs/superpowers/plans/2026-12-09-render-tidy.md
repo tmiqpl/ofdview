@@ -131,7 +131,7 @@ bool dash_is_usable(std::span<const float> dash) noexcept {
 }
 ```
 
-Add `#include <cmath>` and `#include <cstddef>` (for `std::span`, already via the header) to `canvas.cpp`.
+Add `#include <cmath>` to `canvas.cpp`. It needs nothing else: `std::span` arrives through the header, so no `<cstddef>`.
 
 - [ ] **Step 4: Run to verify it passes**
 
@@ -716,7 +716,7 @@ Replace `#ifndef OFDVIEW_RENDER_GRADIENT_RASTER_HPP / #define ... / #endif` in `
 
 - [ ] **Step 3: Include order**
 
-In `backend.cpp`, sort the project includes so `"ofdview/ofd_status.h"` follows `"render/render_error.hpp"`.
+In `backend.cpp`, sort the project includes alphabetically, which puts `"ofdview/ofd_status.h"` before the `"render/..."` ones.
 
 - [ ] **Step 4: Build and run the suite**
 

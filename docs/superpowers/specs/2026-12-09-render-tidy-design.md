@@ -1,7 +1,8 @@
 # 渲染层整理：去重、收口与一处像素不一致（设计）
 
 日期：2026-12-09
-状态：待批准
+状态：已实施（2026-12-09）
+提交范围：`639a9b0..c404762`（分支 `refactor/render-tidy`）
 上一份设计：`docs/superpowers/specs/2026-12-08-canvas-render-layer-design.md`（Canvas 接缝、两个
 sink 的形状、以及“渲染层只做原语”的规则不变；本文件只改 `src/render` 内部怎么组织）
 
