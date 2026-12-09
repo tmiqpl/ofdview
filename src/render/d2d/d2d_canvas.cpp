@@ -46,11 +46,6 @@ D2D1::Matrix3x2F to_d2d(const Matrix& matrix) noexcept {
   return D2D1::Matrix3x2F(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
 }
 
-// A glyph's place in the seam's terms, as the Matrix every other transform is composed in.
-Matrix matrix_of(const GlyphPlacement& placement) noexcept {
-  return Matrix{placement.a, placement.b, placement.c, placement.d, placement.e, placement.f};
-}
-
 // Appends the path's segments to `sink`. The points are page DIP already -- the translator folded
 // each item's own matrix into them -- so nothing is transformed here. Figures the path leaves open
 // stay open: the fill rule closes them implicitly when filled, and a stroke correctly leaves them

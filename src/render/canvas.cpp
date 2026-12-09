@@ -1,5 +1,8 @@
 #include "render/canvas.hpp"
 
+#include <cmath>
+#include <cstddef>
+
 namespace ofd::render {
 
 Matrix Matrix::operator*(const Matrix& rhs) const noexcept {
@@ -11,6 +14,24 @@ Matrix Matrix::operator*(const Matrix& rhs) const noexcept {
 }
 
 float Matrix::determinant() const noexcept { return a * d - b * c; }
+
+float Matrix::length_scale() const noexcept {
+  const float det = determinant();
+  return std::isfinite(det) ? std::sqrt(std::fabs(det)) : 0.0f;
+}
+
+Matrix matrix_of(const GlyphPlacement& placement) noexcept {
+  return Matrix{placement.a, placement.b, placement.c, placement.d, placement.e, placement.f};
+}
+
+bool dash_is_usable(std::span<const float> dash) noexcept {
+  for (const float length : dash) {
+    if (!std::isfinite(length) || length <= 0.0f) {
+      return false;
+    }
+  }
+  return true;
+}
 
 void Matrix::transform_point(float x, float y, float& out_x, float& out_y) const noexcept {
   out_x = a * x + c * y + e;

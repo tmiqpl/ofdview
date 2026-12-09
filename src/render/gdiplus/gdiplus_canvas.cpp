@@ -31,11 +31,6 @@ Gdiplus::Matrix to_gdi(const Matrix& matrix) noexcept {
   return Gdiplus::Matrix(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
 }
 
-// A glyph's place in the seam's terms, as the Matrix every other transform is composed in.
-Matrix matrix_of(const GlyphPlacement& placement) noexcept {
-  return Matrix{placement.a, placement.b, placement.c, placement.d, placement.e, placement.f};
-}
-
 // The quality settings every surface this canvas draws on is given: one DIP is one pixel, so the
 // page's matrix is what scales it, and a page reads back the same whatever the monitor or the file
 // says. The text hint is grayscale antialiasing for the same reason: a glyph's coverage must not
