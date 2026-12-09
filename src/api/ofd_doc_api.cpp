@@ -484,6 +484,13 @@ ofd_status OFD_API ofd_surface_alloc(ofd_surface* surface, int width, int height
   if (width <= 0 || height <= 0) {
     return failure(OFD_E_INVALID_ARG, "the surface has no area");
   }
+  // The stride written below is four bytes a pixel in an int, so a width whose row does not fit
+  // an int is refused here rather than wrapped into a negative stride the render would walk
+  // backwards through. The same guard `ofd_surface_init` makes for a caller's own buffer.
+  if (static_cast<std::uint64_t>(width) * 4u >
+      static_cast<std::uint64_t>((std::numeric_limits<int>::max)())) {
+    return failure(OFD_E_INVALID_ARG, "the surface row is longer than an int can measure");
+  }
   const auto bytes = static_cast<std::uint64_t>(width) * 4u * static_cast<std::uint64_t>(height);
   if (bytes > static_cast<std::uint64_t>((std::numeric_limits<size_t>::max)())) {
     return failure(OFD_E_NO_MEMORY, "the surface is larger than this process can address");

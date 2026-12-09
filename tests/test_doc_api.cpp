@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -609,6 +610,17 @@ TEST(doc_api_allocates_a_surface) {
   CHECK_EQ(ofd_surface_alloc(&surface, 0, 10), OFD_E_INVALID_ARG);
   CHECK_EQ(ofd_surface_init(nullptr, nullptr, 1, 1, 0), OFD_E_INVALID_ARG);
   ofd_surface_free(nullptr);
+}
+
+// The allocator writes a stride of its own, so it has to refuse a row it cannot write: a width
+// whose four-byte row does not fit an int used to wrap into a negative stride, and the render
+// then walked backwards through the pixels.
+TEST(doc_api_refuses_a_surface_row_an_int_cannot_measure) {
+  ofd_surface surface{};
+  const int width = (std::numeric_limits<int>::max)() / 4 + 1;
+  CHECK_EQ(ofd_surface_alloc(&surface, width, 1), OFD_E_INVALID_ARG);
+  CHECK(surface.pixels == nullptr);
+  CHECK_EQ(surface.stride, 0);
 }
 
 TEST(doc_api_refuses_a_page_whose_document_closed) {
