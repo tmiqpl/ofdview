@@ -25,4 +25,12 @@ std::string style_stand_in(std::string_view requested);
 // document said neither, which leaves the choice to the chain.
 std::vector<std::string> style_substitutes(bool fixed_width, bool serif);
 
+// The installed families to try for a run that names `requested`, in the order to try them: the
+// name itself when the document wrote one, then the stand-in the style that name declares calls
+// for, then the families the shape `fixed_width`/`serif` asks for. No name appears twice, so a
+// document that names the family its shape would also substitute is not asked about it again.
+// Empty when the document named nothing and declared neither shape.
+std::vector<std::string> style_candidates(std::string_view requested, bool fixed_width,
+                                          bool serif);
+
 }  // namespace ofd::render

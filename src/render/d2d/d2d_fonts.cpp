@@ -690,33 +690,17 @@ D2dFontLibrary::Provider::NamedFace D2dFontLibrary::Provider::named_face(
     }
     return answer;
   }
-  // The installed family the document named.
-  const std::string requested(family);
-  if (family_in(system_.Get(), requested)) {
-    answer.face = find_face(system_.Get(), requested, weight, italic);
+  // The installed families in the order they are tried: the one the document named, the one that
+  // stands in for the style its name declares, then the shape 表 44's `FixedWidth`/`Serif` describe.
+  for (const std::string& candidate : style_candidates(family, fixed_width, serif)) {
+    if (!family_in(system_.Get(), candidate)) {
+      continue;
+    }
+    answer.face = find_face(system_.Get(), candidate, weight, italic);
     if (answer.face != nullptr) {
-      answer.family = requested;
+      answer.family = candidate;
     }
-    return answer;
-  }
-  // A name that declares its style -- a Song face is a serif, a Hei a sans -- gets the installed
-  // stand-in for that style first, and then the shape 表 44's `FixedWidth`/`Serif` describe.
-  const std::string stand_in = style_stand_in(requested);
-  if (!stand_in.empty() && family_in(system_.Get(), stand_in)) {
-    answer.face = find_face(system_.Get(), stand_in, weight, italic);
-    if (answer.face != nullptr) {
-      answer.family = stand_in;
-    }
-    return answer;
-  }
-  for (const std::string& substitute : style_substitutes(fixed_width, serif)) {
-    if (family_in(system_.Get(), substitute)) {
-      answer.face = find_face(system_.Get(), substitute, weight, italic);
-      if (answer.face != nullptr) {
-        answer.family = substitute;
-      }
-      return answer;
-    }
+    return answer;  // the first installed family answers, face or no face, as before
   }
   // Nothing this machine has answers the name, and nothing stands in for the style it declares: the
   // caller decides what a run written in it falls back to.
