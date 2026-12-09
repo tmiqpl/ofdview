@@ -4,34 +4,9 @@ Known, deliberate debt. Each entry names the code, what is wrong, and the smalle
 "Known limitations" section of `README.md` is a different list: those are behaviours this viewer
 does not implement, chosen on purpose. These are loose ends in code that is otherwise finished.
 
-## The schema-model review (2026-12-05) -- paid
-
-All thirteen findings from the independent review of the schema layer are fixed. The rulings worth
-keeping are now stated where the code applies them, not here:
-
-- A page report names the first `Warning` or `Error` entry, never a `Legacy` alias.
-  (`src/view/view.cpp`, pinned by `tests/test_view_input.cpp`.)
-- Attributes the schema marks `use="required"` are read with the `require_*` readers, so an absent
-  one is an `Error` with the attribute's path. (`src/ofd/schema/read.cpp`, `page.cpp`,
-  `document.cpp`, `signature.cpp`; pinned by `tests/test_schema_*.cpp`.)
-- A gradient with no `Extend` pads (`extend == 1`), as the reference reader does, although
-  `Page.xsd` defaults it to 0. Pinned by `tests/test_color.cpp` so a change here is a failing test.
-- A `Boundary` the document wrote but this layer could not read keeps `has_boundary` set and an
-  empty box, so the layout pass drops the unit rather than drawing it at the origin. The presence
-  bit is stated in `src/ofd/schema/page.hpp` (the `has_boundary` comment) and the drop in
-  `src/ofd/layout_composite.cpp` (`object_has_boundary` and the zero-box early return in
-  `paint_object`); pinned by `tests/test_layout_resolution.cpp`'s
-  `resolution_tells_a_written_boundary_from_a_missing_one` and
-  `resolution_keeps_a_written_boundary_it_could_not_read`.
-- A colour's channel model comes from its component count; the colour space's declared `Type` is
-  modelled and tested but does not overrule it. Stated in `README.md`.
-- `PageBlock@Thumbnail` belongs to `CellContent` (`CT_CellContent`), not to `Pattern`.
-- `PageBlock::boundary` is a compatibility parse only: a block inside a layer's object list merely
-  groups, and a block that wraps layers hands its Boundary to each layer's `block_boundary`.
-
-`src/ofd/schema/document.cpp` now reads `TemplatePage@ZOrder` the way `page.cpp` reads a page's
-`Template@ZOrder`: `Body` and an unknown slot are `Legacy` diagnostics, and an unknown slot is read
-as `Background`.
+None of them is a user-visible defect today: the two that could be (a clip that costs a layer per
+item, a group that costs a surface per frame) need a document shaped to reach them, and the rest are
+gaps in what the tests and the headers promise.
 
 ## A masked layer per rectangular clip (2026-12-07) -- open
 
@@ -64,9 +39,7 @@ control's export and the document API draw one page at scales that differ in the
 (`1.0000` against `1.0001`, because the API fits the page into the bitmap the control exported), and
 the masked layer's continuous antialiasing hides that difference; a pixel-snapped rectangle exposes
 it -- 377 pixels apart by up to 12. So the work is either that test learning a tolerance, or the two
-paths agreeing on one scale first. The canvas render layer left it exactly there: the clip is still
-a masked layer, and neither the test nor the implementation changed.
-
+paths agreeing on one scale first.
 
 ## A layer surface per translucent group (2026-12-08) -- open
 
@@ -94,30 +67,99 @@ surface cannot be made, which leaves the page undrawn and reports a generic fail
 drew before the change. Direct2D pays its own version of the same cost -- a layer surface per clip
 and per group, with the driver choosing that surface.
 
+## Windows XP: the PNG writer is the last thing that wants WIC (2026-12-07) -- open
 
-## Windows XP needs an image path that does not want WIC (2026-12-07) -- open
+The binaries are linked for Windows XP: subsystem 5.01 comes from YY-Thunks, which writes it from
+`WindowsTargetPlatformMinVersion` 5.1.2600 in `Directory.Build.props`. Loading `ofdview.dll` there is
+no longer the blocker, and -- one correction to what this entry said before -- neither are the
+pictures.
 
-The binaries are linked for Windows XP now: subsystem 5.01 on x86 and 5.02 on x64, and YY-Thunks
-(NuGet, `Directory.Build.props`) stands in for the entry points a Windows 10 SDK build imports that
-XP never had. Loading `ofdview.dll` there is no longer the blocker; the pictures are.
+**Decoding needs no work.** `src/render/gdiplus/gdiplus_images.cpp` decodes through GDI+ itself:
+`SHCreateMemStream` over the bytes the package already holds, then `Gdiplus::Image(IStream*)`, whose
+codecs have shipped since GDI+ 1.0. Nothing under `src/render/gdiplus/` names WIC. A picture on XP
+therefore wants the GDI+ backend, which is what `OFD_BACKEND_AUTO` already falls back to when Direct2D
+cannot be made; only `src/render/d2d/d2d_images.cpp` decodes through `IWICImagingFactory`, and that
+backend cannot be built on XP anyway.
 
-`src/render/gdiplus/gdiplus_images.cpp` and `include/ofdview/ofdview.hpp`'s PNG writer decode and
-encode through WIC (`IWICImagingFactory`, `windowscodecs.dll`), which is Windows Vista and newer. On
-XP `CoCreateInstance(CLSID_WICImagingFactory)` answers nothing, so a page with a picture draws
-without it and an export to PNG fails.
+**The export is the blocker.** `render_to_png` in `include/ofdview/ofdview.hpp` opens
+`CLSID_WICImagingFactory` and never asks which backend drew, so on XP it fails even behind GDI+.
+GDI+ writes PNG on its own -- `GdipSaveImageToStream` with the `image/png` codec from
+`GetImageEncoders` -- so the writer only has to pick the codec instead of the encoder, and carry the
+DPI the export documents: `Bitmap::SetResolution(dpi, dpi, UnitPixel)` before the save, which is what
+writes the PNG's `pHYs`. That DPI has no test today; see the entry below, which that work would close.
 
-The smallest fix is two paths, and neither needs new code in a format:
+## The exported PNG's density has no test -- open
 
-- Decoding: `src/render/gdiplus/gdiplus_images.cpp` already decodes with `GdipLoadImageFromStream`
-  over a memory stream -- GDI+ 1.0 carries its own PNG, JPEG, BMP, GIF and TIFF codecs and Windows
-  XP ships it -- so the GDI+ backend needs no WIC at all. Only `src/render/d2d/d2d_images.cpp`, the
-  Direct2D backend's, does. A picture on XP therefore wants the GDI+ backend, which is what
-  OFD_BACKEND_AUTO already falls back to when Direct2D cannot be made.
-- Encoding: `include/ofdview/ofdview.hpp`'s `render_to_png` opens `CLSID_WICImagingFactory` itself
-  and never asks which backend drew, so it fails on XP even behind GDI+. GDI+ can write PNG on its
-  own -- `GdipSaveImageToStream` with the `image/png` codec from `GetImageEncoders`, present since
-  GDI+ 1.0 -- so the writer only has to pick the codec, and carry the DPI the export documents by
-  setting the `pHYs` chunk on the image before saving it.
+`render_to_png` documents that the file carries the DPI the page was rasterised at
+(`frame->SetResolution` in `include/ofdview/ofdview.hpp`, which the WIC PNG encoder turns into a
+`pHYs` chunk), and a host that prints the file depends on it -- a page exported on a 150% display
+prints at A4 rather than at 150% of it. No case in `tests/` reads that chunk back. The smallest fix
+is one test: export a page at a known DPI, walk the PNG's chunk list for `pHYs`, and check its
+pixels-per-metre against `round(dpi / 0.0254)`. It belongs with the XP work above, since a GDI+
+writer would have to write the same chunk by hand.
 
-Neither is started: none of this has been run on a machine with XP, and the DPI and font paths
-have not been exercised there either.
+## Nothing asserts the XP subsystem version -- open
+
+`tests/test_no_d3d_imports.cpp` proves the import tables name nothing XP lacks, which is what a
+skipped NuGet restore breaks. It does not prove the image header says 5.01: that number is written by
+`WindowsTargetPlatformMinVersion` through YY-Thunks, and a property changed -- or a thunks package
+upgraded to one that guesses differently -- would leave every import test green and the DLL
+unloadable on XP. The smallest fix is the same test reading the PE optional header's
+`MajorSubsystemVersion`/`MinorSubsystemVersion` and asserting 5.01. (The file above used to claim
+"5.01 on x86 and 5.02 on x64"; there is no x64 configuration -- `CMakePresets.json` has one preset,
+`vs2026-x86`, `Win32` -- so that half was speculation, and this test is what would settle it.)
+
+## A stand-in font is drawn at the run's size -- open
+
+When no face the document named can draw a character, `src/ofd/text_shape.cpp` asks
+`FontLibrary::fallback_for` for the system's, and the stretch it lands on is measured with
+`read_metrics(segment, run.size_dip)` -- the run's size in the stand-in's own em. Neither
+`fallback_for(codepoint, request)` nor `draw_glyphs` carries a per-face scale, so a character that
+falls back is drawn at a full em of the substitute rather than at the em the document's face would
+have given it: the glyph is the right character in roughly the right place, up to the difference
+between the two faces' em squares. The smallest fix is a scale on the segment (and in `draw_glyphs`),
+which is also what a document-specified substitution scale would need; nothing in the seam blocks it,
+the display list simply does not record one today.
+
+## `ofd::Frame` has no producer -- open
+
+`src/ofd/paint_page.hpp` still declares `Frame` (a span of `PagePlacement`s and the colour behind
+them), and its own comment says "no production code builds one today -- the control builds a
+`vector<PagePlacement>` and calls `begin_frame`/`paint_page` directly". Only
+`tests/test_backend.cpp` and `tests/test_gdiplus_path.cpp` name it. It is kept for a print or export
+loop that will want one container, which is a reservation and not a use: either delete it until that
+loop exists, or say in the header that it is a shape the tests hold open. (`PagePlacement` itself is
+live -- it is what the control and the export pass to `paint_page`.)
+
+## `begin_frame` does not resize a standing surface -- open
+
+`D2dBackend::begin_frame` and `GdiPlusBackend::begin_frame` record the frame's width and height and
+build the surface only when there is none (`if (!target_)` / `if (surface_ == nullptr)`), so a frame
+at a new size paints into the previous bitmap -- clipped, with the rest of the window left as the
+last frame left it. Unreachable today because the control rebuilds on `WM_SIZE` and the export builds
+its own target, and `end_frame` would present the stale surface as a success. The smallest fix is to
+compare the recorded size with the surface's and rebuild when they differ, or to state the
+precondition in `src/render/device.hpp`; until one of the two is done, the seam's contract is
+narrower than its signature suggests.
+
+## A text case that went red once -- open
+
+`gdiplus_text_draws_a_nameless_subset_by_glyph_index` (`tests/test_gdiplus_text.cpp`) failed once on
+an embedded font's ascent and passed eighteen runs afterwards, in the same binary with no rebuild.
+The suspicion is GDI+'s own font-table cache answering differently for a face registered by path
+under a name the document invented; it has not been reproduced, so nothing has been changed. What
+would settle it is the failure's own numbers (which ascent, from which face) recorded the next time
+it happens -- the check reports them, the log of that run was not kept.
+
+## The schema-model review (2026-12-05) -- paid
+
+All thirteen findings from the independent review of the schema layer are fixed, and the rulings
+worth keeping are stated where the code applies them: the page report names a `Warning` or `Error`
+and never a `Legacy` alias (`src/view/view.cpp`), `use="required"` attributes are read with the
+`require_*` readers so an absent one is an `Error`, a gradient with no `Extend` pads
+(`tests/test_color.cpp`), a written `Boundary` that could not be read still drops its unit
+(`tests/test_layout_resolution.cpp`), and `PageBlock@Thumbnail` belongs to `CT_CellContent`.
+`src/ofd/schema/document.cpp` now reads `TemplatePage@ZOrder` the way `page.cpp` reads a page's
+`Template@ZOrder`. Two decisions are user-visible and documented rather than pinned by a test: a
+colour's channel model comes from its component count, not the space's declared `Type` (see
+`docs/ofd-semantics.md`), and `PageBlock::boundary` is a compatibility parse only.
