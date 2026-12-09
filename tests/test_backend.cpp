@@ -1754,6 +1754,17 @@ TEST(prepare_page_export_checks_the_request_both_backends_share) {
   CHECK(!ofd::render::prepare_page_export(1.0f, nullptr, nullptr));
 }
 
+TEST(prepare_page_export_refuses_a_scale_that_is_not_finite) {
+  // An infinite scale is refused with the message the NaN case carries, and the bitmap is zeroed
+  // the way every other refused export leaves it.
+  Bitmap out;
+  out.width = 7;
+  std::string error;
+  CHECK(!ofd::render::prepare_page_export(std::numeric_limits<float>::infinity(), &out, &error));
+  CHECK_EQ(error, std::string("render_page: scale must be positive and finite"));
+  CHECK_EQ(out.width, 0);
+}
+
 TEST(copy_bitmap_rows_packs_rows_into_a_bitmap) {
   // Two rows of two BGRA pixels, with four bytes of padding after each row.
   const std::uint8_t source[] = {
@@ -1772,6 +1783,22 @@ TEST(copy_bitmap_rows_packs_rows_into_a_bitmap) {
   Bitmap failed;
   CHECK(!ofd::render::copy_bitmap_rows(source, 4, 2, 2, &failed));  // stride shorter than a row
   CHECK(failed.pixels.empty());
+}
+
+TEST(copy_bitmap_rows_needs_a_bitmap_to_fill) {
+  const std::uint8_t source[] = {1, 2, 3, 4, 5, 6, 7, 8};
+  CHECK(!ofd::render::copy_bitmap_rows(source, 8, 2, 1, nullptr));
+}
+
+TEST(copy_bitmap_rows_refuses_a_negative_stride) {
+  // A surface whose rows run backwards cannot be walked row by row from its first pixel, and the
+  // bitmap it was to fill is left empty rather than holding what a walk past its start read.
+  const std::uint8_t source[] = {1, 2, 3, 4, 5, 6, 7, 8};
+  Bitmap out;
+  out.width = 7;
+  CHECK(!ofd::render::copy_bitmap_rows(source, -8, 2, 1, &out));
+  CHECK(out.pixels.empty());
+  CHECK_EQ(out.width, 0);
 }
 
 TEST(the_export_error_messages_are_the_ones_the_backends_answer) {

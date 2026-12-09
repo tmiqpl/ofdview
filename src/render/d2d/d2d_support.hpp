@@ -1,6 +1,6 @@
 #pragma once
 
-// The two Direct2D translation units' shared spelling of a failed HRESULT and a packed 0xAARRGGBB
+// The Direct2D translation units' shared spelling of a failed HRESULT and a packed 0xAARRGGBB
 // colour. It is Direct2D's own -- these names are HRESULT and D2D1_COLOR_F -- so nothing under
 // render/gdiplus may include it.
 

@@ -1,8 +1,5 @@
 #include "render/gdiplus/gdiplus_backend.hpp"
 
-#include <cmath>
-#include <cstddef>
-#include <cstring>
 #include <exception>
 #include <stdexcept>
 #include <string>
@@ -39,13 +36,6 @@ std::int32_t status_of(Gdiplus::Status status) noexcept {
   return static_cast<std::int32_t>(status);
 }
 
-// A canvas smaller than one pixel still needs a pixel, and the pixel count is what a bitmap has
-// to be.
-int canvas_pixels(float dip, float scale) noexcept {
-  const int pixels = static_cast<int>(std::lround(dip * scale));
-  return pixels > 0 ? pixels : 1;
-}
-
 // Copies the pixels of `bitmap` out, one row at a time: a GDI+ surface's stride need not be the
 // tightly packed width * 4 the export hands its caller.
 bool read_pixels(Gdiplus::Bitmap& bitmap, Bitmap* out) {
@@ -64,26 +54,14 @@ bool read_pixels(Gdiplus::Bitmap& bitmap, Bitmap* out) {
       Gdiplus::Ok) {
     return false;
   }
-  const std::size_t row_bytes = static_cast<std::size_t>(width) * 4;
-  const bool packed = data.Stride > 0 && static_cast<std::size_t>(data.Stride) >= row_bytes;
-  if (packed) {
-    out->pixels.resize(row_bytes * static_cast<std::size_t>(height));
-    for (int row = 0; row < height; ++row) {
-      std::memcpy(out->pixels.data() + static_cast<std::size_t>(row) * row_bytes,
-                  static_cast<const std::uint8_t*>(data.Scan0) +
-                      static_cast<std::size_t>(row) * static_cast<std::size_t>(data.Stride),
-                  row_bytes);
-    }
-    out->width = width;
-    out->height = height;
-    out->stride = static_cast<int>(row_bytes);
-  }
+  const bool copied = copy_bitmap_rows(static_cast<const std::uint8_t*>(data.Scan0), data.Stride,
+                                       width, height, out);
   // The pixels are already copied out, so a failed unlock costs the surface, not the page.
   static_cast<void>(bitmap.UnlockBits(&data));
-  if (!packed) {
+  if (!copied) {
     *out = Bitmap{};
   }
-  return packed;
+  return copied;
 }
 
 }  // namespace
@@ -300,25 +278,11 @@ void GdiPlusBackend::reset_document() {
   images_.reset();
 }
 
-bool GdiPlusBackend::render_page(const ofd::DisplayList& list, float scale, unsigned dpi,
+bool GdiPlusBackend::render_page(const ofd::DisplayList& list, float scale, unsigned /*dpi*/,
                                  Bitmap* out, std::string* error) {
   // The pixel size comes straight from `scale`: the caller has already folded the DPI into it, so
   // applying `dpi` here would scale the page twice.
-  static_cast<void>(dpi);
-  if (error != nullptr) {
-    error->clear();
-  }
-  if (out == nullptr) {
-    if (error != nullptr) {
-      *error = "render_page: no bitmap to fill";
-    }
-    return false;
-  }
-  *out = Bitmap{};
-  if (!(scale > 0.0f) || !std::isfinite(scale)) {
-    if (error != nullptr) {
-      *error = "render_page: scale must be positive and finite";
-    }
+  if (!prepare_page_export(scale, out, error)) {
     return false;
   }
 
@@ -326,8 +290,8 @@ bool GdiPlusBackend::render_page(const ofd::DisplayList& list, float scale, unsi
   // failure carries, the pixel copy -- so it is wrapped the way D2dBackend::render_page wraps its
   // own: one interface, one answer to a failure it does not otherwise report.
   try {
-    const int width = canvas_pixels(list.width_dip, scale);
-    const int height = canvas_pixels(list.height_dip, scale);
+    const int width = page_pixels(list.width_dip, scale);
+    const int height = page_pixels(list.height_dip, scale);
     Gdiplus::Bitmap page(width, height, PixelFormat32bppPARGB);
     const Gdiplus::Status created = page.GetLastStatus();
     if (created != Gdiplus::Ok) {
