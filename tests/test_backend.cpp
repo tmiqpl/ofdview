@@ -18,6 +18,7 @@
 #include <system_error>
 #include <vector>
 
+#include "frame.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/paint_page.hpp"
 #include "ofd/path_data.hpp"
@@ -36,7 +37,7 @@
 namespace {
 
 using ofd::DisplayList;
-using ofd::Frame;
+using ofd::test::Frame;
 using ofd::GlyphRunItem;
 using ofd::ImageItem;
 using ofd::ImageRequest;

@@ -10,7 +10,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <span>
 
 #include "ofd/display_list.hpp"
 #include "render/device.hpp"
@@ -33,18 +32,6 @@ struct PagePlacement {
   float y_dip{0.0f};
   // The page's zoom in DIP-to-DIP terms; the device supplies the DIP-to-pixel part.
   float scale{1.0f};
-};
-
-// One frame: the pages to paint, in paint order, and the colour behind them. It is the one-frame
-// container a caller may assemble for paint_page; no production code builds one today -- the
-// control builds a vector<PagePlacement> and calls begin_frame/paint_page directly -- but it is
-// kept so a future print/export loop and the tests share one shape.
-struct Frame {
-  std::span<const PagePlacement> pages;
-  // 0xAARRGGBB, the order the display list carries, which is B,G,R,A once it is a pixel in the
-  // surface. Opaque white by default. The alpha is not used: both backends present an opaque
-  // surface, so a caller that leaves the byte zero still gets the colour behind its pages.
-  std::uint32_t background_bgra{0xFFFFFFFFu};
 };
 
 // Paints one page into `device`: sets the page's matrix once, then walks the list's items in paint

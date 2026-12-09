@@ -12,6 +12,7 @@
 #include <span>
 #include <vector>
 
+#include "frame.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/paint_page.hpp"
 #include "pixel.hpp"
@@ -25,7 +26,7 @@ namespace {
 using ofd::ClipItem;
 using ofd::ClipPopItem;
 using ofd::DisplayList;
-using ofd::Frame;
+using ofd::test::Frame;
 using ofd::PagePlacement;
 using ofd::PathItem;
 using ofd::PathSeg;
