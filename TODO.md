@@ -40,8 +40,9 @@ memory, but it breaks `doc_render_matches_the_control_export` (`tests/test_doc_a
 control's export and the document API draw one page at scales that differ in the fourth decimal
 (`1.0000` against `1.0001`, because the API fits the page into the bitmap the control exported), and
 the masked layer's continuous antialiasing hides that difference; a pixel-snapped rectangle exposes
-it -- 377 pixels apart by up to 12. So the work is either that test learning a tolerance, or the two
-paths agreeing on one scale first.
+it -- 377 pixels apart by up to 12. That test now compares with the suite's tolerance (2026-12-09,
+two levels a channel), so the work is unblocked; the two paths still compute their scales separately,
+and a host that reads the comparison's `worst` out of a failure sees the same fourth-decimal gap.
 
 ## A layer surface per translucent group (2026-12-08) -- open
 
@@ -166,3 +167,28 @@ and never a `Legacy` alias (`src/ofd/page_layout.cpp`), `use="required"` attribu
 `Template@ZOrder`. Two decisions are user-visible and documented rather than pinned by a test: a
 colour's channel model comes from its component count, not the space's declared `Type` (see
 `docs/ofd-semantics.md`), and `PageBlock::boundary` is a compatibility parse only.
+
+## The review wave's own remainders (2026-12-09) -- open
+
+The independent review of the whole checkout (`docs/reviews/2026-12-09-codebase-review.md`) left
+these after its Important findings were fixed on `fix/review-wave-one`:
+
+- **The gdi+ pad axial ramp is a 512-sample strip** (`axial_texture` in
+  `src/render/gdiplus/gdiplus_canvas.cpp`). GDI+ has no clamped linear brush, so a `Pad` ramp is a
+  one-row texture sampled 512 times along the axis and stretched by the brush transform: exact for
+  flat colour changes, and visibly interpolated only where a stop sits inside a fraction of a
+  sample at a very high zoom -- but at 8x on a long ramp the strip is upsampled where the native
+  brush would interpolate the stops exactly. The smallest fix is a strip whose width follows the
+  device scale (`matrix_.length_scale()`), capped, as `rasterise_ramp` already does.
+- **One COM reference per thread is never released** (`initialise_com_once` in
+  `src/render/d2d/d2d_factory.cpp`). The reference is held for the thread's life because a COM
+  object still alive at thread exit would be undefined behaviour to tear down, and the library
+  cannot see a caller's objects. It is a handful of bytes per thread; a host that creates threads
+  in a loop should know it. `ofd_init`/`ofd_shutdown` balance their own reference on top of it.
+- **A failed gdi+ group surface cannot be induced from a test.** `layer_surface` now rebuilds whole
+  or not at all, so the graphics arm ends in the same empty scratch as the bitmap arm; only an
+  out-of-memory GDI+ run reaches it, and the visible clip bounds are always the surface's, so no
+  test can make the bitmap fail either. The invariant is structural, not pinned.
+- **A `Boundary` that covers the page is still pushed for a turned box**, and a document whose
+  glyph boxes are smaller than the page still pays a masked layer per glyph; that is the entry at
+  the top of this file, not a new one.
