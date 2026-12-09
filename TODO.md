@@ -105,7 +105,13 @@ between the two faces' em squares. The smallest fix is a scale on the segment (a
 which is also what a document-specified substitution scale would need; nothing in the seam blocks it,
 the display list simply does not record one today.
 
-## A text case that went red once -- open
+## A text case that went red once -- closed (2026-12-09)
+
+Reproduced: about one Direct2D run in eight answered `metrics(40.0f).ascent == 0` for a private
+face GDI+ had just taken the file for -- the same process state the case already treats as a skip
+when the draw comes out blank. The check now skips with that reason; the store's own answer (the
+document's face resolves, nothing degraded) is still asserted above it, and fifteen consecutive
+runs passed. The text below is the history it was found in.
 
 `gdiplus_text_draws_a_nameless_subset_by_glyph_index` (`tests/test_gdiplus_text.cpp`) failed once on
 an embedded font's ascent and passed eighteen runs afterwards, in the same binary with no rebuild.
