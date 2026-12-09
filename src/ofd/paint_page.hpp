@@ -18,8 +18,8 @@ namespace ofd {
 // One page of a frame: where its top-left goes and how much it is scaled.
 //
 // It lives here, beside the translator, because it is a business placement -- a page of the
-// document at a zoom -- and not a property of any rasteriser. It moves out of render/backend.hpp
-// with the frame, so the control, the export and (later) printing place pages the same way.
+// document at a zoom -- and not a property of any rasteriser. It moves out of render/backend.hpp,
+// so the control, the export and (later) printing place pages the same way.
 struct PagePlacement {
   // The laid-out page. A null list paints nothing, so a caller may keep a slot for a page it
   // failed to lay out and still paint the pages around it.

@@ -26,7 +26,6 @@ namespace {
 using ofd::ClipItem;
 using ofd::ClipPopItem;
 using ofd::DisplayList;
-using ofd::test::Frame;
 using ofd::PagePlacement;
 using ofd::PathItem;
 using ofd::PathSeg;
@@ -34,6 +33,7 @@ using ofd::render::BackendKind;
 using ofd::render::GdiPlusBackend;
 using ofd::test::Bitmap;
 using ofd::test::count_pixels_near;
+using ofd::test::Frame;
 using ofd::test::MessageWindow;
 using ofd::test::render_page_with;
 

@@ -60,7 +60,7 @@ MSBuild 属性 `-- -p:WindowsTargetPlatformMinVersion=6.2`，不必改任何文�
 `DisplayList`、`Device` 和 `PagePlacement`。一个没有生产者的容器就是一份没人执行的契约。
 
 修法：删掉结构体，测试的帮手直接把参数换成 `std::span<const PagePlacement>` 与背景色；用例的
-断言逐条不变。文件名 `ofd::Frame` 与 `layout_internal.hpp` 里 `using Frame = Matrix` 的另一个
+断言逐条不变。同名的 `ofd::Frame` 与 `layout_internal.hpp` 里 `using Frame = Matrix` 的另一个
 `Frame` 无关，后者不动。
 
 ## 4. PNG 的密度
@@ -72,7 +72,8 @@ MSBuild 属性 `-- -p:WindowsTargetPlatformMinVersion=6.2`，不必改任何文�
 修法：在 `tests/test_export.cpp` 加一例——造一个 `ofd_bitmap`（宽高、stride、`dpi = 150`、像素），
 `detail::write_png` 写到临时文件，按 PNG 的块表逐块走，找 `pHYs`，断言两个方向都是
 `150 / 0.0254 = 5905.5` 像素每米被编码器截断后的 `5905`、单位字节为 1（米）。它测的是写出的文件，
-不是编码器的实现，所以将来把写出换成 GDI+ 也不必改这个用例。
+不是编码器的实现；但 5905、第二个用例的 3779 和那个单位字节一起钉住的是 WIC 的截断，所以将来把写出
+换成会四舍五入的写出器（GDI+ 就是那样），这个用例的期望数字要跟着改。
 
 不测：GDI+ 的写出路径（那是 XP 那一条的活）。
 

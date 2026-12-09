@@ -6,7 +6,8 @@ does not implement, chosen on purpose. These are loose ends in code that is othe
 
 None of them is a user-visible defect today: the two that could be (a clip that costs a layer per
 item, a group that costs a surface per frame) need a document shaped to reach them, and the rest are
-gaps in what the tests and the headers promise.
+the PNG writer Windows XP cannot load, a stand-in font drawn at the run's size, and two flakes seen
+once each.
 
 ## A masked layer per rectangular clip (2026-12-07) -- open
 
@@ -124,6 +125,26 @@ in the worktree `E:/projects/ofdview/.worktrees/todo-batch-one`, immediately aft
 there, failed on `ofdview_tests_direct2d` (`LastTestsFailed.log` read `1:ofdview_tests_direct2d`)
 and passed on the next two runs -- and its detail was lost exactly as this entry warns, because the
 follow-up run overwrote `LastTest.log`.
+
+## The export's failure message outlives the failure (2026-12-09) -- open
+
+`apply_client_size` in `src/view/view.cpp` records "the client area could not be resized" in
+`last_error` when `backend->resize()` fails, and nothing clears it when a later paint succeeds. The
+frame seam narrowed the gap between the two: `begin_frame` now rebuilds a surface that stands at
+another size, so the next paint repairs the size while `ofd_view_last_error` still reports the
+failure it repaired -- a host reading the error after a good frame is told about a resize that is
+over. The smallest fix is to clear `last_error` where a frame succeeds, which is a policy for that
+field rather than a line in the paint path: a failed page and a failed frame both set it today, and
+a success is the only place that can say the message is spent.
+
+## Two backend divergences the tests do not pin (2026-12-09) -- open
+
+The two rasterisers answer three of the frame cases alike, and the tests measure only one of them.
+GDI+ has no 0 x 0-client-area case and no rebuild-failure case, both of which Direct2D states in
+`tests/test_backend.cpp`; and `resize(0, 0)` drops GDI+'s surface where Direct2D keeps its target --
+a window that is gone against a client area that is merely empty, so the difference is real but only
+one side is asserted. The smallest fix is the two GDI+ cases beside their Direct2D twins, next to
+`gdiplus_begin_frame_rebuilds_a_surface_of_another_size` in `tests/test_gdiplus_path.cpp`.
 
 ## The schema-model review (2026-12-05) -- paid
 

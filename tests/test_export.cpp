@@ -1,8 +1,8 @@
 // Tests for the offscreen export and for the C++ wrapper over it: the bitmap a host gets when
 // it wants a page to print or to save, and the RAII view whose render_to_png() turns that
 // bitmap into a file. Headless like the view tests -- the control is a child of a WS_POPUP
-// window that is never shown -- and every assertion is either on the pixels the export returned
-// or on the exception the wrapper threw.
+// window that is never shown -- and every assertion is on the pixels the export returned, on the
+// chunk bytes of the PNG the wrapper wrote, or on the exception the wrapper threw.
 
 #include <array>
 #include <cmath>
@@ -125,8 +125,8 @@ class TemporaryPng {
   const wchar_t* path() const noexcept { return wide_path_.c_str(); }
 
   // The `pHYs` chunk's nine bytes -- pixels per metre in each direction, then 1 for the metre
-  // unit -- or nothing when the file has no such chunk, is not a PNG, or carries a `pHYs` shorter
-  // than nine bytes.
+  // unit -- or nothing when the file has no such chunk, is not a PNG, carries a `pHYs` shorter
+  // than nine bytes, or declares a chunk longer than the file holds.
   std::optional<std::array<std::uint32_t, 3>> phys() const {
     std::ifstream file(path_, std::ios::binary);
     std::vector<char> bytes((std::istreambuf_iterator<char>(file)),

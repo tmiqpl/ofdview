@@ -37,7 +37,6 @@
 namespace {
 
 using ofd::DisplayList;
-using ofd::test::Frame;
 using ofd::GlyphRunItem;
 using ofd::ImageItem;
 using ofd::ImageRequest;
@@ -53,6 +52,7 @@ using ofd::render::create;
 using ofd::render::set_backend_probe_for_testing;
 using ofd::render::set_missing_module_probe_for_testing;
 using ofd::render::to_string;
+using ofd::test::Frame;
 using ofd::test::MessageWindow;
 using ofd::test::render_display_list;
 
@@ -521,15 +521,36 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_begin_frame_rebuilds_a_surface_of_anothe
   CHECK_EQ(backend.target_for_testing()->GetPixelSize().width, 200u);
   CHECK_EQ(backend.target_for_testing()->GetPixelSize().height, 150u);
 
-  // An empty client area is not a frame: a 0 x 0 client area answers null, the surface it had is
-  // still there afterwards, and the next real frame is painted at its own size.
+  // An empty client area is not a frame: begin_frame() answers no device, so the frame draws
+  // nothing, the surface it had is still there afterwards at the size it had, and the next real
+  // frame is painted at its own size.
   const Frame empty_host_frame{std::span<const PagePlacement>(), 0xFFFFFFFFu};
   CHECK_EQ(paint_frame(backend, empty_host_frame, 0, 0), S_OK);
   CHECK(backend.has_surface_for_testing());
+  CHECK_EQ(backend.target_for_testing()->GetPixelSize().width, 200u);
   CHECK_EQ(paint_frame(backend, frame, 640, 480), S_OK);
   REQUIRE(backend.target_for_testing() != nullptr);
   CHECK_EQ(backend.target_for_testing()->GetPixelSize().width, 640u);
   CHECK_EQ(backend.target_for_testing()->GetPixelSize().height, 480u);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, backend_begin_frame_reports_a_rebuild_it_cannot_make) {
+  // A frame that needs a new surface and cannot get one is the failure the first frame reports,
+  // and the surface it could not make is gone rather than standing at the old size pretending to
+  // be the frame's.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  D2dBackend backend;
+  REQUIRE(backend.attach(host.get(), 320, 240, 96));
+
+  const DisplayList list = ink_page();
+  PagePlacement placement;
+  const Frame frame = one_page_frame(list, &placement);
+  CHECK_EQ(paint_frame(backend, frame, 320, 240), S_OK);
+
+  backend.set_target_failure_for_testing(true);
+  CHECK(paint_frame(backend, frame, 400, 300) != S_OK);
+  CHECK(!backend.has_surface_for_testing());
 }
 
 // ---------------------------------------------------------------------------------------------
