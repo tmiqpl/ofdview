@@ -130,3 +130,43 @@ TEST(premultiplied_folds_the_colour_alpha_and_the_paint_opacity) {
   // A value no rasteriser should see is full opacity, as the seam's other clamps read it.
   CHECK_EQ(premultiplied(0xFFC86432u, std::nanf("")), 0xFFC86432u);
 }
+
+// A ramp's spread says what happens past its two ends: pad holds the end colours, repeat starts
+// the ramp again, reflect runs it backwards. The reader paints all three; the software ramp is
+// what a reader with no native brush uses, so it has to fold the parameter the same way a native
+// brush does.
+TEST(a_radial_ramp_repeats_past_its_outer_circle) {
+  Shader ramp = ramp_of(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 10.0f);
+  ramp.spread = ofd::render::Spread::Repeat;
+  // The point is a quarter of a radius past the outer circle: the ramp starts again.
+  CHECK(near(radial_position(ramp, 12.5f, 0.0f), 0.25f, 1e-4f));
+  CHECK(near(radial_position(ramp, 17.5f, 0.0f), 0.75f, 1e-4f));
+}
+
+TEST(a_radial_ramp_reflects_past_its_outer_circle) {
+  Shader ramp = ramp_of(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 10.0f);
+  ramp.spread = ofd::render::Spread::Reflect;
+  // A quarter past the end comes back a quarter from the end; three quarters past is a quarter
+  // from the start.
+  CHECK(near(radial_position(ramp, 12.5f, 0.0f), 0.75f, 1e-4f));
+  CHECK(near(radial_position(ramp, 17.5f, 0.0f), 0.25f, 1e-4f));
+}
+
+TEST(a_pad_radial_ramp_still_holds_its_end_colours) {
+  Shader ramp = ramp_of(0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 10.0f);
+  // Inside the start circle the first stop holds; past the end circle the last one does.
+  CHECK(near(radial_position(ramp, 1.0f, 0.0f), 0.0f, 1e-4f));
+  CHECK(near(radial_position(ramp, 20.0f, 0.0f), 1.0f, 1e-4f));
+}
+
+// A radial ramp that repeats or reflects has no native brush that agrees with the cone -- GDI+
+// paints nothing outside its ellipse, and Direct2D's native brush would have to be trusted to fold
+// the parameter the same way -- so every sink computes it instead.
+TEST(a_radial_ramp_that_is_not_padded_asks_for_the_software_ramp) {
+  Shader ramp = ramp_of(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 10.0f);
+  CHECK(!ofd::render::needs_software_ramp(ramp));
+  ramp.spread = ofd::render::Spread::Repeat;
+  CHECK(ofd::render::needs_software_ramp(ramp));
+  ramp.spread = ofd::render::Spread::Reflect;
+  CHECK(ofd::render::needs_software_ramp(ramp));
+}

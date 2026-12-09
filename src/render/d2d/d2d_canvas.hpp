@@ -67,6 +67,14 @@ class D2dCanvas final : public Canvas {
   Microsoft::WRL::ComPtr<ID2D1Brush> brush_for(const Paint& paint);
   // Fills `geometry` with a ramp Direct2D's own radial brush cannot draw, and answers whether it did.
   bool fill_with_software_ramp(const Shader& ramp, float opacity, ID2D1Geometry* geometry);
+  // A stroke with such a ramp: the same raster, drawn as a bitmap brush along the outline.
+  bool stroke_with_software_ramp(const Shader& ramp, float opacity, const Paint& stroke,
+                                 ID2D1Geometry* geometry);
+  // The raster of `ramp` over `extent`, as a bitmap brush; `holder` keeps the bitmap the brush
+  // samples alive. Null when the raster cannot be made.
+  Microsoft::WRL::ComPtr<ID2D1BitmapBrush> software_ramp_brush(
+      const Shader& ramp, float opacity, const D2D1_RECT_F& extent,
+      Microsoft::WRL::ComPtr<ID2D1Bitmap>& holder);
 
   void apply_transform();
 

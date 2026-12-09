@@ -331,3 +331,36 @@ TEST_REQUIRES_BACKEND(Direct2D, a_software_ramp_folds_the_paints_opacity_in) {
   CHECK(close_to(pixel[1], 216, 2));  // green
   CHECK(close_to(pixel[2], 241, 2));  // red
 }
+
+// The GDI+ stroke case's mirror: a repeating radial ramp continues past its outer circle on both
+// backends, so a stroke can cross it without the two disagreeing.
+TEST_REQUIRES_BACKEND(Direct2D, a_d2d_stroke_folds_a_repeating_radial_ramp) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Radial;
+  ramp.x0 = 100.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.r0 = 0.0f;
+  ramp.r1 = 10.0f;
+  ramp.spread = ofd::render::Spread::Repeat;
+  ramp.stops.push_back(ofd::render::GradientStop{0.0f, 0xFF0000FFu});  // blue
+  ramp.stops.push_back(ofd::render::GradientStop{1.0f, 0xFFFF0000u});  // red
+  Paint stroke;
+  stroke.shader = ramp;
+  stroke.stroke_width = 10.0f;
+  Path line;
+  line.move_to(120.0f, 60.0f);
+  line.line_to(180.0f, 60.0f);
+  const Bitmap bitmap = drawn([&](Canvas& canvas) { canvas.draw_path(line, nullptr, &stroke); });
+  const std::uint8_t* const first = bitmap.at(150, 60);
+  REQUIRE(first != nullptr);
+  CHECK(first[2] < 60);
+  CHECK(first[0] > 200);
+  const std::uint8_t* const middle = bitmap.at(155, 60);
+  REQUIRE(middle != nullptr);
+  CHECK(middle[0] > 90);
+  CHECK(middle[0] < 170);
+  CHECK(middle[2] > 90);
+  CHECK(middle[2] < 170);
+}

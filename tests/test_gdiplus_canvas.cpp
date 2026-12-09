@@ -527,3 +527,39 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_linear_ramp_reflects_when_the_document_
   CHECK(grey_of(bitmap, 150, 60) < 170);
   CHECK(grey_of(bitmap, 190, 60) < 60);
 }
+
+// A radial ramp that repeats is still a ramp where it repeats: a stroke that crosses the outer
+// circle shows the beginning of the ramp again, not the last colour held. GDI+'s path gradient
+// has no repeat, so a repeating ramp's stroke is computed like its fill.
+TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_stroke_folds_a_repeating_radial_ramp) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Radial;
+  ramp.x0 = 100.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.r0 = 0.0f;
+  ramp.r1 = 10.0f;
+  ramp.spread = ofd::render::Spread::Repeat;
+  ramp.stops.push_back(GradientStop{0.0f, 0xFF0000FFu});  // blue
+  ramp.stops.push_back(GradientStop{1.0f, 0xFFFF0000u});  // red
+  Paint stroke;
+  stroke.shader = ramp;
+  stroke.stroke_width = 10.0f;
+  Path line;
+  line.move_to(120.0f, 60.0f);
+  line.line_to(180.0f, 60.0f);
+  const Bitmap bitmap = drawn([&](Canvas& canvas) { canvas.draw_path(line, nullptr, &stroke); });
+  // x=150 is fifty units from the centre -- five whole radii -- so the ramp is back at its first
+  // stop; x=155 is five and a half radii out, the middle of the repeated ramp.
+  const std::uint8_t* const first = bitmap.at(150, 60);
+  REQUIRE(first != nullptr);
+  CHECK(first[2] < 60);
+  CHECK(first[0] > 200);
+  const std::uint8_t* const middle = bitmap.at(155, 60);
+  REQUIRE(middle != nullptr);
+  CHECK(middle[0] > 90);
+  CHECK(middle[0] < 170);
+  CHECK(middle[2] > 90);
+  CHECK(middle[2] < 170);
+}

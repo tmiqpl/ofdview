@@ -134,6 +134,16 @@ class GdiPlusCanvas final : public Canvas {
   // Fills `geometry` with a ramp GDI+'s own radial brush cannot draw, and answers whether it did.
   bool fill_with_software_ramp(const Shader& ramp, float opacity,
                                const Gdiplus::GraphicsPath& geometry);
+  // Strokes `geometry` with such a ramp, and answers whether it did. A path gradient on a pen would
+  // paint nothing outside its own ellipse, so a ramp that repeats or reflects is a texture here
+  // too.
+  bool stroke_with_software_ramp(const Shader& ramp, float opacity, const Paint& stroke,
+                                 const Gdiplus::GraphicsPath& geometry);
+  // The software raster of `ramp` over `geometry`'s bounds, as a texture brush; `bitmap` holds the
+  // pixels the brush samples and must outlive it. Null when the raster cannot be made.
+  std::unique_ptr<Gdiplus::TextureBrush> software_ramp_brush(
+      const Shader& ramp, float opacity, const Gdiplus::RectF& extent,
+      std::unique_ptr<Gdiplus::Bitmap>& bitmap) const;
 
   // A pad axial ramp as a one-row texture, clamped at both ends: GDI+'s own linear brush tiles or
   // mirrors and has no clamp mode, so a pad it cannot express is sampled here instead. The bitmap

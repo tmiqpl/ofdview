@@ -463,49 +463,45 @@ std::unique_ptr<Gdiplus::Brush> GdiPlusCanvas::brush_for(const Paint& paint) con
   return brush;
 }
 
-bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
-                                            const Gdiplus::GraphicsPath& geometry) {
-  if (!needs_software_ramp(ramp)) {
-    return false;
-  }
+std::unique_ptr<Gdiplus::TextureBrush> GdiPlusCanvas::software_ramp_brush(
+    const Shader& ramp, float opacity, const Gdiplus::RectF& extent,
+    std::unique_ptr<Gdiplus::Bitmap>& bitmap) const {
   // A focal ramp -- two circles that do not share a centre -- is not a picture GDI+'s path gradient
   // can make: that brush runs its colours inward from the path and parameterises an offset centre
   // along its spokes, where Direct2D, PDF and SVG parameterise it along the cone through the two
   // circles. So such a ramp is computed here into a bitmap the path is filled with -- the same cone
   // every other reader draws -- and the two backends show the same picture.
-  Gdiplus::RectF extent;
-  if (geometry.GetBounds(&extent) != Gdiplus::Ok || !(extent.Width > 0.0f) ||
-      !(extent.Height > 0.0f) || !std::isfinite(extent.Width) || !std::isfinite(extent.Height)) {
-    return false;
+  if (!(extent.Width > 0.0f) || !(extent.Height > 0.0f) || !std::isfinite(extent.Width) ||
+      !std::isfinite(extent.Height)) {
+    return nullptr;
   }
   // The path is in page DIP and the page's matrix is what carries it to pixels: its scale is how
   // many device pixels one page DIP is, and the ramp -- written in page DIP itself -- is sampled at
   // that.
   const float device_per_dip = matrix_.length_scale();
   if (!(device_per_dip > 0.0f)) {
-    return false;
+    return nullptr;
   }
   const RampBounds bounds{extent.X, extent.Y, extent.Width, extent.Height};
   int width = 0;
   int height = 0;
   std::vector<std::uint32_t> pixels;
   if (!rasterise_ramp(ramp, bounds, device_per_dip, width, height, pixels)) {
-    return false;
+    return nullptr;
   }
-  Gdiplus::Bitmap bitmap(width, height, PixelFormat32bppPARGB);
-  if (bitmap.GetLastStatus() != Gdiplus::Ok) {
-    return false;
+  bitmap = std::make_unique<Gdiplus::Bitmap>(width, height, PixelFormat32bppPARGB);
+  if (bitmap->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
   }
   Gdiplus::Rect whole(0, 0, width, height);
   Gdiplus::BitmapData data{};
-  if (bitmap.LockBits(&whole, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB, &data) !=
+  if (bitmap->LockBits(&whole, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB, &data) !=
       Gdiplus::Ok) {
-    return false;
+    return nullptr;
   }
   for (int row = 0; row < height; ++row) {
-    auto* const line = reinterpret_cast<std::uint8_t*>(static_cast<std::uint8_t*>(data.Scan0) +
-                                                      static_cast<std::ptrdiff_t>(row) *
-                                                          data.Stride);
+    auto* const line = static_cast<std::uint8_t*>(data.Scan0) +
+                       static_cast<std::ptrdiff_t>(row) * data.Stride;
     for (int column = 0; column < width; ++column) {
       const std::uint32_t word =
           pixels[static_cast<std::size_t>(row) * static_cast<std::size_t>(width) +
@@ -521,11 +517,11 @@ bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
       pixel[3] = static_cast<std::uint8_t>((laid_down >> 24) & 0xFFu);
     }
   }
-  static_cast<void>(bitmap.UnlockBits(&data));
+  static_cast<void>(bitmap->UnlockBits(&data));
 
-  Gdiplus::TextureBrush brush(&bitmap, Gdiplus::WrapModeClamp);
-  if (brush.GetLastStatus() != Gdiplus::Ok) {
-    return false;
+  auto brush = std::make_unique<Gdiplus::TextureBrush>(bitmap.get(), Gdiplus::WrapModeClamp);
+  if (brush->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
   }
   // GDI+ maps a brush's own pattern space onto the world with this matrix, so it is the inverse of
   // the one a bitmap pixel's position implies: page -> bitmap is what the sampling above did, and
@@ -533,10 +529,58 @@ bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
   const float pixel_scale = static_cast<float>(width) / bounds.width;
   const Gdiplus::Matrix placement(1.0f / pixel_scale, 0.0f, 0.0f, 1.0f / pixel_scale, bounds.x,
                                   bounds.y);
-  if (brush.SetTransform(&placement) != Gdiplus::Ok) {
+  if (brush->SetTransform(&placement) != Gdiplus::Ok) {
+    return nullptr;
+  }
+  return brush;
+}
+
+bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
+                                            const Gdiplus::GraphicsPath& geometry) {
+  if (!needs_software_ramp(ramp)) {
     return false;
   }
-  return current()->FillPath(&brush, &geometry) == Gdiplus::Ok;
+  Gdiplus::RectF extent;
+  if (geometry.GetBounds(&extent) != Gdiplus::Ok) {
+    return false;
+  }
+  std::unique_ptr<Gdiplus::Bitmap> bitmap;
+  const std::unique_ptr<Gdiplus::TextureBrush> brush =
+      software_ramp_brush(ramp, opacity, extent, bitmap);
+  if (brush == nullptr) {
+    return false;
+  }
+  return current()->FillPath(brush.get(), &geometry) == Gdiplus::Ok;
+}
+
+bool GdiPlusCanvas::stroke_with_software_ramp(const Shader& ramp, float opacity,
+                                              const Paint& stroke,
+                                              const Gdiplus::GraphicsPath& geometry) {
+  if (!needs_software_ramp(ramp)) {
+    return false;
+  }
+  // The raster has to cover the ink, not just the path: a stroke that runs along a straight line
+  // has no height at all, and a ramp sampled over that would be one pixel tall.
+  Gdiplus::RectF extent;
+  if (geometry.GetBounds(&extent) != Gdiplus::Ok) {
+    return true;
+  }
+  const float half = std::isfinite(stroke.stroke_width) ? stroke.stroke_width * 0.5f : 0.0f;
+  extent.Inflate(half, half);
+  std::unique_ptr<Gdiplus::Bitmap> bitmap;
+  const std::unique_ptr<Gdiplus::TextureBrush> brush =
+      software_ramp_brush(ramp, opacity, extent, bitmap);
+  if (brush == nullptr) {
+    return false;
+  }
+  Gdiplus::Pen pen(brush.get(), stroke.stroke_width);
+  if (pen.GetLastStatus() != Gdiplus::Ok || !apply_stroke_style(pen, stroke)) {
+    // A pen GDI+ will not make is one no stroke can be laid down with; the page keeps its other
+    // items, as it does for a native brush that cannot be made.
+    return true;
+  }
+  static_cast<void>(current()->DrawPath(&pen, &geometry));
+  return true;
 }
 
 void GdiPlusCanvas::draw_path(const Path& path, const Paint* fill, const Paint* stroke) {
@@ -566,13 +610,15 @@ void GdiPlusCanvas::draw_path(const Path& path, const Paint* fill, const Paint* 
   // A pen with no width paints nothing: the translator drops such a stroke, and a width that is not
   // a number is no width at all.
   if (stroke != nullptr && std::isfinite(stroke->stroke_width) && stroke->stroke_width > 0.0f) {
-    const std::unique_ptr<Gdiplus::Brush> brush = brush_for(*stroke);
-    if (brush == nullptr || brush->GetLastStatus() != Gdiplus::Ok) {
-      return;
-    }
-    Gdiplus::Pen pen(brush.get(), stroke->stroke_width);
-    if (pen.GetLastStatus() == Gdiplus::Ok && apply_stroke_style(pen, *stroke)) {
-      static_cast<void>(graphics.DrawPath(&pen, &geometry));
+    if (!stroke_with_software_ramp(stroke->shader, stroke->opacity, *stroke, geometry)) {
+      const std::unique_ptr<Gdiplus::Brush> brush = brush_for(*stroke);
+      if (brush == nullptr || brush->GetLastStatus() != Gdiplus::Ok) {
+        return;
+      }
+      Gdiplus::Pen pen(brush.get(), stroke->stroke_width);
+      if (pen.GetLastStatus() == Gdiplus::Ok && apply_stroke_style(pen, *stroke)) {
+        static_cast<void>(graphics.DrawPath(&pen, &geometry));
+      }
     }
   }
 }
