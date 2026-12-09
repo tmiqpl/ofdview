@@ -116,3 +116,17 @@ TEST(rasterise_ramp_samples_its_bounds_at_the_scale_it_is_given) {
   const ofd::render::RampBounds empty{0.0f, 0.0f, 0.0f, 20.0f};
   CHECK(!ofd::render::rasterise_ramp(ramp, empty, 2.0f, width, height, pixels));
 }
+
+TEST(premultiplied_folds_the_colour_alpha_and_the_paint_opacity) {
+  using ofd::render::premultiplied;
+  // 0x80C86432 is A=128, R=200, G=100, B=50. Half alpha over its own colour is 100/50/25, and the
+  // alpha channel is what it was: the word a premultiplied rasteriser blends.
+  CHECK_EQ(premultiplied(0x80C86432u), 0x80643219u);
+  // The paint's own opacity scales the alpha too, because a bitmap brush has no opacity of its own.
+  CHECK_EQ(premultiplied(0x80C86432u, 0.5f), 0x4032190Du);
+  // Nothing there is nothing to lay down, and an opaque colour at full paint opacity is itself.
+  CHECK_EQ(premultiplied(0x00C86432u), 0x00000000u);
+  CHECK_EQ(premultiplied(0xFFC86432u), 0xFFC86432u);
+  // A value no rasteriser should see is full opacity, as the seam's other clamps read it.
+  CHECK_EQ(premultiplied(0xFFC86432u, std::nanf("")), 0xFFC86432u);
+}

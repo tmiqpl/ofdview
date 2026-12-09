@@ -415,7 +415,6 @@ bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
       Gdiplus::Ok) {
     return false;
   }
-  const float scale = std::isfinite(opacity) ? std::clamp(opacity, 0.0f, 1.0f) : 1.0f;
   for (int row = 0; row < height; ++row) {
     auto* const line = reinterpret_cast<std::uint8_t*>(static_cast<std::uint8_t*>(data.Scan0) +
                                                       static_cast<std::ptrdiff_t>(row) *
@@ -425,13 +424,14 @@ bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
           pixels[static_cast<std::size_t>(row) * static_cast<std::size_t>(width) +
                  static_cast<std::size_t>(column)];
       // Premultiplied, because the bitmap is drawn with GDI+'s own blending, and the paint's alpha
-      // folded in here because a texture brush has no opacity of its own.
-      const double alpha = static_cast<double>((word >> 24) & 0xFFu) / 255.0 * scale;
+      // folded in here because a texture brush has no opacity of its own: the one spelling of that
+      // arithmetic, shared with the Direct2D canvas.
+      const std::uint32_t laid_down = premultiplied(word, opacity);
       std::uint8_t* const pixel = line + static_cast<std::ptrdiff_t>(column) * 4;
-      pixel[0] = static_cast<std::uint8_t>(std::lround(((word >> 0) & 0xFFu) * alpha));
-      pixel[1] = static_cast<std::uint8_t>(std::lround(((word >> 8) & 0xFFu) * alpha));
-      pixel[2] = static_cast<std::uint8_t>(std::lround(((word >> 16) & 0xFFu) * alpha));
-      pixel[3] = static_cast<std::uint8_t>(std::lround(((word >> 24) & 0xFFu) * scale));
+      pixel[0] = static_cast<std::uint8_t>(laid_down & 0xFFu);
+      pixel[1] = static_cast<std::uint8_t>((laid_down >> 8) & 0xFFu);
+      pixel[2] = static_cast<std::uint8_t>((laid_down >> 16) & 0xFFu);
+      pixel[3] = static_cast<std::uint8_t>((laid_down >> 24) & 0xFFu);
     }
   }
   static_cast<void>(bitmap.UnlockBits(&data));

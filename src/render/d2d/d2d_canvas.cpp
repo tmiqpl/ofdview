@@ -313,7 +313,8 @@ ComPtr<ID2D1Brush> D2dCanvas::brush_for(const Paint& paint) {
   return brush;
 }
 
-bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, ID2D1Geometry* geometry) {
+bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
+                                        ID2D1Geometry* geometry) {
   if (geometry == nullptr || !needs_software_ramp(ramp)) {
     return false;
   }
@@ -336,20 +337,11 @@ bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, ID2D1Geometry* geome
     return false;
   }
   // The samples are 0xAARRGGBB with straight alpha -- the seam's own order -- and the bitmap is
-  // declared premultiplied because that is the one Direct2D blends. Premultiply them here, as the
-  // GDI+ canvas does, so at full paint opacity a ramp is the same picture on both backends. The
-  // paint's own alpha is not folded in here, though the GDI+ canvas folds it into its own ramp:
-  // this fill has no opacity to spend, and closing that gap is left for another day.
+  // declared premultiplied because that is the one Direct2D blends. Premultiply them here, folding
+  // the paint's own opacity in as the GDI+ canvas does: a bitmap brush has no opacity of its own,
+  // so both backends lay down the same sample.
   for (std::uint32_t& word : pixels) {
-    const std::uint32_t alpha = word >> 24;
-    if (alpha == 0xFFu) {
-      continue;
-    }
-    const auto blend = [alpha](std::uint32_t channel) {
-      return (channel * alpha + 127u) / 255u;
-    };
-    word = (alpha << 24) | (blend((word >> 16) & 0xFFu) << 16) |
-           (blend((word >> 8) & 0xFFu) << 8) | blend(word & 0xFFu);
+    word = premultiplied(word, opacity);
   }
   const D2D1_BITMAP_PROPERTIES bitmap_properties = D2D1::BitmapProperties(
       D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
@@ -379,7 +371,7 @@ void D2dCanvas::draw_path(const Path& path, const Paint* fill, const Paint* stro
     return;
   }
   const ComPtr<ID2D1PathGeometry> geometry = build_geometry(*factory_, path);
-  if (fill != nullptr && !fill_with_software_ramp(fill->shader, geometry.Get())) {
+  if (fill != nullptr && !fill_with_software_ramp(fill->shader, fill->opacity, geometry.Get())) {
     const ComPtr<ID2D1Brush> brush = brush_for(*fill);
     target_->FillGeometry(geometry.Get(), brush.Get());
   }

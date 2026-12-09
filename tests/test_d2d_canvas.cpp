@@ -306,3 +306,31 @@ TEST_REQUIRES_BACKEND(Direct2D, a_software_ramp_lays_its_colour_down_at_its_alph
   CHECK(close_to(pixel[1], 177, 2));  // green
   CHECK(close_to(pixel[2], 227, 2));  // red
 }
+
+TEST_REQUIRES_BACKEND(Direct2D, a_software_ramp_folds_the_paints_opacity_in) {
+  // The same focal ramp at half paint opacity. A bitmap brush has no opacity of its own, so the
+  // canvas folds it into the samples -- and the alpha with it. 0x80C86432 premultiplied and halved
+  // is A=64, R=50, G=25, B=13; over white that reads 204/216/241. A canvas that leaves the paint's
+  // opacity out lays the full-strength picture down and reads 152/177/227 instead.
+  Shader ramp;
+  ramp.kind = Shader::Kind::Radial;
+  ramp.x0 = 40.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.r0 = 10.0f;
+  ramp.r1 = 40.0f;
+  ramp.stops.push_back(ofd::render::GradientStop{0.0f, 0x80C86432u});
+  ramp.stops.push_back(ofd::render::GradientStop{1.0f, 0x80C86432u});
+  Paint fill;
+  fill.shader = ramp;
+  fill.opacity = 0.5f;
+  const ofd::test::Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.draw_path(rect_path(30, 30, 130, 90), &fill, nullptr);
+  });
+  const std::uint8_t* const pixel = bitmap.at(80, 60);
+  REQUIRE(pixel != nullptr);
+  CHECK(close_to(pixel[0], 204, 2));  // blue
+  CHECK(close_to(pixel[1], 216, 2));  // green
+  CHECK(close_to(pixel[2], 241, 2));  // red
+}

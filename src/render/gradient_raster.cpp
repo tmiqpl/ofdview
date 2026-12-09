@@ -136,4 +136,20 @@ std::uint32_t ramp_colour(const Shader& ramp, float position) noexcept {
               mix(low.bgra, high.bgra, 24));
 }
 
+std::uint32_t premultiplied(std::uint32_t word, float opacity) noexcept {
+  const double scale =
+      std::isfinite(opacity) ? std::clamp(static_cast<double>(opacity), 0.0, 1.0) : 1.0;
+  const double alpha_byte = static_cast<double>(channel_of(word, 24));
+  // A colour channel is the sample's own alpha and the paint's opacity together, because the pixel
+  // arrives premultiplied; the alpha channel takes only the opacity. Both are rounded once, in
+  // double, so two sinks cannot disagree by a last bit over the same sample.
+  const auto channel = [alpha_byte, scale](std::uint32_t value) {
+    return static_cast<std::uint32_t>(
+        std::lround(static_cast<double>(value) * alpha_byte / 255.0 * scale));
+  };
+  const auto alpha = static_cast<std::uint32_t>(std::lround(alpha_byte * scale));
+  return (alpha << 24) | (channel((word >> 16) & 0xFFu) << 16) |
+         (channel((word >> 8) & 0xFFu) << 8) | channel(word & 0xFFu);
+}
+
 }  // namespace ofd::render

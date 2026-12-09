@@ -31,6 +31,14 @@ float radial_position(const Shader& ramp, float x, float y) noexcept;
 // interpolates them. 0xAARRGGBB.
 std::uint32_t ramp_colour(const Shader& ramp, float position) noexcept;
 
+// One sample as a rasteriser that blends premultiplied pixels wants it: the straight-alpha word
+// `ramp_colour` gives, its colour multiplied by its own alpha and by `opacity`, and its alpha
+// scaled by `opacity` too, because a bitmap brush has no opacity of its own. One spelling of that
+// arithmetic, so a sink with no native brush for the ramp and a sink that builds the picture itself
+// lay down the same sample. `opacity` outside [0, 1] and one that is not a number read as 1, as
+// every other clamp in the seam does.
+std::uint32_t premultiplied(std::uint32_t bgra, float opacity = 1.0f) noexcept;
+
 // Whether a ramp is one a rasteriser's own radial brush cannot draw: its two circles do not share a
 // centre, which is the eccentric ramp, or the start circle is not inside the end one, which is the
 // degenerate pair a native brush resolves differently from PDF's extend rules -- it pads the last
