@@ -13,11 +13,13 @@
 // on the same backend the same pixels. So the control's "Known limitations" are this API's too --
 // text is drawn and not extractable, nothing is edited or saved, a seal is drawn and not verified.
 //
-// Threading: ofd_init() is called once per thread that will use this API, because it is the thread
-// the rasteriser's COM apartment is made on. A document, and every page of a document, belong to
-// the thread that opened it: every call on them must come from that thread. Several documents may
-// be open at once, on one thread or on several, and they do not share state. A page must be closed
-// before the document it came from.
+// Threading: ofd_init() is called once per thread that will use this API, because the first call on
+// a thread makes that thread's COM apartment (apartment-threaded, OLE1 disabled) and the last
+// ofd_shutdown() leaves it. A thread that already had an apartment of either model keeps it: this
+// API only balances what it made. A document, and every page of a document, belong to the thread
+// that opened it: every call on them must come from that thread. Several documents may be open at
+// once, on one thread or on several, and they do not share state. A page must be closed before the
+// document it came from, and every document before the thread's last ofd_shutdown().
 //
 // No function here throws: a failure comes back as an ofd_status (or as a null handle, a 0 count or
 // an empty string where the return type cannot carry one), and the status and text of the calling

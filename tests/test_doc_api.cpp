@@ -750,6 +750,40 @@ TEST(doc_api_readme_snippet_draws_a_page) {
   ofd_shutdown();
 }
 
+// ofd_doc.h promises ofd_init() is the thread the rasteriser's COM apartment is made on. WIC is
+// created through CoCreateInstance on the opening thread, and an apartment is per thread, so a
+// second thread without one cannot make Direct2D at all -- it falls back or, when the caller named
+// the backend, fails.
+TEST(doc_api_second_thread_gets_its_own_com_apartment) {
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+  ofd_init_options options = {0};
+  options.struct_size = sizeof options;
+  options.backend = OFD_BACKEND_DIRECT2D;
+  REQUIRE(ofd_init(&options) == OFD_OK);
+  ofd_doc* main_document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &main_document) == OFD_OK);
+  ofd_doc_close(main_document);
+  ofd_shutdown();
+
+  bool initialised = false;
+  bool opened = false;
+  std::thread worker([&] {
+    ofd_init_options thread_options = {0};
+    thread_options.struct_size = sizeof thread_options;
+    thread_options.backend = OFD_BACKEND_DIRECT2D;
+    initialised = ofd_init(&thread_options) == OFD_OK;
+    ofd_doc* document = nullptr;
+    opened = ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK;
+    if (document != nullptr) {
+      ofd_doc_close(document);
+    }
+    ofd_shutdown();
+  });
+  worker.join();
+  CHECK(initialised);
+  CHECK(opened);
+}
+
 TEST(doc_api_handle_survives_its_document_but_not_its_life) {
   // The promises of ofd_doc.h: a page whose document closed is refused, closing a document twice
   // does nothing, and a stale document handle cannot reach the document that reuses its memory.
