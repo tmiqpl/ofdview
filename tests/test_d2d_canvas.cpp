@@ -110,8 +110,6 @@ bool close_to(int actual, int expected, int tolerance) {
   return std::abs(actual - expected) <= tolerance;
 }
 
-void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
-
 }  // namespace
 
 TEST_REQUIRES_BACKEND(Direct2D, a_filled_path_puts_ink_where_the_points_say) {
@@ -214,8 +212,7 @@ TEST_REQUIRES_BACKEND(Direct2D, a_glyph_run_lands_at_its_placement) {
   const ofd::render::FontRequest request{"Segoe UI", false, false, 400, false, false};
   const ofd::render::Typeface* const face = fonts.match(request);
   if (face == nullptr || !face->has_glyph('H')) {
-    note_skip("Segoe UI is not installed");
-    return;
+    SKIP("Segoe UI is not installed");
   }
   const std::uint16_t glyph = face->glyph_id('H');
   const Paint fill = opaque_black();

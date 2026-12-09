@@ -44,8 +44,6 @@ ofd::render::D2dFontLibrary& fonts() {
   return library;
 }
 
-void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
-
 DisplayList canvas(float width_dip = 200.0f, float height_dip = 100.0f) {
   DisplayList list;
   list.width_dip = width_dip;
@@ -229,8 +227,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_slants_a_family_that_has_no_italic_f
   // asked to be seen. The slanted run reaches further right at the top than the upright one.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   ofd::render::D2dFontLibrary provider;
   REQUIRE(provider.from_memory(font, "Upright Only", 0) != nullptr);
@@ -351,8 +348,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_embedded_font_draws) {
   // embedded_fonts the run is answered by the system fallback chain instead of the document.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
 
   const std::string family = "Ofd Embedded Only Sans";

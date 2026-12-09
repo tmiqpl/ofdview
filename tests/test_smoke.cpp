@@ -18,6 +18,19 @@ TEST(deps_pugixml_linked) {
   CHECK_EQ(doc.child("a").attribute("x").as_int(), 1);
 }
 
+TEST(harness_counts_a_runtime_skip_and_does_not_call_it_a_failure) {
+  // A case that cannot run on this machine -- a font it does not install, a backend that draws
+  // nothing -- used to print a line and still report [ OK ], which made a run look complete when
+  // it was not. The tally is the registry's own, so a registry of its own is what checks it.
+  ofd::test::Registry probe;
+  probe.set_quiet(true);
+  probe.add("a_case_that_cannot_run_here", [] { SKIP("this machine lacks what it needs"); },
+            nullptr);
+  CHECK_EQ(probe.run_all(nullptr, nullptr), 0);
+  CHECK_EQ(probe.runtime_skips(), 1);
+  CHECK_EQ(probe.run_count(), 0);
+}
+
 TEST(harness_compares_c_strings_by_text) {
   // Two separate buffers holding the same text are the same string. Comparing the two pointers
   // instead is how a CHECK_EQ on C strings reports a false failure -- or, when the compiler

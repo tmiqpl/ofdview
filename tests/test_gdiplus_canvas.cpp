@@ -172,8 +172,6 @@ bool close_to(int actual, int expected, int tolerance) {
   return std::abs(actual - expected) <= tolerance;
 }
 
-void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
-
 }  // namespace
 
 TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_fills_the_points_it_is_given) {
@@ -367,8 +365,7 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_places_a_glyph_run) {
   const FontRequest request{"Segoe UI", false, false, 400, false, false};
   const ofd::render::Typeface* const face = fonts.match(request);
   if (face == nullptr || !face->has_glyph('H')) {
-    note_skip("Segoe UI is not installed");
-    return;
+    SKIP("Segoe UI is not installed");
   }
   const std::uint16_t glyph = face->glyph_id('H');
   const Paint fill = opaque_black();
@@ -407,8 +404,7 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_glyph_in_a_shifted_group_lands_where_its_placem
   const FontRequest request{"Segoe UI", false, false, 400, false, false};
   const ofd::render::Typeface* const face = fonts.match(request);
   if (face == nullptr || !face->has_glyph('g')) {
-    note_skip("Segoe UI is not installed");
-    return;
+    SKIP("Segoe UI is not installed");
   }
   const std::uint16_t glyph = face->glyph_id('g');
   const Paint fill = opaque_black();
