@@ -13,18 +13,15 @@
 // the exporter's scope guard do.
 
 #include <cstddef>
-#include <cstdint>
-#include <list>
-#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
 #include <d2d1.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include "render/image_store.hpp"
 #include "render/images.hpp"
 
 namespace ofd::render {
@@ -67,10 +64,10 @@ class D2dImage final : public Image {
   std::string key_;
 };
 
-// The pictures one Direct2D device has decoded. Like the font library it outlives a frame and is
-// reset between documents. The entry the preceding decode answered is held until the next one, so
-// a mask can be decoded after the picture it cuts without the budget taking that picture away.
-class D2dImages final : public Images {
+// The pictures one Direct2D device has decoded, kept by the shared cache policy
+// (render/image_store.hpp). Like the font library it outlives a frame and is reset between
+// documents.
+class D2dImages final : public Images, public ImageStore<D2dImage> {
  public:
   // `factory` must outlive the pictures: its WIC factory is what they are decoded through.
   // `budget_bytes` is a soft cap on the decoded pixels kept resident, counted as four bytes per
@@ -89,35 +86,15 @@ class D2dImages final : public Images {
   // away.
   void clear_target() noexcept;
 
-  // Decoded bytes currently resident. The picture just handed out is included even when it alone
-  // exceeds the budget: the cap is soft, and a picture that does not fit is still a picture the
-  // caller asked for.
-  std::size_t used_bytes() const noexcept { return used_bytes_; }
-
  private:
-  struct Entry {
-    std::unique_ptr<D2dImage> picture;
-    std::list<std::string>::iterator order;  // this entry's place in lru_, newest first
-  };
-
   // The pixels of `encoded`, or null when they are not a picture this sink can read.
   Microsoft::WRL::ComPtr<IWICBitmap> decode_pixels(std::span<const std::byte> encoded,
                                                    bool key_near_white);
-  // The entry `key` names, remembered with `pixels`; null when the pixels are unusable.
-  const D2dImage* remember(std::string key, Microsoft::WRL::ComPtr<IWICBitmap> pixels);
   void drop_bitmaps() noexcept;
-  void evict_oldest();
 
   D2dFactory& factory_;
-  std::size_t budget_bytes_;
-  std::size_t used_bytes_{0};
   // Not owned: the backend owns its window target, an exporter its own.
   ID2D1RenderTarget* current_target_{nullptr};
-  std::list<std::string> lru_;
-  std::unordered_map<std::string, Entry> entries_;
-  // The key the preceding decode answered, held so the next decode cannot evict it: the translator
-  // decodes a picture, then its mask, and only then asks for the cut. Empty when nothing is held.
-  std::string pinned_key_;
 };
 
 }  // namespace ofd::render

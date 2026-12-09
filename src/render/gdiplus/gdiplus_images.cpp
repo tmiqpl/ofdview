@@ -13,30 +13,6 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// How near white a pixel has to be before a seal impression's paper is keyed out. A scanned paper
-// is not exactly 255 after JPEG compression, and a colour the eye reads as paper is well above
-// this; a stamp's own pale ink is below it.
-constexpr BYTE kPaperThreshold = 245;
-
-// The cache key: two decodes of the same file -- keyed and not, cut out by one mask or another --
-// are two different pictures, so they cannot share an entry. A mask is part of the key because the
-// same picture under two masks is two pictures, and the cost is the picture's, not the mask's.
-std::string cache_key(std::string_view resource_id, bool key_near_white, std::string_view mask_key) {
-  std::string key(resource_id);
-  if (key_near_white) {
-    key.push_back('\x01');
-  }
-  if (!mask_key.empty()) {
-    key.push_back('\x02');
-    key.append(mask_key);
-  }
-  return key;
-}
-
-// SHCreateMemStream makes a read-only IStream over a block of memory and takes the length as a
-// UINT. The bytes it points at are the caller's, which outlive the whole of the decode.
-constexpr std::size_t kMaxStreamBytes = 0xFFFFFFFFu;
-
 // The picture redrawn into a bitmap whose pixels a caller can read and write -- one known layout,
 // whatever the decoded file was: a palette, 24-bit, 32-bit straight alpha and premultiplied all
 // come out the same. Keying and masking both need the pixels, and a picture that cannot be redrawn
@@ -76,25 +52,27 @@ GdiPlusImage::GdiPlusImage(std::unique_ptr<Gdiplus::Image> image, std::size_t by
   }
 }
 
-GdiPlusImages::GdiPlusImages(std::size_t budget_bytes) : budget_bytes_(budget_bytes) {}
+GdiPlusImages::GdiPlusImages(std::size_t budget_bytes) : ImageStore<GdiPlusImage>(budget_bytes) {}
 
 const Image* GdiPlusImages::decode(std::string_view id, std::span<const std::byte> bytes,
                                    DecodeOptions options) {
-  const std::string key = cache_key(id, options.key_near_white, {});
-  const std::unordered_map<std::string, Entry>::iterator found = entries_.find(key);
-  if (found != entries_.end()) {
-    // A hit is the whole point of the cache: the file is not looked at, and the entry becomes the
-    // newest so the next eviction takes something else.
-    lru_.splice(lru_.begin(), lru_, found->second.order);
-    pinned_key_ = key;
-    return found->second.picture.get();
+  const std::string key = image_cache_key(id, options.key_near_white, {});
+  if (const GdiPlusImage* const resident = find(key); resident != nullptr) {
+    // A hit is the whole point of the cache: the file is not looked at.
+    return resident;
   }
   // Nothing to decode: the layout pass could not read the file the document names, and the page
   // draws around the hole. It is not cached, because a later load may ship the file.
   if (bytes.empty()) {
     return nullptr;
   }
-  return remember(key, decode_picture(bytes, options.key_near_white));
+  std::unique_ptr<Gdiplus::Image> picture = decode_picture(bytes, options.key_near_white);
+  if (picture == nullptr) {
+    return nullptr;
+  }
+  const std::size_t decoded = static_cast<std::size_t>(picture->GetWidth()) *
+                              static_cast<std::size_t>(picture->GetHeight()) * 4u;
+  return add(key, std::make_unique<GdiPlusImage>(std::move(picture), decoded, key));
 }
 
 const Image* GdiPlusImages::masked(const Image& base, const Image& mask) {
@@ -104,12 +82,9 @@ const Image* GdiPlusImages::masked(const Image& base, const Image& mask) {
     // A picture this store did not decode is one it cannot cut, and the caller draws `base` whole.
     return nullptr;
   }
-  const std::string key = cache_key(picture->key(), false, cut_by->key());
-  if (const std::unordered_map<std::string, Entry>::iterator found = entries_.find(key);
-      found != entries_.end()) {
-    lru_.splice(lru_.begin(), lru_, found->second.order);
-    pinned_key_ = key;
-    return found->second.picture.get();
+  const std::string key = image_cache_key(picture->key(), false, cut_by->key());
+  if (const GdiPlusImage* const resident = find(key); resident != nullptr) {
+    return resident;
   }
 
   // The cut is a picture of its own: the base's pixels are copied, so the mask never touches the
@@ -155,60 +130,18 @@ const Image* GdiPlusImages::masked(const Image& base, const Image& mask) {
     // A cut that could not be made is no picture either, for the same reason.
     return nullptr;
   }
-  return remember(key, std::move(pixels));
-}
-
-const GdiPlusImage* GdiPlusImages::remember(std::string key,
-                                            std::unique_ptr<Gdiplus::Image> picture) {
-  if (picture == nullptr) {
-    return nullptr;
-  }
-  const std::size_t bytes = static_cast<std::size_t>(picture->GetWidth()) *
-                            static_cast<std::size_t>(picture->GetHeight()) * 4u;
-  auto decoded = std::make_unique<GdiPlusImage>(std::move(picture), bytes, key);
-  const GdiPlusImage* const resident = decoded.get();
-  lru_.push_front(key);
-  entries_.emplace(lru_.front(), Entry{std::move(decoded), lru_.begin()});
-  used_bytes_ += bytes;
-
-  // The cap is soft. The picture just decoded is already answered below, so it is never the one
-  // evicted; only the older entries go, oldest first, until what is left fits. The entry the
-  // preceding decode answered stays too: the translator decodes a picture and then its mask before
-  // asking for the cut, and the base picture must still be there when it does.
-  while (used_bytes_ > budget_bytes_ && entries_.size() > 1) {
-    if (!pinned_key_.empty() && lru_.back() == pinned_key_) {
-      break;
-    }
-    evict_oldest();
-  }
-  pinned_key_ = key;
-  return resident;
+  const std::size_t decoded = static_cast<std::size_t>(width) *
+                              static_cast<std::size_t>(height) * 4u;
+  return add(key, std::make_unique<GdiPlusImage>(std::move(pixels), decoded, key));
 }
 
 void GdiPlusImages::reset() {
-  entries_.clear();
-  lru_.clear();
-  used_bytes_ = 0;
-  pinned_key_.clear();
-}
-
-void GdiPlusImages::evict_oldest() {
-  const std::unordered_map<std::string, Entry>::iterator oldest = entries_.find(lru_.back());
-  if (oldest == entries_.end()) {
-    // A name the map no longer holds is bookkeeping, not an entry: drop it and say nothing was
-    // evicted, so that the loop that called this still sees the list shrink instead of spinning on
-    // the same stale name.
-    lru_.pop_back();
-    return;
-  }
-  used_bytes_ -= oldest->second.picture->bytes();
-  entries_.erase(oldest);
-  lru_.pop_back();
+  ImageStore<GdiPlusImage>::reset();
 }
 
 std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode_picture(std::span<const std::byte> encoded,
                                                               bool key_near_white) const {
-  if (encoded.empty() || encoded.size() > kMaxStreamBytes) {
+  if (encoded.empty() || encoded.size() > kMaxEncodedBytes) {
     return nullptr;
   }
 
