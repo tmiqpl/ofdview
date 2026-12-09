@@ -104,9 +104,11 @@ class Backend {
   // `height_px` pixels at `dpi` -- and clears it with `background`, 0xAARRGGBB in the order the
   // display list carries. Returns the device to paint the frame's pages through, which stays valid
   // until end_frame(), or null when there is nothing to present to: no window, or an empty client
-  // area, which is not a failure. A surface that cannot be made is null too, and end_frame()
-  // answers its failure then, because a window left blank by every frame after it would be worse
-  // than one reported as failed.
+  // area, which is not a failure. The surface it paints into is `width_px` by `height_px`: one
+  // standing at another size is rebuilt for this frame, so what end_frame() presents is the frame's
+  // own size and never the previous one scaled or clipped. A surface that cannot be made is null
+  // too, and end_frame() answers its failure then, because a window left blank by every frame after
+  // it would be worse than one reported as failed.
   virtual Device* begin_frame(int width_px, int height_px, unsigned dpi,
                               std::uint32_t background) = 0;
   // Ends the frame begin_frame() started and presents it. Called exactly once after every

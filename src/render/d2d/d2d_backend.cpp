@@ -145,8 +145,8 @@ bool D2dBackend::resize(int width_px, int height_px, unsigned dpi) {
   if (FAILED(hr)) {
     // A target whose device has left is not a resize failure: the next paint reports the loss and
     // the caller recovers, which is the one place it is handled. Any other failure leaves the
-    // surface at the old size, and it is the next resize -- a size or a DPI change, not the next
-    // paint -- that tries again.
+    // surface at the old size, and either the next resize or a frame asked for at that size --
+    // begin_frame() rebuilds a surface of another size -- repairs it.
     return lost(status_of(hr));
   }
   return true;
@@ -163,6 +163,16 @@ Device* D2dBackend::begin_frame(int width_px, int height_px, unsigned dpi,
   width_ = width_px;
   height_ = height_px;
   dpi_ = dpi != 0 ? dpi : kBaseDpi;
+  // A surface standing at another size is the one this frame would paint into, and a frame
+  // painted into it is clipped by the presentation that follows. It goes before the frame begins:
+  // making the target again is what a first frame does, and a failure is the same failure.
+  if (target_ != nullptr) {
+    const D2D1_SIZE_U current = target_->GetPixelSize();
+    if (current.width != static_cast<UINT32>(width_) ||
+        current.height != static_cast<UINT32>(height_)) {
+      release_target();
+    }
+  }
   if (!target_ && !make_target()) {
     // A surface that cannot be made is a failed frame, never a blank one presented as success --
     // that would leave the window white for every frame after. There is no target to hand back,

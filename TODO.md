@@ -6,7 +6,9 @@ does not implement, chosen on purpose. These are loose ends in code that is othe
 
 None of them is a user-visible defect today: the two that could be (a clip that costs a layer per
 item, a group that costs a surface per frame) need a document shaped to reach them, and the rest are
-gaps in what the tests and the headers promise.
+the PNG writer Windows XP cannot load, a stand-in font drawn at the run's size, two flakes nothing
+has reproduced, and two frame-seam gaps: a failure message that outlives the failure it reports, and
+a GDI+ backend whose tests state fewer of the frame cases than Direct2D's.
 
 ## A masked layer per rectangular clip (2026-12-07) -- open
 
@@ -87,28 +89,8 @@ backend cannot be built on XP anyway.
 GDI+ writes PNG on its own -- `GdipSaveImageToStream` with the `image/png` codec from
 `GetImageEncoders` -- so the writer only has to pick the codec instead of the encoder, and carry the
 DPI the export documents: `Bitmap::SetResolution(dpi, dpi, UnitPixel)` before the save, which is what
-writes the PNG's `pHYs`. That DPI has no test today; see the entry below, which that work would close.
-
-## The exported PNG's density has no test -- open
-
-`render_to_png` documents that the file carries the DPI the page was rasterised at
-(`frame->SetResolution` in `include/ofdview/ofdview.hpp`, which the WIC PNG encoder turns into a
-`pHYs` chunk), and a host that prints the file depends on it -- a page exported on a 150% display
-prints at A4 rather than at 150% of it. No case in `tests/` reads that chunk back. The smallest fix
-is one test: export a page at a known DPI, walk the PNG's chunk list for `pHYs`, and check its
-pixels-per-metre against `round(dpi / 0.0254)`. It belongs with the XP work above, since a GDI+
-writer would have to write the same chunk by hand.
-
-## Nothing asserts the XP subsystem version -- open
-
-`tests/test_no_d3d_imports.cpp` proves the import tables name nothing XP lacks, which is what a
-skipped NuGet restore breaks. It does not prove the image header says 5.01: that number is written by
-`WindowsTargetPlatformMinVersion` through YY-Thunks, and a property changed -- or a thunks package
-upgraded to one that guesses differently -- would leave every import test green and the DLL
-unloadable on XP. The smallest fix is the same test reading the PE optional header's
-`MajorSubsystemVersion`/`MinorSubsystemVersion` and asserting 5.01. (The file above used to claim
-"5.01 on x86 and 5.02 on x64"; there is no x64 configuration -- `CMakePresets.json` has one preset,
-`vs2026-x86`, `Win32` -- so that half was speculation, and this test is what would settle it.)
+writes the PNG's `pHYs`. That DPI now has a test -- `export_png_carries_the_density_as_phys` in
+`tests/test_export.cpp` reads the `pHYs` chunk back out of the exported file.
 
 ## A stand-in font is drawn at the run's size -- open
 
@@ -122,30 +104,6 @@ between the two faces' em squares. The smallest fix is a scale on the segment (a
 which is also what a document-specified substitution scale would need; nothing in the seam blocks it,
 the display list simply does not record one today.
 
-## `ofd::Frame` has no producer -- open
-
-`src/ofd/paint_page.hpp` still declares `Frame` (a span of `PagePlacement`s and the colour behind
-them), and its own comment says "no production code builds one today -- the control builds a
-`vector<PagePlacement>` and calls `begin_frame`/`paint_page` directly". Only
-`tests/test_backend.cpp` and `tests/test_gdiplus_path.cpp` name that struct -- the name is not free:
-`src/ofd/layout_internal.hpp` also declares `ofd::Frame`, an alias for `Matrix`, which every
-`layout_*.cpp` uses. It is kept for a print or export loop that will want one container, which is a
-reservation and not a use: either delete it until that loop exists, or say in the header that it is a
-shape the tests hold open. (`PagePlacement` itself is live -- it is what the control and the export
-pass to `paint_page`.)
-
-## `begin_frame` does not resize a standing surface -- open
-
-`D2dBackend::begin_frame` and `GdiPlusBackend::begin_frame` record the frame's width and height and
-build the surface only when there is none (`if (!target_)` / `if (surface_ == nullptr)`), so a frame
-at a new size paints into the previous bitmap -- clipped on Direct2D, with the rest of the window left
-as the last frame left it, and stretched to the new size on GDI+, whose `end_frame` draws the old
-bitmap into the new client rectangle. Unreachable today because the control rebuilds on `WM_SIZE` and
-the export builds its own target, and `end_frame` would present the stale surface as a success. The
-smallest fix is to compare the recorded size with the surface's and rebuild when they differ, or to
-state the precondition in `src/render/device.hpp`; until one of the two is done, the seam's contract is
-narrower than its signature suggests.
-
 ## A text case that went red once -- open
 
 `gdiplus_text_draws_a_nameless_subset_by_glyph_index` (`tests/test_gdiplus_text.cpp`) failed once on
@@ -155,6 +113,11 @@ under a name the document invented; it has not been reproduced, so nothing has b
 would settle it is the failure's own numbers (which ascent, from which face) recorded the next time
 it happens -- and the check has to change first, because `CHECK` prints the expression it failed on,
 not the value it measured or the face that answered, and the log of that red run was not kept.
+It has since happened a third time, and that one is the first with the test and the line known:
+`ctest`'s `ofdview_tests_gdiplus` entry failed on `tests/test_gdiplus_text.cpp:872`
+(`face->metrics(40.0f).ascent > 20.0f`) in the worktree
+`E:/projects/ofdview/.worktrees/todo-batch-one`, right after a build, and passed on the next two
+runs -- and the measured ascent still did not print, which is this entry's first ask unmet.
 
 ## A Direct2D test run that failed once after a rebuild (2026-12-09) -- open
 
@@ -163,7 +126,33 @@ after a rebuild and never reproduced in nineteen later runs over the same work. 
 was lost with `LastTest.log`, so there is nothing yet to diagnose: it may be a flake in the suite,
 a machine-level one, or a stale artefact of the rebuild itself. If it recurs, capture
 `build-x86/Testing/Temporary/LastTest.log` before re-running -- the same ask as the entry above
-about the text case that went red once.
+about the text case that went red once. It has since happened a second time: the first `ctest` run
+in the worktree `E:/projects/ofdview/.worktrees/todo-batch-one`, immediately after the first build
+there, failed on `ofdview_tests_direct2d` (`LastTestsFailed.log` read `1:ofdview_tests_direct2d`)
+and passed on the next two runs -- and its detail was lost exactly as this entry warns, because the
+follow-up run overwrote `LastTest.log`.
+
+## The export's failure message outlives the failure (2026-12-09) -- open
+
+`apply_client_size` in `src/view/view.cpp` records "the client area could not be resized" in
+`last_error` when `backend->resize()` fails, and nothing clears it when a later paint succeeds. The
+frame seam narrowed the gap between the two: `begin_frame` now rebuilds a surface that stands at
+another size, so the next paint repairs the size while `ofd_view_last_error` still reports the
+failure it repaired -- a host reading the error after a good frame is told about a resize that is
+over. The smallest fix is to clear `last_error` where a frame succeeds, which is a policy for that
+field rather than a line in the paint path: a failed page and a failed frame both set it today, and
+a success is the only place that can say the message is spent.
+
+## Two backend divergences the tests do not pin (2026-12-09) -- open
+
+The two rasterisers answer three of the frame cases alike, and the tests measure only one of them.
+GDI+ has no 0 x 0-client-area case and no rebuild-failure case, both of which Direct2D states in
+`tests/test_backend.cpp`; and `resize(0, 0)` drops GDI+'s surface where Direct2D keeps its target --
+a window that is gone against a client area that is merely empty, so the difference is real but only
+one side is asserted. The smallest fix is the 0 x 0 case as a test beside its Direct2D twin, next to
+`gdiplus_begin_frame_rebuilds_a_surface_of_another_size` in `tests/test_gdiplus_path.cpp`; the
+rebuild-failure case wants the GDI+ twin of `set_target_failure_for_testing` first, which that
+backend does not have -- `make_surface` fails only when GDI+ will not make the bitmap.
 
 ## The schema-model review (2026-12-05) -- paid
 

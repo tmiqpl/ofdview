@@ -3,7 +3,9 @@
 // DirectWrite (both are reached through LoadLibrary), and no C runtime (/MT links it in). The check
 // reads the PE import directory of the running executable, of the demo and of ofdview.dll itself.
 // What it cannot see is a LoadLibrary at run time, which would leave the import directory
-// untouched; the requirement is about linkage, and that is what this reads.
+// untouched; the requirement is about linkage, and that is what this reads. The one thing outside
+// those tables is the subsystem version the loader reads before it maps the image, so that is read
+// from the optional header too.
 
 #include <windows.h>
 
@@ -15,6 +17,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "test_framework.hpp"
@@ -78,41 +81,57 @@ struct ImportedName {
   std::string function;
 };
 
-// Everything an image imports, module by module in the order the import directory lists it.
-std::vector<ImportedName> imported_names(const std::filesystem::path& exe) {
-  const Bytes bytes = read_file(exe);
+// The part of a PE image both readers below start from: its file header, and where the optional
+// header begins and which of its two widths it is. Either width appears because the x64 and the x86
+// build both make executables this guard has to read, and the optional headers of the two are laid
+// out differently, so each caller reads it as its own structure.
+struct PeLayout {
+  IMAGE_FILE_HEADER file;
+  std::size_t optional;
+  WORD magic;
+};
 
+// The DOS header, the NT signature and the file header, in the order the loader reads them, with
+// the fault messages naming the file the bytes were read from.
+PeLayout pe_layout(const Bytes& bytes, const std::filesystem::path& image) {
   const IMAGE_DOS_HEADER dos = load_at<IMAGE_DOS_HEADER>(bytes, 0);
   if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0) {
-    throw std::runtime_error(exe.string() + " is not a PE image");
+    throw std::runtime_error(image.string() + " is not a PE image");
   }
   const std::size_t nt = static_cast<std::size_t>(dos.e_lfanew);
   if (load_at<DWORD>(bytes, nt) != IMAGE_NT_SIGNATURE) {
-    throw std::runtime_error(exe.string() + " has no NT headers");
+    throw std::runtime_error(image.string() + " has no NT headers");
   }
   const IMAGE_FILE_HEADER file = load_at<IMAGE_FILE_HEADER>(bytes, nt + 4);
   const std::size_t optional = nt + 4 + sizeof(IMAGE_FILE_HEADER);
   const WORD magic = load_at<WORD>(bytes, optional);
-  // Either width: the x64 and the x86 build both make executables this guard has to read, and the
-  // optional headers of the two are laid out differently, so each is read as its own structure.
+  if (magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC && magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+    throw std::runtime_error(image.string() + " is not a PE32 or PE32+ image");
+  }
+  return PeLayout{file, optional, magic};
+}
+
+// Everything an image imports, module by module in the order the import directory lists it.
+std::vector<ImportedName> imported_names(const std::filesystem::path& exe) {
+  const Bytes bytes = read_file(exe);
+  const PeLayout layout = pe_layout(bytes, exe);
+
   IMAGE_DATA_DIRECTORY imports{};
-  if (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
-    imports = load_at<IMAGE_OPTIONAL_HEADER64>(bytes, optional)
-                  .DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-  } else if (magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
-    imports = load_at<IMAGE_OPTIONAL_HEADER32>(bytes, optional)
+  if (layout.magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+    imports = load_at<IMAGE_OPTIONAL_HEADER64>(bytes, layout.optional)
                   .DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
   } else {
-    throw std::runtime_error(exe.string() + " is not a PE32 or PE32+ image");
+    imports = load_at<IMAGE_OPTIONAL_HEADER32>(bytes, layout.optional)
+                  .DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
   }
   if (imports.VirtualAddress == 0 || imports.Size == 0) {
     return {};
   }
 
   // The directories are RVAs; the bytes on disk are addressed by file offset.
-  const std::size_t sections = optional + file.SizeOfOptionalHeader;
+  const std::size_t sections = layout.optional + layout.file.SizeOfOptionalHeader;
   auto offset_of = [&](std::uint32_t rva) -> std::size_t {
-    for (WORD index = 0; index < file.NumberOfSections; ++index) {
+    for (WORD index = 0; index < layout.file.NumberOfSections; ++index) {
       const IMAGE_SECTION_HEADER section =
           load_at<IMAGE_SECTION_HEADER>(bytes, sections + index * sizeof(IMAGE_SECTION_HEADER));
       const std::size_t span =
@@ -150,7 +169,7 @@ std::vector<ImportedName> imported_names(const std::filesystem::path& exe) {
     if (lookup == 0) {
       continue;
     }
-    const std::size_t width = magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC ? 8 : 4;
+    const std::size_t width = layout.magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC ? 8 : 4;
     for (std::size_t entry = offset_of(lookup);; entry += width) {
       const std::uint64_t thunk = width == 8 ? load_at<std::uint64_t>(bytes, entry)
                                              : load_at<std::uint32_t>(bytes, entry);
@@ -167,6 +186,21 @@ std::vector<ImportedName> imported_names(const std::filesystem::path& exe) {
     }
   }
   return names;
+}
+
+// The version the loader reads before it maps the image. YY-Thunks writes it from
+// `WindowsTargetPlatformMinVersion`, so a property changed -- or a thunks package that guesses
+// differently -- leaves every import test green and the DLL unloadable on XP, which is the one
+// thing the import tables cannot show.
+std::pair<WORD, WORD> subsystem_version(const std::filesystem::path& image) {
+  const Bytes bytes = read_file(image);
+  const PeLayout layout = pe_layout(bytes, image);
+  if (layout.magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+    const IMAGE_OPTIONAL_HEADER64 header = load_at<IMAGE_OPTIONAL_HEADER64>(bytes, layout.optional);
+    return {header.MajorSubsystemVersion, header.MinorSubsystemVersion};
+  }
+  const IMAGE_OPTIONAL_HEADER32 header = load_at<IMAGE_OPTIONAL_HEADER32>(bytes, layout.optional);
+  return {header.MajorSubsystemVersion, header.MinorSubsystemVersion};
 }
 
 // The DLL names in an image's import directory, lower case.
@@ -340,4 +374,24 @@ TEST(the_dll_asks_windows_xp_for_nothing_it_never_had) {
     CHECK(after_xp.count(lower(import.function)) == 0);
   }
   CHECK(saw_any);
+}
+
+// Every image a host can deploy asks for 5.01 and no newer system, which is what makes it start
+// on XP at all: the thunks above make the entry points exist, and this is the number the loader
+// checks before it runs any of them.
+TEST(the_images_ask_windows_xp) {
+  std::vector<std::filesystem::path> images{current_executable()};
+  const std::filesystem::path beside = current_executable().parent_path();
+  if (std::filesystem::exists(beside / "ofdview_demo.exe")) {
+    images.push_back(beside / "ofdview_demo.exe");
+  }
+  if (std::filesystem::exists(beside / "ofdview.dll")) {
+    images.push_back(beside / "ofdview.dll");
+  }
+  REQUIRE(!images.empty());
+  for (const std::filesystem::path& image : images) {
+    const std::pair<WORD, WORD> version = subsystem_version(image);
+    CHECK_EQ(version.first, WORD{5});
+    CHECK_EQ(version.second, WORD{1});
+  }
 }
