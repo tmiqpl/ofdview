@@ -679,23 +679,34 @@ Gdiplus::Graphics* GdiPlusCanvas::layer_surface(std::size_t depth, const Gdiplus
     // Grown, never shrunk: a group's clip is what it can reach on the page, which changes with the
     // zoom but rarely shrinks between two groups of one document, and the surface is cleared before
     // every use so nothing of the group before it survives.
-    surface.width = (std::max)(surface.width, bounds.Width);
-    surface.height = (std::max)(surface.height, bounds.Height);
-    surface.graphics.reset();
-    surface.bitmap =
-        std::make_unique<Gdiplus::Bitmap>(surface.width, surface.height, PixelFormat32bppPARGB);
-    if (surface.bitmap->GetLastStatus() != Gdiplus::Ok) {
-      surface.bitmap.reset();
-      surface.width = 0;
-      surface.height = 0;
+    //
+    // The surface is rebuilt whole or not at all. A bitmap that was made and a graphics over it
+    // that was not used to leave the bitmap and its size behind, so the next group saw a surface
+    // that looked ready and drew into a null graphics. Both failures now end in the same empty
+    // scratch, and the next group makes its own.
+    const int width = (std::max)(surface.width, bounds.Width);
+    const int height = (std::max)(surface.height, bounds.Height);
+    Scratch rebuilt;
+    if (width > 0 && height > 0) {
+      rebuilt.bitmap = std::make_unique<Gdiplus::Bitmap>(width, height, PixelFormat32bppPARGB);
+      if (rebuilt.bitmap->GetLastStatus() == Gdiplus::Ok) {
+        rebuilt.graphics = std::make_unique<Gdiplus::Graphics>(rebuilt.bitmap.get());
+        if (rebuilt.graphics->GetLastStatus() == Gdiplus::Ok) {
+          rebuilt.width = width;
+          rebuilt.height = height;
+        } else {
+          rebuilt = Scratch{};
+        }
+      } else {
+        rebuilt = Scratch{};
+      }
+    }
+    if (rebuilt.bitmap == nullptr) {
+      surface = Scratch{};
       return nullptr;
     }
-    surface.graphics = std::make_unique<Gdiplus::Graphics>(surface.bitmap.get());
-    if (surface.graphics->GetLastStatus() != Gdiplus::Ok) {
-      surface.graphics.reset();
-      return nullptr;
-    }
-    configure(*surface.graphics);
+    configure(*rebuilt.graphics);
+    surface = std::move(rebuilt);
   }
   // The surface is one group's, and the next group's content starts from a transparent page: the
   // clip a group pushed and left open does not reach the group after it, and neither does its ink.

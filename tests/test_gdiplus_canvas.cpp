@@ -24,6 +24,7 @@
 #include "render/gdiplus/gdiplus_fonts.hpp"
 #include "render/gdiplus/gdiplus_images.hpp"
 #include "render/images.hpp"
+#include "render/render_error.hpp"
 #include "test_framework.hpp"
 
 namespace {
