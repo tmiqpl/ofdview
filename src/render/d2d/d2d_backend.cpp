@@ -145,8 +145,8 @@ bool D2dBackend::resize(int width_px, int height_px, unsigned dpi) {
   if (FAILED(hr)) {
     // A target whose device has left is not a resize failure: the next paint reports the loss and
     // the caller recovers, which is the one place it is handled. Any other failure leaves the
-    // surface at the old size, and it is the next resize -- a size or a DPI change, not the next
-    // paint -- that tries again.
+    // surface at the old size, and either the next resize or a frame asked for at that size --
+    // begin_frame() rebuilds a surface of another size -- repairs it.
     return lost(status_of(hr));
   }
   return true;

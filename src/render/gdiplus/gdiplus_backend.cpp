@@ -178,8 +178,8 @@ Device* GdiPlusBackend::begin_frame(int width_px, int height_px, unsigned dpi,
   height_ = height_px;
   dpi_ = dpi != 0 ? dpi : kBaseDpi;
   // The surface a frame paints into is the frame's size: one standing at another size is rebuilt
-  // rather than stretched into the new client rectangle by end_frame(). An empty buffer is a
-  // surface that was never made, so it is rebuilt too.
+  // rather than stretched into the new client rectangle by end_frame(). A surface that was never
+  // made is made here, so either arm of the condition below ends with a buffer of the frame's size.
   const bool wrong_size =
       surface_ != nullptr && surface_->backbuffer != nullptr &&
       (surface_->backbuffer->GetWidth() != static_cast<UINT>(width_) ||

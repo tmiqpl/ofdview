@@ -9,7 +9,6 @@
 // business rules, src/render stays free of OFD vocabulary. A new sink is a Device and nothing else.
 
 #include <cstddef>
-#include <cstdint>
 
 #include "ofd/display_list.hpp"
 #include "render/device.hpp"

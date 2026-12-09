@@ -125,7 +125,8 @@ class TemporaryPng {
   const wchar_t* path() const noexcept { return wide_path_.c_str(); }
 
   // The `pHYs` chunk's nine bytes -- pixels per metre in each direction, then 1 for the metre
-  // unit -- or nothing when the file has no such chunk.
+  // unit -- or nothing when the file has no such chunk, is not a PNG, or carries a `pHYs` shorter
+  // than nine bytes.
   std::optional<std::array<std::uint32_t, 3>> phys() const {
     std::ifstream file(path_, std::ios::binary);
     std::vector<char> bytes((std::istreambuf_iterator<char>(file)),
@@ -155,6 +156,9 @@ class TemporaryPng {
             static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 16]))};
       }
       if (type == "IEND") {
+        return std::nullopt;
+      }
+      if (length > bytes.size() - at) {
         return std::nullopt;
       }
       at += 12 + length;  // length, type, data, CRC
@@ -523,8 +527,8 @@ TEST(export_png_carries_the_density_as_phys) {
   const std::optional<std::array<std::uint32_t, 3>> phys = png.phys();
   REQUIRE(phys.has_value());
   // 150 DPI is 150 / 0.0254 = 5905.5 pixels per metre, and the encoder truncates rather than
-  // rounds: the file carries 5905, which is 149.99 DPI. The cost to a host that prints it is
-  // under a thousandth of a unit of measure, not a page of another size.
+  // rounds: the file carries 5905, which is 149.99 DPI. The 0.5 px/m it drops is one part in
+  // twelve thousand -- a few hundredths of a millimetre on an A4 edge, never another page size.
   CHECK_EQ((*phys)[0], 5905u);
   CHECK_EQ((*phys)[1], 5905u);
   CHECK_EQ((*phys)[2], 1u);  // the unit byte: metres, never the inch fallback
@@ -542,4 +546,5 @@ TEST(export_png_carries_the_density_as_phys) {
   REQUIRE(plain_phys.has_value());
   CHECK_EQ((*plain_phys)[0], 3779u);
   CHECK_EQ((*plain_phys)[1], 3779u);
+  CHECK_EQ((*plain_phys)[2], 1u);  // metres, never the inch fallback
 }

@@ -15,7 +15,8 @@ namespace ofd::test {
 struct Frame {
   std::span<const PagePlacement> pages;
   // 0xAARRGGBB, the order the display list carries, which is B,G,R,A once it is a pixel in the
-  // surface. Opaque white by default.
+  // surface. Opaque white by default. The alpha is not used: both backends present an opaque
+  // surface.
   std::uint32_t background_bgra{0xFFFFFFFFu};
 };
 

@@ -521,10 +521,11 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_begin_frame_rebuilds_a_surface_of_anothe
   CHECK_EQ(backend.target_for_testing()->GetPixelSize().width, 200u);
   CHECK_EQ(backend.target_for_testing()->GetPixelSize().height, 150u);
 
-  // An empty client area is not a frame, and it must not leave a smaller surface behind for the
-  // next one: a 0 x 0 client area answers null and the surface it left is still the last real one.
+  // An empty client area is not a frame: a 0 x 0 client area answers null, the surface it had is
+  // still there afterwards, and the next real frame is painted at its own size.
   const Frame empty_host_frame{std::span<const PagePlacement>(), 0xFFFFFFFFu};
   CHECK_EQ(paint_frame(backend, empty_host_frame, 0, 0), S_OK);
+  CHECK(backend.has_surface_for_testing());
   CHECK_EQ(paint_frame(backend, frame, 640, 480), S_OK);
   REQUIRE(backend.target_for_testing() != nullptr);
   CHECK_EQ(backend.target_for_testing()->GetPixelSize().width, 640u);
