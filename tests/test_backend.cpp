@@ -1708,3 +1708,69 @@ TEST(view_semantics_hold_on_gdiplus) {
   CHECK_EQ(static_cast<int>(bitmap.dpi), 192);
   ofd_view_free_bitmap(&bitmap);
 }
+
+// ---------------------------------------------------------------------------------------------
+// What both backends share. The base DPI, the pixel size a page is exported at, the argument check
+// render_page() opens with, and the row copy that packs a decoded surface into a Bitmap are the
+// same on either side, so they are asked of the seam rather than of a backend.
+// ---------------------------------------------------------------------------------------------
+
+TEST(page_pixels_never_answers_a_page_of_no_pixels) {
+  CHECK_EQ(ofd::render::page_pixels(100.0f, 1.0f), 100);
+  CHECK_EQ(ofd::render::page_pixels(100.0f, 2.0f), 200);
+  CHECK_EQ(ofd::render::page_pixels(0.0f, 1.0f), 1);
+  CHECK_EQ(ofd::render::page_pixels(100.0f, 0.0f), 1);
+  CHECK_EQ(ofd::render::page_pixels(0.4f, 1.0f), 1);   // rounds to 0, and a page needs a pixel
+  CHECK_EQ(ofd::render::page_pixels(2.5f, 1.0f), 3);   // lround rounds half away from zero
+}
+
+TEST(prepare_page_export_checks_the_request_both_backends_share) {
+  Bitmap out;
+  out.width = 7;
+  std::string error = "stale";
+  CHECK(ofd::render::prepare_page_export(1.0f, &out, &error));
+  CHECK_EQ(out.width, 0);
+  CHECK(error.empty());
+
+  out.width = 7;
+  error = "stale";
+  CHECK(!ofd::render::prepare_page_export(0.0f, &out, &error));
+  CHECK_EQ(error, std::string("render_page: scale must be positive and finite"));
+  CHECK_EQ(out.width, 0);
+
+  out.width = 7;
+  error.clear();
+  CHECK(!ofd::render::prepare_page_export(std::nanf(""), &out, &error));
+  CHECK_EQ(error, std::string("render_page: scale must be positive and finite"));
+
+  CHECK(!ofd::render::prepare_page_export(1.0f, nullptr, nullptr));
+}
+
+TEST(copy_bitmap_rows_packs_rows_into_a_bitmap) {
+  // Two rows of two BGRA pixels, with four bytes of padding after each row.
+  const std::uint8_t source[] = {
+      1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0,
+      9, 10, 11, 12, 13, 14, 15, 16, 0, 0, 0, 0,
+  };
+  Bitmap out;
+  REQUIRE(ofd::render::copy_bitmap_rows(source, 12, 2, 2, &out));
+  CHECK_EQ(out.width, 2);
+  CHECK_EQ(out.height, 2);
+  CHECK_EQ(out.stride, 8);
+  REQUIRE(out.pixels.size() == 16u);
+  CHECK_EQ(out.pixels[0], 1);
+  CHECK_EQ(out.pixels[8], 9);  // the second row starts at its own row, not after the padding
+
+  Bitmap failed;
+  CHECK(!ofd::render::copy_bitmap_rows(source, 4, 2, 2, &failed));  // stride shorter than a row
+  CHECK(failed.pixels.empty());
+}
+
+TEST(the_export_error_messages_are_the_ones_the_backends_answer) {
+  Bitmap out;
+  std::string error;
+  CHECK(!ofd::render::prepare_page_export(1.0f, nullptr, &error));
+  CHECK_EQ(error, std::string("render_page: no bitmap to fill"));
+  CHECK(!ofd::render::copy_bitmap_rows(nullptr, 8, 2, 2, &out));
+  CHECK(out.pixels.empty());
+}

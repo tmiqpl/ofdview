@@ -22,11 +22,6 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// What a window without a usable DPI is measured at, and the DPI every render target works in:
-// the control scales DPI itself -- every page is asked for at zoom times dpi / 96 -- so one DIP on
-// a target is one pixel, whatever the monitor says.
-constexpr unsigned kBaseDpi = 96;
-
 [[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
   char code[16];
   std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));

@@ -14,9 +14,6 @@
 namespace ofd::render {
 namespace {
 
-// What a window without a usable DPI is measured at.
-constexpr unsigned kBaseDpi = 96;
-
 // GDI+ is started once for the process and never shut down. A shutdown would have to be ordered
 // against every bitmap, graphics and font still alive -- the process-wide ones the test harness
 // keeps among them -- and a process exit reclaims all of it anyway. The token is therefore the

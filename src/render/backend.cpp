@@ -1,5 +1,8 @@
 #include "render/backend.hpp"
 
+#include <cmath>
+#include <cstddef>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <string>
@@ -65,6 +68,57 @@ std::unique_ptr<Backend> create_gdiplus(std::string* error) {
 }
 
 }  // namespace
+
+int page_pixels(float dip, float scale) noexcept {
+  const int pixels = static_cast<int>(std::lround(dip * scale));
+  return pixels > 0 ? pixels : 1;
+}
+
+bool prepare_page_export(float scale, Bitmap* out, std::string* error) {
+  if (error != nullptr) {
+    error->clear();
+  }
+  if (out == nullptr) {
+    if (error != nullptr) {
+      *error = "render_page: no bitmap to fill";
+    }
+    return false;
+  }
+  *out = Bitmap{};
+  if (!(scale > 0.0f) || !std::isfinite(scale)) {
+    if (error != nullptr) {
+      *error = "render_page: scale must be positive and finite";
+    }
+    return false;
+  }
+  return true;
+}
+
+bool copy_bitmap_rows(const std::uint8_t* source, std::ptrdiff_t source_stride, int width,
+                      int height, Bitmap* out) {
+  if (out == nullptr) {
+    return false;
+  }
+  *out = Bitmap{};
+  if (source == nullptr || width <= 0 || height <= 0) {
+    return false;
+  }
+  const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
+  // A stride shorter than the row it has to hold -- a negative one included -- cannot be walked
+  // row by row: every row after the first would start before the surface's own.
+  if (source_stride < static_cast<std::ptrdiff_t>(row_bytes)) {
+    return false;
+  }
+  out->pixels.resize(row_bytes * static_cast<std::size_t>(height));
+  for (int row = 0; row < height; ++row) {
+    std::memcpy(out->pixels.data() + static_cast<std::size_t>(row) * row_bytes,
+                source + static_cast<std::ptrdiff_t>(row) * source_stride, row_bytes);
+  }
+  out->width = width;
+  out->height = height;
+  out->stride = static_cast<int>(row_bytes);
+  return true;
+}
 
 std::string_view to_string(BackendKind kind) noexcept {
   switch (kind) {
