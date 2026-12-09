@@ -15,6 +15,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "test_framework.hpp"
@@ -167,6 +168,33 @@ std::vector<ImportedName> imported_names(const std::filesystem::path& exe) {
     }
   }
   return names;
+}
+
+// The version the loader reads before it maps the image. YY-Thunks writes it from
+// `WindowsTargetPlatformMinVersion`, so a property changed -- or a thunks package that guesses
+// differently -- leaves every import test green and the DLL unloadable on XP, which is the one
+// thing the import tables cannot show.
+std::pair<WORD, WORD> subsystem_version(const std::filesystem::path& image) {
+  const Bytes bytes = read_file(image);
+  const IMAGE_DOS_HEADER dos = load_at<IMAGE_DOS_HEADER>(bytes, 0);
+  if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0) {
+    throw std::runtime_error(image.string() + " is not a PE image");
+  }
+  const std::size_t nt = static_cast<std::size_t>(dos.e_lfanew);
+  if (load_at<DWORD>(bytes, nt) != IMAGE_NT_SIGNATURE) {
+    throw std::runtime_error(image.string() + " has no NT headers");
+  }
+  const std::size_t optional = nt + 4 + sizeof(IMAGE_FILE_HEADER);
+  const WORD magic = load_at<WORD>(bytes, optional);
+  if (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+    const IMAGE_OPTIONAL_HEADER64 header = load_at<IMAGE_OPTIONAL_HEADER64>(bytes, optional);
+    return {header.MajorSubsystemVersion, header.MinorSubsystemVersion};
+  }
+  if (magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+    const IMAGE_OPTIONAL_HEADER32 header = load_at<IMAGE_OPTIONAL_HEADER32>(bytes, optional);
+    return {header.MajorSubsystemVersion, header.MinorSubsystemVersion};
+  }
+  throw std::runtime_error(image.string() + " is not a PE32 or PE32+ image");
 }
 
 // The DLL names in an image's import directory, lower case.
@@ -340,4 +368,24 @@ TEST(the_dll_asks_windows_xp_for_nothing_it_never_had) {
     CHECK(after_xp.count(lower(import.function)) == 0);
   }
   CHECK(saw_any);
+}
+
+// Every image a host can deploy asks for 5.01 and no newer system, which is what makes it start
+// on XP at all: the thunks above make the entry points exist, and this is the number the loader
+// checks before it runs any of them.
+TEST(the_images_ask_windows_xp) {
+  std::vector<std::filesystem::path> images{current_executable()};
+  const std::filesystem::path beside = current_executable().parent_path();
+  if (std::filesystem::exists(beside / "ofdview_demo.exe")) {
+    images.push_back(beside / "ofdview_demo.exe");
+  }
+  if (std::filesystem::exists(beside / "ofdview.dll")) {
+    images.push_back(beside / "ofdview.dll");
+  }
+  REQUIRE(!images.empty());
+  for (const std::filesystem::path& image : images) {
+    const std::pair<WORD, WORD> version = subsystem_version(image);
+    CHECK_EQ(version.first, WORD{5});
+    CHECK_EQ(version.second, WORD{1});
+  }
 }
