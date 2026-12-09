@@ -556,100 +556,39 @@ git commit -m "test(export): the PNG's density is its pHYs chunk"
 ### Task 5: The record catches up
 
 **Files:**
-- Modify: `TODO.md` (delete the four closed entries; leave the rest untouched)
+- Modify: `TODO.md` (delete the four closed entries; extend the surviving flake entry)
 - Modify: `docs/superpowers/specs/2026-12-09-todo-batch-one-design.md` (`状态:` line; §2's
   `device.hpp` becomes `backend.hpp`, and the "new hook" sentence becomes the truth: the backends'
   existing hooks suffice)
-- Modify: `src/render/d2d/d2d_backend.cpp` (one comment whose claim Task 2 reversed)
-- Modify: `src/render/gdiplus/gdiplus_backend.cpp` (one comment that explains the wrong arm)
-- Modify: `tests/test_backend.cpp` (one check the 0×0 stanza claims but does not make)
+- Modify: `docs/superpowers/plans/2026-12-09-todo-batch-one.md` (three places where this plan
+  turned out to be wrong; a plan that keeps its errors teaches the next reader the wrong thing)
 
-**Interfaces:** none.
+**Interfaces:** none. This task changes documents only.
 
-**Why this task carries code comments:** the Task 2 review left three prose defects and Task 2 is
-closed; a stale comment that now states the opposite of the code is a documentation defect, and the
-record is where documentation defects go. They are routed here rather than into a fix round because
-the review graded them Minor and Minors never reopen a task.
-
-- [ ] **Step 1: Three comments that no longer say what the code does**
-
-(a) `src/render/d2d/d2d_backend.cpp`, in `resize()`'s failure branch, replace:
-
-```
-    // A target whose device has left is not a resize failure: the next paint reports the loss and
-    // the caller recovers, which is the one place it is handled. Any other failure leaves the
-    // surface at the old size, and it is the next resize -- a size or a DPI change, not the next
-    // paint -- that tries again.
-```
-
-with:
-
-```
-    // A target whose device has left is not a resize failure: the next paint reports the loss and
-    // the caller recovers, which is the one place it is handled. Any other failure leaves the
-    // surface at the old size, and either the next resize or a frame asked for at that size --
-    // begin_frame() rebuilds a surface of another size -- repairs it.
-```
-
-(b) `src/render/gdiplus/gdiplus_backend.cpp`, in `begin_frame()`, replace:
-
-```
-  // The surface a frame paints into is the frame's size: one standing at another size is rebuilt
-  // rather than stretched into the new client rectangle by end_frame(). An empty buffer is a
-  // surface that was never made, so it is rebuilt too.
-```
-
-with:
-
-```
-  // The surface a frame paints into is the frame's size: one standing at another size is rebuilt
-  // rather than stretched into the new client rectangle by end_frame(). A surface that was never
-  // made is made here, so either arm of the condition below ends with a buffer of the frame's size.
-```
-
-(c) `tests/test_backend.cpp`, in `backend_begin_frame_rebuilds_a_surface_of_another_size`, the
-stanza whose comment promises "must not leave a smaller surface behind" does not check it. Replace:
-
-```
-  // An empty client area is not a frame, and it must not leave a smaller surface behind for the
-  // next one: a 0 x 0 client area answers null and the surface it left is still the last real one.
-  const Frame empty_host_frame{std::span<const PagePlacement>(), 0xFFFFFFFFu};
-  CHECK_EQ(paint_frame(backend, empty_host_frame, 0, 0), S_OK);
-```
-
-with:
-
-```
-  // An empty client area is not a frame: a 0 x 0 client area answers null, the surface it had is
-  // still there afterwards, and the next real frame is painted at its own size.
-  const Frame empty_host_frame{std::span<const PagePlacement>(), 0xFFFFFFFFu};
-  CHECK_EQ(paint_frame(backend, empty_host_frame, 0, 0), S_OK);
-  CHECK(backend.has_surface_for_testing());
-```
-
-Then `cmake --build build-x86 --config Debug --parallel`,
-`./build-x86/Debug/ofdview_tests.exe --filter begin_frame_rebuilds` (both cases, no new failures),
-and commit these three files alone:
-
-```bash
-git add src/render/d2d/d2d_backend.cpp src/render/gdiplus/gdiplus_backend.cpp tests/test_backend.cpp
-git commit -m "docs(render): three comments that stopped being true"
-```
-
-- [ ] **Step 2: Delete the four entries from `TODO.md`**
+- [ ] **Step 1: Delete the four entries from `TODO.md`**
 
 Remove, whole and only, these sections:
 
 - `## Nothing asserts the XP subsystem version -- open`
 - `## The exported PNG's density has no test -- open`
 - `## ofd::Frame has no producer -- open`
-- `## \`begin_frame\` does not resize a standing surface -- open`
+- ``## `begin_frame` does not resize a standing surface -- open``
 
 Then reread the preamble: "None of them is a user-visible defect today: the two that could be …"
 still names exactly the two performance entries that remain, so it stands. If a sentence elsewhere
 in the file refers to a deleted entry, reword it rather than deleting it.
 
-- [ ] **Step 3: Correct the design doc's two stale facts**
+- [ ] **Step 2: Record the second flake data point**
+
+The entry `## A Direct2D test run that failed once after a rebuild (2026-12-09) -- open` stays. It
+now has a second occurrence: the first `ctest` run in the worktree
+`E:/projects/ofdview/.worktrees/todo-batch-one`, immediately after the first build there, failed on
+`ofdview_tests_direct2d` (`LastTestsFailed.log` read `1:ofdview_tests_direct2d`) and passed on the
+next two runs; the failing detail was lost because the follow-up run overwrote `LastTest.log` —
+again. Append one sentence saying so, in the entry's own voice, and note that the loss happened the
+same way the entry already warns about.
+
+- [ ] **Step 3: Correct the design doc's stale facts**
 
 `状态:` → `已实施（2026-12-09）`. In §2, `device.hpp` → `src/render/backend.hpp` (that is where
 `begin_frame`'s contract is written), and replace the sentence proposing a new
@@ -661,9 +600,139 @@ in the file refers to a deleted entry, reword it rather than deleting it.
 不加新钩子。
 ```
 
-- [ ] **Step 4: Commit the record**
+- [ ] **Step 4: Correct this plan's own three errors**
+
+(a) Task 1, Step 3: the mutation as written (edit `Directory.Build.props` inside the worktree) is
+inert — a worktree nested in the main checkout imports the parent's copy *after* its own, and the
+parent sets the property unconditionally. Replace the step's two commands with the form that works,
+and record what the linker actually writes:
+
+```
+# 1. A global MSBuild property outranks every .props assignment, so the file need not change:
+cmake --build build-x86 --config Debug --parallel -- -p:WindowsTargetPlatformMinVersion=6.2
+# 2. The images now say 6.00 -- a 6.2 request links as 6.00, not 6.02:
+./build-x86/Debug/ofdview_tests.exe --filter the_images_ask_windows_xp
+# 3. Rebuild without the switch to restore 5.01, and re-run: PASS.
+```
+
+(b) Task 4, Step 1 and Step 2: the expected numbers are wrong. WIC's PNG encoder **truncates**
+`dpi / 0.0254`; it does not round. Replace `5906` with `5905` and `3780` with `3779` throughout that
+task's snippet and prose, replace the "rounds rather than down" sentence with "truncates", and turn
+the 96 dpi comment into the truncation discriminator it now is ("a writer that rounded would answer
+3780 here"). Also note the magnitude honestly: 0.5 px/m out of 5905 is about one part in twelve
+thousand, a few hundredths of a millimetre on an A4 edge.
+
+(c) Task 4, Step 1: the parser snippet's unit byte. `read_be32(at + 16)` reads the unit plus the
+CRC's first three bytes; the data is nine bytes — two 4-byte values and one unit byte. Replace that
+element with the single-byte read the implementation uses:
+
+```
+            static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 16]))};
+```
+
+- [ ] **Step 5: Commit the record**
 
 ```bash
-git add TODO.md docs/superpowers/specs/2026-12-09-todo-batch-one-design.md
+git add TODO.md docs/superpowers/specs/2026-12-09-todo-batch-one-design.md \
+        docs/superpowers/plans/2026-12-09-todo-batch-one.md
 git commit -m "docs(todo): four entries closed and their record corrected"
+```
+
+---
+
+### Task 6: The one-line polish four reviews left
+
+**Files:**
+- Modify: `src/render/d2d/d2d_backend.cpp`
+- Modify: `src/render/gdiplus/gdiplus_backend.cpp`
+- Modify: `src/ofd/paint_page.hpp`
+- Modify: `tests/frame.hpp`
+- Modify: `tests/test_backend.cpp`
+- Modify: `tests/test_export.cpp`
+
+**Interfaces:** none. Every item is a comment, a dead include, or one added check; no signature,
+behaviour or test expectation changes except the two added checks, which only pin what the tests
+already claim.
+
+**Why one task:** these are nine one-line items the four task reviews graded Minor, so none of them
+reopens a task; they are collected rather than lost. Anything found here that turns out not to be a
+one-line change is a report, not a rewrite.
+
+- [ ] **Step 1: The two backend comments that stopped being true** — exactly the two replacements
+listed below, with the text given.
+
+(a) `src/render/d2d/d2d_backend.cpp`, in `resize()`'s failure branch:
+
+```
+    // A target whose device has left is not a resize failure: the next paint reports the loss and
+    // the caller recovers, which is the one place it is handled. Any other failure leaves the
+    // surface at the old size, and either the next resize or a frame asked for at that size --
+    // begin_frame() rebuilds a surface of another size -- repairs it.
+```
+
+(b) `src/render/gdiplus/gdiplus_backend.cpp`, in `begin_frame()`:
+
+```
+  // The surface a frame paints into is the frame's size: one standing at another size is rebuilt
+  // rather than stretched into the new client rectangle by end_frame(). A surface that was never
+  // made is made here, so either arm of the condition below ends with a buffer of the frame's size.
+```
+
+- [ ] **Step 2: The 0×0 stanza checks what its comment claims**
+
+In `tests/test_backend.cpp`, in `backend_begin_frame_rebuilds_a_surface_of_another_size`, add the
+check and reword the comment:
+
+```
+  // An empty client area is not a frame: a 0 x 0 client area answers null, the surface it had is
+  // still there afterwards, and the next real frame is painted at its own size.
+  const Frame empty_host_frame{std::span<const PagePlacement>(), 0xFFFFFFFFu};
+  CHECK_EQ(paint_frame(backend, empty_host_frame, 0, 0), S_OK);
+  CHECK(backend.has_surface_for_testing());
+```
+
+- [ ] **Step 3: The moved `Frame` keeps the sentence that explains its alpha byte**
+
+In `tests/frame.hpp`, after `// surface. Opaque white by default.` in the `background_bgra`
+comment, add: `The alpha is not used: both backends present an opaque surface.`
+
+- [ ] **Step 4: A dead include**
+
+In `src/ofd/paint_page.hpp`, delete `#include <cstdint>` — nothing in the header uses
+`std::uint32_t` since `Frame` moved, and `ofd/display_list.hpp` carries its own.
+
+- [ ] **Step 5: The `pHYs` test asserts all three bytes in both cases, and cannot spin**
+
+In `tests/test_export.cpp`, four one-line changes:
+
+(a) after `CHECK_EQ((*plain_phys)[1], 3779u);` add a line `CHECK_EQ((*plain_phys)[2], 1u);` with the trailing comment
+`// metres, never the inch fallback` — the 96 dpi case asserts the unit too, as the ruling asked.
+
+(b) in `phys()`, before the advance at `at += 12 + length;`, stop on a declared length that cannot
+fit rather than letting `12 + length` wrap:
+
+```
+      if (length > bytes.size() - at) {
+        return std::nullopt;
+      }
+      at += 12 + length;  // length, type, data, CRC
+```
+
+(c) replace the 150 dpi comment's magnitude claim ("under a thousandth of a unit of measure") with
+what the numbers support — the file's density is short by 0.5 px/m out of 5905.5, one part in
+twelve thousand, a few hundredths of a millimetre on an A4 edge, and never a page of another size.
+
+(d) `phys()`'s own comment says it answers nothing "when the file has no such chunk"; it also
+answers nothing for a file that is not a PNG or whose `pHYs` is shorter than nine bytes. Say so.
+
+- [ ] **Step 6: Build, focused runs, full suite, commit**
+
+```bash
+cmake --build build-x86 --config Debug --parallel
+./build-x86/Debug/ofdview_tests.exe --filter begin_frame_rebuilds
+./build-x86/Debug/ofdview_tests.exe --filter export_png_carries_the_density_as_phys
+ctest --test-dir build-x86 -C Debug --output-on-failure
+git add src/render/d2d/d2d_backend.cpp src/render/gdiplus/gdiplus_backend.cpp \
+        src/ofd/paint_page.hpp tests/frame.hpp tests/test_backend.cpp tests/test_export.cpp
+git commit -m "docs(render): the last four reviews' one-line polish"
 ```
