@@ -91,8 +91,8 @@ class ImageStore {
   // are evicted until what is left fits. A caller adds only a picture it has just decoded, so
   // `picture` is never null, and only after a `find` for `key` missed, so `key` is not resident --
   // a second entry under a resident name would be one the map could not reach. The answer is that
-  // picture, held before it moves into the map, so the return does not depend on the map accepting
-  // it.
+  // picture, held before it moves into the map, so it is the picture the caller just decoded and not
+  // whatever the map holds under that name.
   const Picture* add(std::string key, std::unique_ptr<Picture> picture) {
     const std::size_t cost = picture->bytes();
     const Picture* const resident = picture.get();
