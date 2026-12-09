@@ -288,9 +288,9 @@ TEST(the_demo_imports_no_direct3d) {
 // import table is only read here. It is the artifact a host ships, so it is the one that matters.
 TEST(the_dll_imports_no_direct3d) {
   const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
-  if (!std::filesystem::exists(dll)) {
-    return;  // a build that did not make the DLL beside the suite
-  }
+  // The build makes the DLL beside the suite; a run without it is broken, not clean. This used
+  // to return quietly, and every claim below reported [ OK ] against no artifact at all.
+  REQUIRE(std::filesystem::exists(dll));
   const std::vector<std::string> modules = imported_modules(dll);
   REQUIRE(!modules.empty());
   for (const std::string& module : modules) {
@@ -302,9 +302,7 @@ TEST(the_dll_imports_no_direct3d) {
 
 TEST(the_dll_does_not_import_direct2d_or_directwrite) {
   const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
-  if (!std::filesystem::exists(dll)) {
-    return;
-  }
+  REQUIRE(std::filesystem::exists(dll));
   const std::vector<std::string> modules = imported_modules(dll);
   REQUIRE(!modules.empty());
   for (const std::string& module : modules) {
@@ -318,9 +316,7 @@ TEST(the_dll_does_not_import_direct2d_or_directwrite) {
 // redistributable or the UCRT in this table is that promise broken.
 TEST(the_dll_needs_no_c_runtime) {
   const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
-  if (!std::filesystem::exists(dll)) {
-    return;
-  }
+  REQUIRE(std::filesystem::exists(dll));
   const std::vector<std::string> modules = imported_modules(dll);
   REQUIRE(!modules.empty());
   for (const std::string& module : modules) {
@@ -344,9 +340,7 @@ TEST(the_dll_needs_no_c_runtime) {
 // thunked -- the loader fails before any code runs.
 TEST(the_dll_imports_no_api_set_module) {
   const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
-  if (!std::filesystem::exists(dll)) {
-    return;
-  }
+  REQUIRE(std::filesystem::exists(dll));
   for (const std::string& module : imported_modules(dll)) {
     CHECK(module.find("api-ms-win-") == std::string::npos);
   }
@@ -357,9 +351,7 @@ TEST(the_dll_imports_no_api_set_module) {
 // from a modern machine that the older one would be asked for something it cannot answer.
 TEST(the_dll_asks_windows_xp_for_nothing_it_never_had) {
   const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
-  if (!std::filesystem::exists(dll)) {
-    return;
-  }
+  REQUIRE(std::filesystem::exists(dll));
   const std::set<std::string> after_xp = {
       "acquiresrwlockexclusive",     "releasesrwlockexclusive",  "tryacquiresrwlockexclusive",
       "sleepconditionvariablesrw",   "wakeallconditionvariable", "initializecriticalsectionex",
@@ -380,15 +372,15 @@ TEST(the_dll_asks_windows_xp_for_nothing_it_never_had) {
 // on XP at all: the thunks above make the entry points exist, and this is the number the loader
 // checks before it runs any of them.
 TEST(the_images_ask_windows_xp) {
-  std::vector<std::filesystem::path> images{current_executable()};
+  // All three images, not whichever the build happened to leave behind: the subsystem number is
+  // a claim about what a host deploys, and a run that checked only the suite's own executable
+  // would pass without it.
   const std::filesystem::path beside = current_executable().parent_path();
-  if (std::filesystem::exists(beside / "ofdview_demo.exe")) {
-    images.push_back(beside / "ofdview_demo.exe");
+  const std::vector<std::filesystem::path> images{current_executable(), beside / "ofdview_demo.exe",
+                                                  beside / "ofdview.dll"};
+  for (const std::filesystem::path& image : images) {
+    REQUIRE(std::filesystem::exists(image));
   }
-  if (std::filesystem::exists(beside / "ofdview.dll")) {
-    images.push_back(beside / "ofdview.dll");
-  }
-  REQUIRE(!images.empty());
   for (const std::filesystem::path& image : images) {
     const std::pair<WORD, WORD> version = subsystem_version(image);
     CHECK_EQ(version.first, WORD{5});

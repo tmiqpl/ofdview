@@ -211,8 +211,10 @@ target_link_libraries(ofdview_tests PRIVATE ofdview_static ofd_zlib ofd_pugixml 
 # Where the sources are, so a case can read the headers and the .def this build linked, which
 # are not files beside the executable.
 target_compile_definitions(ofdview_tests PRIVATE OFDVIEW_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-# One of the test cases runs the demo executable, so building the tests has to build it too.
-add_dependencies(ofdview_tests ofdview_demo)
+# One of the test cases runs the demo executable, so building the tests has to build it too; the
+# import-table cases read ofdview.dll, so a suite built without it is a suite that cannot check
+# what the README ships.
+add_dependencies(ofdview_tests ofdview_demo ofdview)
 if(MSVC)
   target_compile_options(ofdview_tests PRIVATE /W4 /WX /permissive- /utf-8)
 endif()
