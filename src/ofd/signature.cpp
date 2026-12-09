@@ -82,6 +82,11 @@ std::optional<std::size_t> zip_size_at(std::span<const std::byte> bytes, std::si
 constexpr std::size_t kMaxSealCandidates = 64;
 constexpr std::size_t kMaxImageCandidates = 64;
 constexpr std::size_t kMaxArtworkBytes = 8u * 1024u * 1024u;
+// A signature may declare as many stamps as it likes; these bound what they can cost. The stamp
+// count is what a page can show, and the bundle is the artwork times the stamps that share it, so
+// a large impression buys fewer stamps and a small one the full count.
+constexpr std::size_t kMaxSealStamps = 256;
+constexpr std::size_t kMaxSealBundleBytes = 64u * 1024u * 1024u;
 
 // Whether a complete local header starts at `at`: its fixed 30 bytes are present, the name and
 // extra lengths are ones a ZIP writer would write, the name holds no control character, and the
@@ -272,6 +277,9 @@ std::vector<std::byte> embedded_image(std::span<const std::byte> blob, int* widt
 // One signature document: the stamps it declares, each carrying the seal it found.
 void append_signature(const Package& package, std::string_view entry,
                       std::vector<SealStamp>& out) {
+  if (out.size() >= kMaxSealStamps) {
+    return;
+  }
   pugi::xml_document signature;
   try {
     const std::vector<std::byte> bytes = package.read_entry_cached(entry);
@@ -328,7 +336,24 @@ void append_signature(const Package& package, std::string_view entry,
     }
   }
 
+  // One artwork, shared: the blob is made once here and every stamp holds the same pointer.
+  const std::size_t artwork_bytes = seal.size() + image.size();
+  std::size_t allowed = kMaxSealStamps;
+  if (artwork_bytes > 0) {
+    allowed = (std::min)(allowed, kMaxSealBundleBytes / artwork_bytes);
+  }
+  std::shared_ptr<const std::vector<std::byte>> package_blob;
+  if (!seal.empty()) {
+    package_blob = std::make_shared<const std::vector<std::byte>>(std::move(seal));
+  }
+  std::shared_ptr<const std::vector<std::byte>> image_blob;
+  if (!image.empty()) {
+    image_blob = std::make_shared<const std::vector<std::byte>>(std::move(image));
+  }
   for (const schema::StampAnnot& annot : signature_model.signed_info.stamp_annots) {
+    if (out.size() >= allowed) {
+      break;
+    }
     SealStamp stamp;
     stamp.page_id = annot.page_ref;
     stamp.boundary = annot.boundary;
@@ -336,8 +361,8 @@ void append_signature(const Package& package, std::string_view entry,
     if (!(stamp.boundary.w > 0.0f) || !(stamp.boundary.h > 0.0f)) {
       continue;
     }
-    stamp.package = seal;
-    stamp.image = image;
+    stamp.package = package_blob;
+    stamp.image = image_blob;
     stamp.image_width = image_width;
     stamp.image_height = image_height;
     out.push_back(std::move(stamp));

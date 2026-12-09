@@ -315,7 +315,8 @@ std::vector<std::byte> make_template_ofd(std::string_view page_children,
 
 std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
                                        std::string_view stamp_boundary, bool with_seal,
-                                       bool relative_paths, std::string_view stamp_clip) {
+                                       bool relative_paths, std::string_view stamp_clip,
+                                       std::size_t stamp_count) {
   // The seal impression: a 30 x 20 mm page of its own, the size a StampAnnot usually covers.
   const std::string seal_box = "0 0 30 20";
   ZipWriter seal_writer;
@@ -337,6 +338,16 @@ std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
                       "</ofd:PhysicalBox></ofd:Area><ofd:Content>" +
                       std::string(seal_children) + "</ofd:Content></ofd:Page>");
   const std::vector<std::byte> seal = seal_writer.finish();
+
+  // Every stamp the signature declares, all on one page and over one box.
+  std::string stamp_annots;
+  for (std::size_t index = 0; index < (stamp_count == 0 ? 1 : stamp_count); ++index) {
+    stamp_annots += "<ofd:StampAnnot ID=\"" + std::to_string(index + 1) + "\" PageRef=\"1\" Boundary=\"" +
+                    std::string(stamp_boundary) + "\"" +
+                    (stamp_clip.empty() ? std::string()
+                                        : " Clip=\"" + std::string(stamp_clip) + "\"") +
+                    "/>";
+  }
 
   // The signed value wraps the package: a DER blob's framing before it and its signature
   // bytes after it, neither of which may stop the archive from being found.
@@ -376,11 +387,7 @@ std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
   writer.add("Doc_0/Signs/Sign_0/Signature.xml",
              std::string(kXmlDeclaration) + "<ofd:Signature " +
                  std::string(kOfdNsDeclaration) +
-                 "><ofd:SignedInfo><ofd:StampAnnot ID=\"1\" PageRef=\"1\" Boundary=\"" +
-                 std::string(stamp_boundary) + "\"" +
-                 (stamp_clip.empty() ? std::string()
-                                     : " Clip=\"" + std::string(stamp_clip) + "\"") +
-                 "/></ofd:SignedInfo>"
+                 "><ofd:SignedInfo>" + stamp_annots + "</ofd:SignedInfo>"
                  "<ofd:SignedValue>" +
                  std::string(relative_paths ? "SignedValue.dat"
                                             : "/Doc_0/Signs/Sign_0/SignedValue.dat") +

@@ -123,10 +123,13 @@ std::vector<std::byte> make_template_ofd(std::string_view page_children,
 // `stamp_clip`, when written, is the `StampAnnot@Clip` box: the part of the seal the page is
 // allowed to show, in millimetres from the seal's own top-left corner -- how a 骑缝章 shows one
 // narrow slice of the same impression on every page of a stack.
+// `stamp_count` is how many `StampAnnot` elements the signature declares, all on page "1" and
+// covering the same box: the shape a document uses to make a reader that trusts it expensive.
 std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
                                        std::string_view stamp_boundary, bool with_seal = true,
                                        bool relative_paths = false,
-                                       std::string_view stamp_clip = {});
+                                       std::string_view stamp_clip = {},
+                                       std::size_t stamp_count = 1);
 
 // The same page and stamp, with the impression carried as a picture instead of a package: the
 // signed value wraps `picture` in DER junk, and the signature names it with a `Seal` element the

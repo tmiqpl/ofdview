@@ -23,12 +23,33 @@ namespace {
 void fill_seal_lists(SealSet& seals) {
   seals.packages.resize(seals.stamps.size());
   seals.lists.resize(seals.stamps.size());
+  // Stamps of one signature share one artwork: the first stamp that carries a given blob opens it
+  // and lays it out, and every later stamp with the same blob reuses that list instead of paying
+  // for the same package again. The artwork's bytes are shared by the reader, so the pointer is
+  // what says two stamps are one impression.
+  std::vector<std::pair<const void*, std::size_t>> laid_out;
   for (std::size_t index = 0; index < seals.stamps.size(); ++index) {
     SealStamp& seal = seals.stamps[index];
+    if (seal.package == nullptr && seal.image == nullptr) {
+      continue;
+    }
+    const void* const artwork = seal.package != nullptr ? seal.package.get() : seal.image.get();
+    std::size_t reused = seals.stamps.size();
+    for (const auto& entry : laid_out) {
+      if (entry.first == artwork) {
+        reused = entry.second;
+        break;
+      }
+    }
+    if (reused != seals.stamps.size()) {
+      seals.lists[index] = seals.lists[reused];
+      continue;
+    }
+    laid_out.emplace_back(artwork, index);
     // Some signatures carry the impression as a picture rather than as a package: one image,
     // drawn into a box of its own size, which the stamp's Boundary then scales like a seal page.
-    if (seal.package.empty()) {
-      if (seal.image.empty()) {
+    if (seal.package == nullptr) {
+      if (seal.image == nullptr) {
         continue;
       }
       const float width = static_cast<float>(seal.image_width);
@@ -42,7 +63,7 @@ void fill_seal_lists(SealSet& seals) {
       ImageRequest request;
       // Two stamps in one document are two pictures, so each needs a cache entry of its own.
       request.resource_id = "seal " + std::to_string(index);
-      request.bytes = std::move(seal.image);
+      request.bytes = *seal.image;
       request.white_is_transparent = true;
       picture.images.push_back(std::move(request));
       ImageItem item;
@@ -54,8 +75,7 @@ void fill_seal_lists(SealSet& seals) {
       continue;
     }
     try {
-      Package stamp = Package::open_bytes(std::move(seal.package));
-      seal.package.clear();
+      Package stamp = Package::open_bytes(*seal.package);
       if (stamp.pages().empty()) {
         continue;
       }
