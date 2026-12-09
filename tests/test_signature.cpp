@@ -1,3 +1,4 @@
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <string>
@@ -240,4 +241,52 @@ TEST(signature_stamp_page_ref_and_boundary_come_from_the_model) {
   CHECK_EQ(stamps[0].boundary.w, 30.0f);
   CHECK_EQ(stamps[0].boundary.h, 20.0f);
   CHECK(!stamps[0].package.empty());
+}
+
+// The signed value is attacker-controlled, and the search for the seal in it used to be
+// quadratic: every local-header signature cost a walk back through the end-of-directory
+// record. A megabyte of nothing but local headers is the shape that turns a page load into a
+// hang, and the time bound is the assertion -- the fixed scan does a bounded handful of
+// candidates, the broken one needs minutes.
+TEST(signature_refuses_a_megabyte_of_local_headers_in_bounded_work) {
+  std::vector<std::byte> noise(1u << 20);
+  for (std::size_t at = 0; at + 4 <= noise.size(); at += 4) {
+    noise[at] = std::byte{0x50};
+    noise[at + 1] = std::byte{0x4b};
+    noise[at + 2] = std::byte{0x03};
+    noise[at + 3] = std::byte{0x04};
+  }
+  const std::vector<std::byte> ofd = ofd::test::make_image_sealed_ofd("90 8 30 20", noise);
+  const ofd::Package package = ofd::Package::open_bytes(ofd);
+
+  const auto start = std::chrono::steady_clock::now();
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+
+  REQUIRE(seals.size() == std::size_t{1});
+  CHECK(seals[0].package.empty());
+  CHECK(seals[0].image.empty());
+  CHECK(std::chrono::duration_cast<std::chrono::seconds>(elapsed).count() < 5);
+}
+
+// The same shape for the picture search, whose forward scan for an end marker is the other
+// half of the old cost.
+TEST(signature_refuses_a_megabyte_of_png_signatures_in_bounded_work) {
+  std::vector<std::byte> noise(1u << 20);
+  const std::byte png[4] = {std::byte{0x89}, std::byte{'P'}, std::byte{'N'}, std::byte{'G'}};
+  for (std::size_t at = 0; at + 4 <= noise.size(); at += 4) {
+    for (std::size_t index = 0; index < 4; ++index) {
+      noise[at + index] = png[index];
+    }
+  }
+  const std::vector<std::byte> ofd = ofd::test::make_image_sealed_ofd("90 8 30 20", noise);
+  const ofd::Package package = ofd::Package::open_bytes(ofd);
+
+  const auto start = std::chrono::steady_clock::now();
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+
+  REQUIRE(seals.size() == std::size_t{1});
+  CHECK(seals[0].image.empty());
+  CHECK(std::chrono::duration_cast<std::chrono::seconds>(elapsed).count() < 5);
 }

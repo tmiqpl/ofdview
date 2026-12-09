@@ -74,15 +74,59 @@ std::optional<std::size_t> zip_size_at(std::span<const std::byte> bytes, std::si
   return std::nullopt;
 }
 
+// A signed value is the document's, and the document may be hostile: the search for its seal is
+// a scan through whatever bytes it carries. These bounds keep that scan linear. Four signature
+// bytes alone are noise in a DER blob, so a candidate is a local header whose own fields and
+// entry name are readable, and a signature carries one artwork -- a value that spends itself on
+// candidates is refused rather than followed, and no impression is this large.
+constexpr std::size_t kMaxSealCandidates = 64;
+constexpr std::size_t kMaxImageCandidates = 64;
+constexpr std::size_t kMaxArtworkBytes = 8u * 1024u * 1024u;
+
+// Whether a complete local header starts at `at`: its fixed 30 bytes are present, the name and
+// extra lengths are ones a ZIP writer would write, the name holds no control character, and the
+// name itself fits in what is left.
+bool looks_like_local_header(std::span<const std::byte> bytes, std::size_t at) {
+  if (at + 30 > bytes.size()) {
+    return false;
+  }
+  const std::size_t name_length = le16(bytes, at + 26);
+  const std::size_t extra_length = le16(bytes, at + 28);
+  if (name_length == 0 || name_length > 255 || extra_length > 4096) {
+    return false;
+  }
+  if (at + 30 + name_length > bytes.size()) {
+    return false;
+  }
+  for (std::size_t index = 0; index < name_length; ++index) {
+    const unsigned char byte = static_cast<unsigned char>(bytes[at + 30 + index]);
+    if (byte < 0x20 || byte == 0x7F) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // The seal's own OFD package, wherever the signature's DER happens to hold it. The seal is
 // a ZIP whose first entry is the usual one, so the local header signature is what finds it;
 // a candidate only counts when the archive opens and holds an OFD.xml.
 std::vector<std::byte> embedded_package(std::span<const std::byte> signed_value) {
+  std::size_t candidates = 0;
   for (std::size_t at = 0; at + 4 <= signed_value.size(); ++at) {
     if (le32(signed_value, at) != kLocalHeaderSignature) {
       continue;
     }
+    if (!looks_like_local_header(signed_value, at)) {
+      continue;
+    }
+    if (candidates >= kMaxSealCandidates) {
+      break;
+    }
+    ++candidates;
     const std::optional<std::size_t> size = zip_size_at(signed_value, at);
+    if (!size || *size > kMaxArtworkBytes) {
+      continue;
+    }
     if (!size) {
       continue;
     }
@@ -181,8 +225,20 @@ void read_image_size(std::span<const std::byte> image, int* width, int* height) 
 std::vector<std::byte> embedded_image(std::span<const std::byte> blob, int* width, int* height) {
   static constexpr std::byte kPngSignature[] = {std::byte{0x89}, std::byte{'P'}, std::byte{'N'},
                                                 std::byte{'G'}};
+  std::size_t candidates = 0;
   for (std::size_t at = 0; at + 8 <= blob.size(); ++at) {
     std::size_t end = 0;
+    const bool signature = std::memcmp(blob.data() + at, kPngSignature, sizeof kPngSignature) == 0 ||
+                           le16(blob, at) == 0xFFD8 || looks_like_bmp(blob, at);
+    if (!signature) {
+      continue;
+    }
+    // The budget is spent before the scan it bounds, so a value made of signatures cannot buy
+    // one forward walk per byte.
+    if (candidates >= kMaxImageCandidates) {
+      break;
+    }
+    ++candidates;
     if (std::memcmp(blob.data() + at, kPngSignature, sizeof kPngSignature) == 0) {
       // The end chunk is what bounds the picture; the DER's own framing follows it.
       for (std::size_t scan = at; scan + 8 <= blob.size(); ++scan) {
@@ -191,17 +247,17 @@ std::vector<std::byte> embedded_image(std::span<const std::byte> blob, int* widt
           break;
         }
       }
-    } else if (at + 2 <= blob.size() && le16(blob, at) == 0xFFD8) {
+    } else if (le16(blob, at) == 0xFFD8) {
       for (std::size_t scan = at + 2; scan + 2 <= blob.size(); ++scan) {
         if (le16(blob, scan) == 0xFFD9) {
           end = scan + 2;
           break;
         }
       }
-    } else if (looks_like_bmp(blob, at)) {
+    } else {
       end = at + le32(blob, at + 2);
     }
-    if (end <= at) {
+    if (end <= at || end - at > kMaxArtworkBytes) {
       continue;
     }
     const std::span<const std::byte> candidate = blob.subspan(at, end - at);
