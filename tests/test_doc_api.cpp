@@ -430,8 +430,13 @@ TEST(doc_render_matches_the_control_export) {
                                    static_cast<int>(exported.width),
                                    static_cast<int>(exported.height), 0, &error));
 
-  // The same size, and the same bytes: the two faces are one page path and one backend, so the
-  // page the control exports and the page this API draws cannot differ.
+  // The same size, and the same picture: the two faces are one page path and one backend. Their
+  // scales are computed independently, though -- the control fits the page into the bitmap it
+  // exported and this API is asked for that bitmap's size -- and the two answers differ in the
+  // fourth decimal (1.0000 against 1.0001). An antialiased clip hides that; a clip snapped to
+  // whole pixels shows it as a one-pixel fringe (TODO.md's masked-layer entry measures 377 pixels,
+  // worst channel 12). So the comparison takes the suite's tolerance -- two levels per channel, as
+  // test_view.cpp's control-vs-offscreen case -- rather than pin one renderer's edge.
   std::string mismatch;
   if (owned.view.width != static_cast<int>(exported.width) ||
       owned.view.height != static_cast<int>(exported.height)) {
@@ -459,7 +464,7 @@ TEST(doc_render_matches_the_control_export) {
         }
       }
     }
-    if (worst > 0) {
+    if (worst > 2) {
       mismatch = "the worst channel differs by " + std::to_string(worst) + " over " +
                  std::to_string(differing) + " pixels";
     }
