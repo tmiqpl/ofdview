@@ -335,6 +335,20 @@ bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, ID2D1Geometry* geome
   if (!rasterise_ramp(ramp, bounds, device_per_dip, width, height, pixels)) {
     return false;
   }
+  // The samples are 0xAARRGGBB with straight alpha -- the seam's own order -- and the bitmap is
+  // declared premultiplied because that is the one Direct2D blends. Premultiply them here, as the
+  // GDI+ canvas does, so a translucent ramp is the same picture on both backends.
+  for (std::uint32_t& word : pixels) {
+    const std::uint32_t alpha = word >> 24;
+    if (alpha == 0xFFu) {
+      continue;
+    }
+    const auto blend = [alpha](std::uint32_t channel) {
+      return (channel * alpha + 127u) / 255u;
+    };
+    word = (alpha << 24) | (blend((word >> 16) & 0xFFu) << 16) |
+           (blend((word >> 8) & 0xFFu) << 8) | blend(word & 0xFFu);
+  }
   const D2D1_BITMAP_PROPERTIES bitmap_properties = D2D1::BitmapProperties(
       D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
   ComPtr<ID2D1Bitmap> bitmap;
