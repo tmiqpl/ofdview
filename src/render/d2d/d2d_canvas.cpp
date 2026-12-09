@@ -1,4 +1,5 @@
 #include "render/d2d/d2d_canvas.hpp"
+#include "render/d2d/d2d_support.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,28 +18,6 @@ namespace ofd::render {
 namespace {
 
 using Microsoft::WRL::ComPtr;
-
-[[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
-  char code[16];
-  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
-  throw RenderError(std::string(what) + " failed (HRESULT " + code + ')');
-}
-
-void check(HRESULT hr, const char* what) {
-  if (FAILED(hr)) {
-    throw_hresult(what, hr);
-  }
-}
-
-// The colours the canvas is handed are 0xAARRGGBB: alpha in the top byte, then red, green and blue.
-// Direct2D wants the four components separately, so the word is taken apart rather than
-// reinterpreted as a byte sequence.
-D2D1_COLOR_F color_from_word(std::uint32_t word) noexcept {
-  return D2D1_COLOR_F{static_cast<float>((word >> 16) & 0xFFu) / 255.0f,
-                      static_cast<float>((word >> 8) & 0xFFu) / 255.0f,
-                      static_cast<float>(word & 0xFFu) / 255.0f,
-                      static_cast<float>((word >> 24) & 0xFFu) / 255.0f};
-}
 
 // The seam's six numbers and Direct2D's six numbers are the same transform: a point is
 // (a*x + c*y + e, b*x + d*y + f) either way, so the values are handed on and never rearranged.

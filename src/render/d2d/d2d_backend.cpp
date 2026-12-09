@@ -1,4 +1,5 @@
 #include "render/d2d/d2d_backend.hpp"
+#include "render/d2d/d2d_support.hpp"
 
 #include <d2d1.h>
 #include <wincodec.h>
@@ -22,18 +23,6 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-[[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
-  char code[16];
-  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
-  throw RenderError(std::string(what) + " failed (HRESULT " + code + ')');
-}
-
-void check(HRESULT hr, const char* what) {
-  if (FAILED(hr)) {
-    throw_hresult(what, hr);
-  }
-}
-
 // A backend status is an HRESULT for this backend; the interface only promises the backend's own
 // code, so it is widened and narrowed here rather than spelled out at every return.
 std::int32_t status_of(HRESULT hr) noexcept { return static_cast<std::int32_t>(hr); }
@@ -43,15 +32,6 @@ std::int32_t status_of(HRESULT hr) noexcept { return static_cast<std::int32_t>(h
 // reports the first failure in it, so a failure here is a frame that did not reach the window.
 std::int32_t frame_status(HRESULT hr) noexcept {
   return SUCCEEDED(hr) ? 0 : static_cast<std::int32_t>(hr);
-}
-
-// The frame carries 0xAARRGGBB -- alpha in the top byte, then red, green and blue -- and
-// Direct2D wants the four components separately.
-D2D1_COLOR_F color_from_word(std::uint32_t word) noexcept {
-  return D2D1_COLOR_F{static_cast<float>((word >> 16) & 0xFFu) / 255.0f,
-                      static_cast<float>((word >> 8) & 0xFFu) / 255.0f,
-                      static_cast<float>(word & 0xFFu) / 255.0f,
-                      static_cast<float>((word >> 24) & 0xFFu) / 255.0f};
 }
 
 // A canvas smaller than one pixel still needs a pixel, and the pixel count is what a target
