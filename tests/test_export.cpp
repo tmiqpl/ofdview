@@ -4,6 +4,7 @@
 // window that is never shown -- and every assertion is either on the pixels the export returned
 // or on the exception the wrapper threw.
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -11,6 +12,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -93,6 +96,71 @@ class TemporaryPackage {
   TemporaryPackage& operator=(const TemporaryPackage&) = delete;
 
   const wchar_t* path() const noexcept { return wide_path_.c_str(); }
+
+ private:
+  std::filesystem::path path_;
+  std::wstring wide_path_;
+};
+
+// A PNG written where the test can read it back, removed again when the test ends.
+class TemporaryPng {
+ public:
+  TemporaryPng() {
+    static int counter = 0;
+    std::error_code error;
+    path_ = std::filesystem::temp_directory_path(error) /
+            ("ofdview_export_" + std::to_string(::GetCurrentProcessId()) + "_" +
+             std::to_string(++counter) + ".png");
+    wide_path_ = path_.wstring();
+  }
+
+  ~TemporaryPng() {
+    std::error_code error;
+    std::filesystem::remove(path_, error);
+  }
+
+  TemporaryPng(const TemporaryPng&) = delete;
+  TemporaryPng& operator=(const TemporaryPng&) = delete;
+
+  const wchar_t* path() const noexcept { return wide_path_.c_str(); }
+
+  // The `pHYs` chunk's nine bytes -- pixels per metre in each direction, then 1 for the metre
+  // unit -- or nothing when the file has no such chunk.
+  std::optional<std::array<std::uint32_t, 3>> phys() const {
+    std::ifstream file(path_, std::ios::binary);
+    std::vector<char> bytes((std::istreambuf_iterator<char>(file)),
+                            std::istreambuf_iterator<char>());
+    static constexpr unsigned char kSignature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    if (bytes.size() < 8 || std::memcmp(bytes.data(), kSignature, 8) != 0) {
+      return std::nullopt;
+    }
+    const auto read_be32 = [&bytes](std::size_t at) {
+      return (static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at])) << 24) |
+             (static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 1])) << 16) |
+             (static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 2])) << 8) |
+             static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 3]));
+    };
+    std::size_t at = 8;
+    while (at + 12 <= bytes.size()) {
+      const std::uint32_t length = read_be32(at);
+      const std::string type(bytes.data() + at + 4, 4);
+      if (type == "pHYs") {
+        if (length < 9 || at + 8 + 9 > bytes.size()) {
+          return std::nullopt;
+        }
+        // The unit is one byte, not a 32-bit word: reading four here would take the CRC's first
+        // three bytes with it.
+        return std::array<std::uint32_t, 3>{
+            read_be32(at + 8), read_be32(at + 12),
+            static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 16]))};
+      }
+      if (type == "IEND") {
+        return std::nullopt;
+      }
+      at += 12 + length;  // length, type, data, CRC
+    }
+    return std::nullopt;
+  }
 
  private:
   std::filesystem::path path_;
@@ -427,4 +495,51 @@ TEST(cpp_wrapper_exception_on_bad_path) {
   // A failed open leaves the view usable and empty, with the reason readable.
   CHECK_EQ(view.page_count(), 0);
   CHECK(std::strlen(view.last_error()) > 0);
+}
+
+TEST(export_png_carries_the_density_as_phys) {
+  // A printed page's size comes from the file's own density: the exporter documents that the PNG
+  // says what it was rasterised at, and the chunk WIC writes for that is pHYs, in pixels per
+  // metre. A host that prints the file is reading these two numbers.
+  //
+  // What it proves is the chunk's presence and its shape: a missing pHYs -- the sRGB, 96 DPI file
+  // an encoder writes by default -- an inch-unit chunk, and a density unrelated to the bitmap's
+  // dpi all fail it.
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+  view.use_dpi(150, 800, 600);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(1, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+
+  const TemporaryPng png;
+  ofd_bitmap bitmap{};
+  REQUIRE(ofd_view_render_to_bitmap(view.get(), 0, 1.0f, &bitmap) == OFD_OK);
+  REQUIRE(bitmap.dpi == 150u);
+  ofd::detail::write_png(png.path(), bitmap);
+  ofd_view_free_bitmap(&bitmap);
+
+  const std::optional<std::array<std::uint32_t, 3>> phys = png.phys();
+  REQUIRE(phys.has_value());
+  // 150 DPI is 150 / 0.0254 = 5905.5 pixels per metre, and the encoder truncates rather than
+  // rounds: the file carries 5905, which is 149.99 DPI. The cost to a host that prints it is
+  // under a thousandth of a unit of measure, not a page of another size.
+  CHECK_EQ((*phys)[0], 5905u);
+  CHECK_EQ((*phys)[1], 5905u);
+  CHECK_EQ((*phys)[2], 1u);  // the unit byte: metres, never the inch fallback
+
+  // A page exported at the default 96 DPI: 96 / 0.0254 = 3779.5 pixels per metre, written as 3779
+  // -- 95.99 DPI. This case pins the truncation: a writer that rounded would answer 3780 here.
+  view.use_dpi(96, 800, 600);
+  ofd_bitmap plain{};
+  REQUIRE(ofd_view_render_to_bitmap(view.get(), 0, 1.0f, &plain) == OFD_OK);
+  REQUIRE(plain.dpi == 96u);
+  const TemporaryPng plain_png;
+  ofd::detail::write_png(plain_png.path(), plain);
+  ofd_view_free_bitmap(&plain);
+  const std::optional<std::array<std::uint32_t, 3>> plain_phys = plain_png.phys();
+  REQUIRE(plain_phys.has_value());
+  CHECK_EQ((*plain_phys)[0], 3779u);
+  CHECK_EQ((*plain_phys)[1], 3779u);
 }
