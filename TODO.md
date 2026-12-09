@@ -6,8 +6,9 @@ does not implement, chosen on purpose. These are loose ends in code that is othe
 
 None of them is a user-visible defect today: the two that could be (a clip that costs a layer per
 item, a group that costs a surface per frame) need a document shaped to reach them, and the rest are
-the PNG writer Windows XP cannot load, a stand-in font drawn at the run's size, and two flakes seen
-once each.
+the PNG writer Windows XP cannot load, a stand-in font drawn at the run's size, two flakes nothing
+has reproduced, and two frame-seam gaps: a failure message that outlives the failure it reports, and
+a GDI+ backend whose tests state fewer of the frame cases than Direct2D's.
 
 ## A masked layer per rectangular clip (2026-12-07) -- open
 
@@ -112,6 +113,11 @@ under a name the document invented; it has not been reproduced, so nothing has b
 would settle it is the failure's own numbers (which ascent, from which face) recorded the next time
 it happens -- and the check has to change first, because `CHECK` prints the expression it failed on,
 not the value it measured or the face that answered, and the log of that red run was not kept.
+It has since happened a third time, and that one is the first with the test and the line known:
+`ctest`'s `ofdview_tests_gdiplus` entry failed on `tests/test_gdiplus_text.cpp:872`
+(`face->metrics(40.0f).ascent > 20.0f`) in the worktree
+`E:/projects/ofdview/.worktrees/todo-batch-one`, right after a build, and passed on the next two
+runs -- and the measured ascent still did not print, which is this entry's first ask unmet.
 
 ## A Direct2D test run that failed once after a rebuild (2026-12-09) -- open
 
@@ -143,8 +149,10 @@ The two rasterisers answer three of the frame cases alike, and the tests measure
 GDI+ has no 0 x 0-client-area case and no rebuild-failure case, both of which Direct2D states in
 `tests/test_backend.cpp`; and `resize(0, 0)` drops GDI+'s surface where Direct2D keeps its target --
 a window that is gone against a client area that is merely empty, so the difference is real but only
-one side is asserted. The smallest fix is the two GDI+ cases beside their Direct2D twins, next to
-`gdiplus_begin_frame_rebuilds_a_surface_of_another_size` in `tests/test_gdiplus_path.cpp`.
+one side is asserted. The smallest fix is the 0 x 0 case as a test beside its Direct2D twin, next to
+`gdiplus_begin_frame_rebuilds_a_surface_of_another_size` in `tests/test_gdiplus_path.cpp`; the
+rebuild-failure case wants the GDI+ twin of `set_target_failure_for_testing` first, which that
+backend does not have -- `make_surface` fails only when GDI+ will not make the bitmap.
 
 ## The schema-model review (2026-12-05) -- paid
 
