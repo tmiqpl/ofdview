@@ -82,16 +82,16 @@ TEST(radial_ramp_colour_interpolates_its_stops) {
 TEST(rasterise_ramp_samples_its_bounds_at_the_scale_it_is_given) {
   Shader ramp;
   ramp.kind = Shader::Kind::Radial;
-  ramp.x0 = 20.0f;
-  ramp.y0 = 20.0f;
-  ramp.x1 = 20.0f;
-  ramp.y1 = 20.0f;
+  ramp.x0 = 10.0f;
+  ramp.y0 = 5.0f;
+  ramp.x1 = 10.0f;
+  ramp.y1 = 5.0f;
   ramp.r0 = 0.0f;
-  ramp.r1 = 10.0f;
+  ramp.r1 = 2.0f;
   ramp.stops.push_back(ofd::render::GradientStop{0.0f, 0xFF000000u});
   ramp.stops.push_back(ofd::render::GradientStop{1.0f, 0xFFFFFFFFu});
 
-  const ofd::render::RampBounds bounds{0.0f, 0.0f, 40.0f, 20.0f};
+  const ofd::render::RampBounds bounds{10.0f, 5.0f, 40.0f, 20.0f};
   int width = 0;
   int height = 0;
   std::vector<std::uint32_t> pixels;
@@ -99,14 +99,18 @@ TEST(rasterise_ramp_samples_its_bounds_at_the_scale_it_is_given) {
   CHECK_EQ(width, 80);
   CHECK_EQ(height, 40);
   REQUIRE(pixels.size() == 3200u);
-  // The first sample is the ramp at the centre of the first source pixel.
-  CHECK_EQ(pixels.front(), ofd::render::ramp_colour(ramp, ofd::render::radial_position(ramp, 0.25f, 0.25f)));
+  // The first sample is the ramp at the centre of the first source pixel, (10.25, 5.25) in the
+  // page: 0.354 from the centre of a circle of radius two, so a dark grey. A sample that lost the
+  // bounds' origin would fall outside the circle and pad to white instead.
+  CHECK_EQ(pixels.front(), ofd::render::ramp_colour(ramp, ofd::render::radial_position(ramp, 10.25f, 5.25f)));
 
   // A ramp wider than the cap is sampled at the cap, so a wrongly written boundary cannot cost a
-  // gigabyte of pixels.
+  // gigabyte of pixels. Both sides are pinned: 4000 DIP at 0.512 pixels per DIP is the 2048 cap
+  // across and six pixels down, where sampling the 8 asked for would make it eighty.
   const ofd::render::RampBounds wide{0.0f, 0.0f, 4000.0f, 10.0f};
   REQUIRE(ofd::render::rasterise_ramp(ramp, wide, 8.0f, width, height, pixels));
   CHECK_EQ(width, ofd::render::kMaxSideRamp);
+  CHECK_EQ(height, 6);
 
   const ofd::render::RampBounds empty{0.0f, 0.0f, 0.0f, 20.0f};
   CHECK(!ofd::render::rasterise_ramp(ramp, empty, 2.0f, width, height, pixels));
