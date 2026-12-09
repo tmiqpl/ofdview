@@ -1,7 +1,6 @@
 #include "render/canvas.hpp"
 
 #include <cmath>
-#include <cstddef>
 
 namespace ofd::render {
 
