@@ -191,6 +191,12 @@ these after its Important findings were fixed on `fix/review-wave-one`:
   wrapper's own `initialise_com()` is `thread_local` for the same reason. On a GDI+-only thread
   there is no such reference, so the apartment does end with the last `ofd_shutdown` -- which is
   the balance the header promises.
+- **The seal candidate budget is a work bound with no test that reaches it.** The 64-candidate
+  budget in `src/ofd/signature.cpp` is what keeps a hostile `SignedValue` linear, but no case
+  builds 65 structurally valid local headers: the budget's only tests are the time bounds on
+  1 MiB of noise, which the structural pre-check alone already satisfies. The document-wide
+  artwork budget is likewise only bounded by construction. Pinning either would mean a case that
+  asserts a *refusal*, which is a behaviour change rather than a bound.
 - **A failed gdi+ group surface cannot be induced from a test.** `layer_surface` now rebuilds whole
   or not at all, so the graphics arm ends in the same empty scratch as the bitmap arm; only an
   out-of-memory GDI+ run reaches it, and the visible clip bounds are always the surface's, so no
