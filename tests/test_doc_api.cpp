@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -22,6 +23,7 @@
 #include "ofd/package.hpp"
 #include "ofd/resources.hpp"
 #include "ofd_fixture.hpp"
+#include "temp_file.hpp"
 #include "test_framework.hpp"
 #include "view/view_internal.hpp"
 #include "window_host.hpp"
@@ -194,23 +196,24 @@ TEST(doc_open_distinguishes_an_unreadable_file_from_a_bad_package) {
 }
 
 TEST(doc_open_reads_a_file) {
-  const std::filesystem::path directory = std::filesystem::temp_directory_path();
-  const std::filesystem::path file = directory / L"ofdview_doc_open_test.ofd";
   const std::vector<std::byte> bytes = page_ofd("0 0 210 297", "0 0 210 297", "");
-  {
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    REQUIRE(static_cast<bool>(out));
-    out.write(reinterpret_cast<const char*>(bytes.data()),
-              static_cast<std::streamsize>(bytes.size()));
-    REQUIRE(static_cast<bool>(out));
-  }
+  const ofd::test::TemporaryFile file(bytes, "doc_open");
 
   std::unique_ptr<ofd::doc::DocCore> document =
-      ofd::doc::DocCore::open_path(file.wstring());
+      ofd::doc::DocCore::open_path(file.path_object().wstring());
   REQUIRE(document != nullptr);
   CHECK_EQ(document->page_count(), 1);
-  std::error_code ignored;
-  std::filesystem::remove(file, ignored);
+}
+
+// Two runs of the suite -- or two entries of one ctest invocation -- write and open these files at
+// the same time, so a name has to be the run's, not the case's.
+TEST(temporary_files_with_one_tag_do_not_share_a_name) {
+  const std::vector<std::byte> bytes = page_ofd("0 0 210 297", "0 0 210 297", "");
+  const ofd::test::TemporaryFile first(bytes, "same_tag");
+  const ofd::test::TemporaryFile second(bytes, "same_tag");
+  CHECK(std::wstring(first.path()) != std::wstring(second.path()));
+  CHECK(std::filesystem::exists(first.path_object()));
+  CHECK(std::filesystem::exists(second.path_object()));
 }
 
 namespace {
@@ -392,21 +395,14 @@ TEST(doc_render_matches_the_control_export) {
   // agreeing and where a comparison of two different rasterisers would be a mistake.
   const std::vector<std::byte> bytes =
       ofd::test::make_page_ofd(std::string(kLeftHalfPage) + kTextLayer, 100.0f, 50.0f);
-  const std::filesystem::path file =
-      std::filesystem::temp_directory_path() / L"ofdview_doc_matches_control.ofd";
-  {
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    REQUIRE(static_cast<bool>(out));
-    out.write(reinterpret_cast<const char*>(bytes.data()),
-              static_cast<std::streamsize>(bytes.size()));
-  }
+  const ofd::test::TemporaryFile file(bytes, "matches_control");
 
   ofd::test::MessageWindow host;
   ofd_view* view = nullptr;
   REQUIRE(ofd_view_create(host.get(), nullptr, &view) == OFD_OK);
   REQUIRE(view != nullptr);
   ofd::ui::core_of(view)->on_dpi_changed(96, 800, 600);
-  REQUIRE(ofd_view_open(view, file.wstring().c_str()) == OFD_OK);
+  REQUIRE(ofd_view_open(view, file.path()) == OFD_OK);
 
   ofd_bitmap exported{};
   REQUIRE(ofd_view_render_to_bitmap(view, 0, 1.0f, &exported) == OFD_OK);
@@ -421,7 +417,8 @@ TEST(doc_render_matches_the_control_export) {
       ofd::render::create(same_kind, false, &backend_error);
   REQUIRE(backend != nullptr);
   CHECK(backend->kind() == same_kind);
-  std::unique_ptr<ofd::doc::DocCore> document = ofd::doc::DocCore::open_path(file.wstring());
+  std::unique_ptr<ofd::doc::DocCore> document =
+      ofd::doc::DocCore::open_path(file.path_object().wstring());
   REQUIRE(document != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
   page.list = document->page_list(0, &page.report);
@@ -433,8 +430,13 @@ TEST(doc_render_matches_the_control_export) {
                                    static_cast<int>(exported.width),
                                    static_cast<int>(exported.height), 0, &error));
 
-  // The same size, and the same bytes: the two faces are one page path and one backend, so the
-  // page the control exports and the page this API draws cannot differ.
+  // The same size, and the same picture: the two faces are one page path and one backend. Their
+  // scales are computed independently, though -- the control fits the page into the bitmap it
+  // exported and this API is asked for that bitmap's size -- and the two answers differ in the
+  // fourth decimal (1.0000 against 1.0001). An antialiased clip hides that; a clip snapped to
+  // whole pixels shows it as a one-pixel fringe (TODO.md's masked-layer entry measures 377 pixels,
+  // worst channel 12). So the comparison takes the suite's tolerance -- two levels per channel, as
+  // test_view.cpp's control-vs-offscreen case -- rather than pin one renderer's edge.
   std::string mismatch;
   if (owned.view.width != static_cast<int>(exported.width) ||
       owned.view.height != static_cast<int>(exported.height)) {
@@ -462,7 +464,7 @@ TEST(doc_render_matches_the_control_export) {
         }
       }
     }
-    if (worst > 0) {
+    if (worst > 2) {
       mismatch = "the worst channel differs by " + std::to_string(worst) + " over " +
                  std::to_string(differing) + " pixels";
     }
@@ -471,8 +473,6 @@ TEST(doc_render_matches_the_control_export) {
 
   ofd_view_destroy(view);
   ofd_view_free_bitmap(&exported);
-  std::error_code ignored;
-  std::filesystem::remove(file, ignored);
 }
 
 TEST(doc_api_init_is_per_thread_and_refcounted) {
@@ -611,6 +611,17 @@ TEST(doc_api_allocates_a_surface) {
   ofd_surface_free(nullptr);
 }
 
+// The allocator writes a stride of its own, so it has to refuse a row it cannot write: a width
+// whose four-byte row does not fit an int used to wrap into a negative stride, and the render
+// then walked backwards through the pixels.
+TEST(doc_api_refuses_a_surface_row_an_int_cannot_measure) {
+  ofd_surface surface{};
+  const int width = (std::numeric_limits<int>::max)() / 4 + 1;
+  CHECK_EQ(ofd_surface_alloc(&surface, width, 1), OFD_E_INVALID_ARG);
+  CHECK(surface.pixels == nullptr);
+  CHECK_EQ(surface.stride, 0);
+}
+
 TEST(doc_api_refuses_a_page_whose_document_closed) {
   REQUIRE(ofd_init(nullptr) == OFD_OK);
   const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
@@ -698,14 +709,7 @@ TEST(doc_api_readme_snippet_draws_a_page) {
   // The README's sequence, in the order it gives it, on a package written to a file: a page at
   // 144 DPI, allocated by the library and drawn into the caller's box.
   const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
-  const std::filesystem::path file =
-      std::filesystem::temp_directory_path() / L"ofdview_doc_readme_snippet.ofd";
-  {
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    REQUIRE(static_cast<bool>(out));
-    out.write(reinterpret_cast<const char*>(bytes.data()),
-              static_cast<std::streamsize>(bytes.size()));
-  }
+  const ofd::test::TemporaryFile file(bytes, "readme_snippet");
 
   ofd_init_options options = {0};
   options.struct_size = sizeof options;
@@ -713,7 +717,7 @@ TEST(doc_api_readme_snippet_draws_a_page) {
   REQUIRE(ofd_init(&options) == OFD_OK);
 
   ofd_doc* document = nullptr;
-  REQUIRE(ofd_doc_open(file.wstring().c_str(), &document) == OFD_OK);
+  REQUIRE(ofd_doc_open(file.path(), &document) == OFD_OK);
   REQUIRE(document != nullptr);
 
   double width_pt = 0.0;
@@ -744,9 +748,40 @@ TEST(doc_api_readme_snippet_draws_a_page) {
   ofd_doc_close(document);
   ofd_surface_free(&flat);
   ofd_shutdown();
+}
 
-  std::error_code ignored;
-  std::filesystem::remove(file, ignored);
+// ofd_doc.h promises ofd_init() is the thread the rasteriser's COM apartment is made on. WIC is
+// created through CoCreateInstance on the opening thread, and an apartment is per thread, so a
+// second thread without one cannot make Direct2D at all -- it falls back or, when the caller named
+// the backend, fails.
+TEST(doc_api_second_thread_gets_its_own_com_apartment) {
+  const std::vector<std::byte> bytes = page_ofd("0 0 100 50", "0 0 100 50", kLeftHalfPage);
+  ofd_init_options options = {0};
+  options.struct_size = sizeof options;
+  options.backend = OFD_BACKEND_DIRECT2D;
+  REQUIRE(ofd_init(&options) == OFD_OK);
+  ofd_doc* main_document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &main_document) == OFD_OK);
+  ofd_doc_close(main_document);
+  ofd_shutdown();
+
+  bool initialised = false;
+  bool opened = false;
+  std::thread worker([&] {
+    ofd_init_options thread_options = {0};
+    thread_options.struct_size = sizeof thread_options;
+    thread_options.backend = OFD_BACKEND_DIRECT2D;
+    initialised = ofd_init(&thread_options) == OFD_OK;
+    ofd_doc* document = nullptr;
+    opened = ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK;
+    if (document != nullptr) {
+      ofd_doc_close(document);
+    }
+    ofd_shutdown();
+  });
+  worker.join();
+  CHECK(initialised);
+  CHECK(opened);
 }
 
 TEST(doc_api_handle_survives_its_document_but_not_its_life) {

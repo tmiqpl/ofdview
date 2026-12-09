@@ -68,19 +68,20 @@ does not implement at all are in the README's [Known limitations](../README.md#k
   honoured: every `Area` of a `Clip` adds its contours to one region, and an `Area` written as a
   `Text` contributes the outline of its glyphs. Several `Clip` elements still nest, which is 8.4's
   intersection.
-- A `Boundary` places a unit and states how large it is; it does not cut the ink off at its edge,
-  although 表 34's wording -- "the unit is clipped where it draws outside the rectangle" -- reads that
-  way. Documents write the two cases that make a literal reading wrong. A stroke along a path's own
-  bounding rectangle has half its width outside it by construction, which is how a pen is written
-  rather than a mistake; trimming it halves every stroked box. And a sample's four groups are one
-  figure turned 120 degrees about its own centre, whose corner markers straddle the box: they coincide
-  only if the ink that overhangs survives, and a clip turns a round marker into a different dome on
-  every turn. So the box is honoured for what it does say clearly: a box with no width or no height
-  has nowhere to show anything, and the unit inside one paints nothing even though its coordinates
-  are sound -- a trap a sample sets on purpose, and one that a reader placing text by its `TextCode`s
-  alone walks into. The attribute is optional, and a unit the file left it off draws to its own edge,
-  which is how a synthetic page of one rectangle behaves. The page's own box and a page block's
-  boundary still clip: those are the page's edges, not a unit's description of itself.
+- A `Boundary` is a hard cut: a unit draws inside its box and nowhere else, which is what 表 34
+  says. The consequences are real and accepted. A stroke drawn along a path's own bounding rectangle
+  has half its width outside that rectangle by construction, so cutting trims the outer half of every
+  stroked box; and a figure whose parts straddle its box loses what crosses the edge -- a sample's
+  four groups are one figure turned 120 degrees about its own centre, with corner markers across the
+  box. A previous reading of this paragraph took the two as reasons not to cut; the cut was asked for
+  and is what the code does, recorded in
+  `docs/superpowers/specs/2026-12-06-clipping-to-the-page-and-the-unit-boundary-design.md`. The box
+  is honoured for the other thing it says clearly too: a box with no width or no height has nowhere
+  to show anything, so the unit inside one paints nothing even though its coordinates are sound -- a
+  trap a sample sets on purpose, and one a reader placing text by its `TextCode`s alone walks into.
+  The attribute is optional, and a unit the file left it off draws to its own edge, which is how a
+  synthetic page of one rectangle behaves. A unit's own `Clips` then nest inside the box cut, and the
+  page's own box and a page block's boundary cut as well: those are the page's edges.
 
 ## Gradients and colour
 

@@ -134,6 +134,23 @@ class GdiPlusCanvas final : public Canvas {
   // Fills `geometry` with a ramp GDI+'s own radial brush cannot draw, and answers whether it did.
   bool fill_with_software_ramp(const Shader& ramp, float opacity,
                                const Gdiplus::GraphicsPath& geometry);
+  // Strokes `geometry` with such a ramp, and answers whether it did. A path gradient on a pen would
+  // paint nothing outside its own ellipse, so a ramp that repeats or reflects is a texture here
+  // too.
+  bool stroke_with_software_ramp(const Shader& ramp, float opacity, const Paint& stroke,
+                                 const Gdiplus::GraphicsPath& geometry);
+  // The software raster of `ramp` over `geometry`'s bounds, as a texture brush; `bitmap` holds the
+  // pixels the brush samples and must outlive it. Null when the raster cannot be made.
+  std::unique_ptr<Gdiplus::TextureBrush> software_ramp_brush(
+      const Shader& ramp, float opacity, const Gdiplus::RectF& extent,
+      std::unique_ptr<Gdiplus::Bitmap>& bitmap) const;
+
+  // A pad axial ramp as a one-row texture, clamped at both ends: GDI+'s own linear brush tiles or
+  // mirrors and has no clamp mode, so a pad it cannot express is sampled here instead. The bitmap
+  // a texture brush samples is not owned by the brush, so it lives in the canvas until the next
+  // brush the canvas makes -- every caller uses its brush before asking for another.
+  std::unique_ptr<Gdiplus::Brush> axial_texture(const Shader& shader, float opacity, float length,
+                                                float cosine, float sine) const;
 
   Gdiplus::Graphics* graphics_;
   GdiPlusFontLibrary* fonts_;
@@ -142,6 +159,8 @@ class GdiPlusCanvas final : public Canvas {
   std::vector<State> saved_;
   std::vector<Layer> layers_;
   std::vector<Scratch> scratch_;
+  // The bitmap behind the last texture brush brush_for() returned; see axial_texture().
+  mutable std::unique_ptr<Gdiplus::Bitmap> texture_pixels_;
 };
 
 }  // namespace ofd::render

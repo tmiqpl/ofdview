@@ -23,12 +23,37 @@ namespace {
 void fill_seal_lists(SealSet& seals) {
   seals.packages.resize(seals.stamps.size());
   seals.lists.resize(seals.stamps.size());
+  // Stamps of one signature share one artwork: the first stamp that carries a given blob opens it
+  // and lays it out, and every later stamp with the same blob points at the same list instead of
+  // paying for the same package again. The artwork's bytes are shared by the reader, so the
+  // pointer is what says two stamps are one impression.
+  std::vector<std::pair<const void*, std::shared_ptr<const DisplayList>>> laid_out;
   for (std::size_t index = 0; index < seals.stamps.size(); ++index) {
     SealStamp& seal = seals.stamps[index];
+    if (seal.package == nullptr && seal.image == nullptr) {
+      continue;
+    }
+    const void* const artwork = seal.package != nullptr ? seal.package.get() : seal.image.get();
+    std::shared_ptr<const DisplayList> reused;
+    for (const auto& entry : laid_out) {
+      if (entry.first == artwork) {
+        reused = entry.second;
+        break;
+      }
+    }
+    if (reused != nullptr) {
+      seals.lists[index] = std::move(reused);
+      continue;
+    }
+    auto keep = [&](DisplayList list) {
+      auto shared = std::make_shared<const DisplayList>(std::move(list));
+      seals.lists[index] = shared;
+      laid_out.emplace_back(artwork, std::move(shared));
+    };
     // Some signatures carry the impression as a picture rather than as a package: one image,
     // drawn into a box of its own size, which the stamp's Boundary then scales like a seal page.
-    if (seal.package.empty()) {
-      if (seal.image.empty()) {
+    if (seal.package == nullptr) {
+      if (seal.image == nullptr) {
         continue;
       }
       const float width = static_cast<float>(seal.image_width);
@@ -40,9 +65,10 @@ void fill_seal_lists(SealSet& seals) {
       picture.width_dip = width;
       picture.height_dip = height;
       ImageRequest request;
-      // Two stamps in one document are two pictures, so each needs a cache entry of its own.
+      // Two artworks are two pictures, so each needs a cache entry of its own; the stamps of one
+      // artwork share the entry this list makes.
       request.resource_id = "seal " + std::to_string(index);
-      request.bytes = std::move(seal.image);
+      request.bytes = *seal.image;
       request.white_is_transparent = true;
       picture.images.push_back(std::move(request));
       ImageItem item;
@@ -50,12 +76,11 @@ void fill_seal_lists(SealSet& seals) {
       item.dest_w = width;
       item.dest_h = height;
       picture.items.push_back(item);
-      seals.lists[index] = std::move(picture);
+      keep(std::move(picture));
       continue;
     }
     try {
-      Package stamp = Package::open_bytes(std::move(seal.package));
-      seal.package.clear();
+      Package stamp = Package::open_bytes(*seal.package);
       if (stamp.pages().empty()) {
         continue;
       }
@@ -69,12 +94,13 @@ void fill_seal_lists(SealSet& seals) {
       seal_input.fetch_entry = [source](std::string_view entry) {
         return source->read_entry_cached(entry);
       };
-      seals.lists[index] = layout_page(seal_input);
+      DisplayList list = layout_page(seal_input);
       // The package must outlive the layout's node references, so it moves in only after the
       // list has been built from it.
       seals.packages[index] = std::move(stamp);
+      keep(std::move(list));
     } catch (...) {
-      seals.lists[index] = DisplayList{};
+      seals.lists[index] = std::make_shared<const DisplayList>();
     }
   }
 }
@@ -150,7 +176,10 @@ void append_seals(DisplayList& list, const Package& package, const SealSet& seal
   const std::string& page_id = package.pages()[static_cast<std::size_t>(index0)].id;
   for (std::size_t stamp = 0; stamp < seals.stamps.size(); ++stamp) {
     const SealStamp& seal = seals.stamps[stamp];
-    const DisplayList& seal_list = seals.lists[stamp];
+    if (seals.lists[stamp] == nullptr) {
+      continue;
+    }
+    const DisplayList& seal_list = *seals.lists[stamp];
     if (seal.page_id != page_id || seal_list.items.empty()) {
       continue;
     }

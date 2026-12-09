@@ -24,6 +24,7 @@
 #include "render/gdiplus/gdiplus_fonts.hpp"
 #include "render/gdiplus/gdiplus_images.hpp"
 #include "render/images.hpp"
+#include "render/render_error.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -171,8 +172,6 @@ bool matches(const Bitmap& bitmap, int x, int y, int red, int green, int blue, i
 bool close_to(int actual, int expected, int tolerance) {
   return std::abs(actual - expected) <= tolerance;
 }
-
-void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
 
 }  // namespace
 
@@ -367,8 +366,7 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_places_a_glyph_run) {
   const FontRequest request{"Segoe UI", false, false, 400, false, false};
   const ofd::render::Typeface* const face = fonts.match(request);
   if (face == nullptr || !face->has_glyph('H')) {
-    note_skip("Segoe UI is not installed");
-    return;
+    SKIP("Segoe UI is not installed");
   }
   const std::uint16_t glyph = face->glyph_id('H');
   const Paint fill = opaque_black();
@@ -407,8 +405,7 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_glyph_in_a_shifted_group_lands_where_its_placem
   const FontRequest request{"Segoe UI", false, false, 400, false, false};
   const ofd::render::Typeface* const face = fonts.match(request);
   if (face == nullptr || !face->has_glyph('g')) {
-    note_skip("Segoe UI is not installed");
-    return;
+    SKIP("Segoe UI is not installed");
   }
   const std::uint16_t glyph = face->glyph_id('g');
   const Paint fill = opaque_black();
@@ -459,4 +456,110 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_paints_a_radial_shader) {
   CHECK(grey_of(bitmap, 120, 60) < 216);
   CHECK(grey_of(bitmap, 138, 60) > 200);
   CHECK(grey_of(bitmap, 160, 60) > 240);
+}
+
+// An axial ramp is continued past its ends the way the document asked. `Pad` is what an absent
+// `Extend` means: hold the end colours. GDI+'s linear brush is built in WrapModeTile, though, so
+// it repeated the whole ramp -- a second copy of the gradient where the last colour belongs.
+TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_linear_ramp_is_continued_the_way_the_document_asked) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Axial;
+  ramp.x0 = 0.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.stops.push_back(GradientStop{0.0f, 0xFF000000u});  // black
+  ramp.stops.push_back(GradientStop{1.0f, 0xFFFFFFFFu});  // white
+  ramp.spread = ofd::render::Spread::Pad;
+  Paint fill;
+  fill.shader = ramp;
+  const Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.draw_path(rect_path(0.0f, 0.0f, 200.0f, 120.0f), &fill, nullptr);
+  });
+  // Left of the axis is the first stop, the axis itself runs between the two, and everything past
+  // the last stop is the last stop -- one ramp, not two.
+  CHECK(grey_of(bitmap, 10, 60) < 40);
+  CHECK(grey_of(bitmap, 50, 60) > 100);
+  CHECK(grey_of(bitmap, 50, 60) < 200);
+  CHECK(grey_of(bitmap, 150, 60) > 240);
+  CHECK(grey_of(bitmap, 190, 60) > 240);
+}
+
+TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_linear_ramp_repeats_when_the_document_asked) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Axial;
+  ramp.x0 = 0.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.stops.push_back(GradientStop{0.0f, 0xFF000000u});
+  ramp.stops.push_back(GradientStop{1.0f, 0xFFFFFFFFu});
+  ramp.spread = ofd::render::Spread::Repeat;
+  Paint fill;
+  fill.shader = ramp;
+  const Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.draw_path(rect_path(0.0f, 0.0f, 200.0f, 120.0f), &fill, nullptr);
+  });
+  // The ramp starts again: x=150 is the middle of the second copy, x=190 near its end.
+  CHECK(grey_of(bitmap, 150, 60) > 90);
+  CHECK(grey_of(bitmap, 150, 60) < 170);
+  CHECK(grey_of(bitmap, 190, 60) > 200);
+}
+
+TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_linear_ramp_reflects_when_the_document_asked) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Axial;
+  ramp.x0 = 0.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.stops.push_back(GradientStop{0.0f, 0xFF000000u});
+  ramp.stops.push_back(GradientStop{1.0f, 0xFFFFFFFFu});
+  ramp.spread = ofd::render::Spread::Reflect;
+  Paint fill;
+  fill.shader = ramp;
+  const Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.draw_path(rect_path(0.0f, 0.0f, 200.0f, 120.0f), &fill, nullptr);
+  });
+  // The ramp runs backwards past its end: x=150 is the middle of the mirrored copy, x=190 is near
+  // the black end -- the case that tells a reflect from a repeat.
+  CHECK(grey_of(bitmap, 150, 60) > 90);
+  CHECK(grey_of(bitmap, 150, 60) < 170);
+  CHECK(grey_of(bitmap, 190, 60) < 60);
+}
+
+// A radial ramp that repeats is still a ramp where it repeats: a stroke that crosses the outer
+// circle shows the beginning of the ramp again, not the last colour held. GDI+'s path gradient
+// has no repeat, so a repeating ramp's stroke is computed like its fill.
+TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_stroke_folds_a_repeating_radial_ramp) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Radial;
+  ramp.x0 = 100.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.r0 = 0.0f;
+  ramp.r1 = 10.0f;
+  ramp.spread = ofd::render::Spread::Repeat;
+  ramp.stops.push_back(GradientStop{0.0f, 0xFF0000FFu});  // blue
+  ramp.stops.push_back(GradientStop{1.0f, 0xFFFF0000u});  // red
+  Paint stroke;
+  stroke.shader = ramp;
+  stroke.stroke_width = 10.0f;
+  Path line;
+  line.move_to(120.0f, 60.0f);
+  line.line_to(180.0f, 60.0f);
+  const Bitmap bitmap = drawn([&](Canvas& canvas) { canvas.draw_path(line, nullptr, &stroke); });
+  // x=150 is fifty units from the centre -- five whole radii -- so the ramp is back at its first
+  // stop; x=155 is five and a half radii out, the middle of the repeated ramp.
+  const std::uint8_t* const first = bitmap.at(150, 60);
+  REQUIRE(first != nullptr);
+  CHECK(first[2] < 60);
+  CHECK(first[0] > 200);
+  const std::uint8_t* const middle = bitmap.at(155, 60);
+  REQUIRE(middle != nullptr);
+  CHECK(middle[0] > 90);
+  CHECK(middle[0] < 170);
+  CHECK(middle[2] > 90);
+  CHECK(middle[2] < 170);
 }

@@ -13,14 +13,18 @@ using CreateFactoryFn = HRESULT(STDMETHODCALLTYPE*)(D2D1_FACTORY_TYPE factory_ty
                                                     const D2D1_FACTORY_OPTIONS* options,
                                                     void** factory);
 
-// WIC and the imaging formats need COM, and neither the window nor the exporter initialises it
-// on the renderer's behalf. Once per process is enough; a different apartment model already in
-// place is not an error, because Direct2D works in either.
+// WIC and the imaging formats need COM, and an apartment belongs to the thread that made it. The
+// document API makes one per thread in ofd_init(); this is the other paths' -- the control, and any
+// caller that reached a backend first -- and it is per thread for the same reason. The reference is
+// held for the thread's life rather than balanced away: a thread that exits with a COM object still
+// alive is a caller error this layer cannot see, and one reference per thread is not worth that
+// crash. An apartment of either model already in place is not an error, because Direct2D works in
+// either.
 void initialise_com_once() {
   struct Once {
     Once() { ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); }
   };
-  static Once once;
+  thread_local Once once;
 }
 
 }  // namespace

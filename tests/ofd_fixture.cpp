@@ -315,7 +315,8 @@ std::vector<std::byte> make_template_ofd(std::string_view page_children,
 
 std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
                                        std::string_view stamp_boundary, bool with_seal,
-                                       bool relative_paths, std::string_view stamp_clip) {
+                                       bool relative_paths, std::string_view stamp_clip,
+                                       std::size_t stamp_count) {
   // The seal impression: a 30 x 20 mm page of its own, the size a StampAnnot usually covers.
   const std::string seal_box = "0 0 30 20";
   ZipWriter seal_writer;
@@ -337,6 +338,16 @@ std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
                       "</ofd:PhysicalBox></ofd:Area><ofd:Content>" +
                       std::string(seal_children) + "</ofd:Content></ofd:Page>");
   const std::vector<std::byte> seal = seal_writer.finish();
+
+  // Every stamp the signature declares, all on one page and over one box.
+  std::string stamp_annots;
+  for (std::size_t index = 0; index < (stamp_count == 0 ? 1 : stamp_count); ++index) {
+    stamp_annots += "<ofd:StampAnnot ID=\"" + std::to_string(index + 1) + "\" PageRef=\"1\" Boundary=\"" +
+                    std::string(stamp_boundary) + "\"" +
+                    (stamp_clip.empty() ? std::string()
+                                        : " Clip=\"" + std::string(stamp_clip) + "\"") +
+                    "/>";
+  }
 
   // The signed value wraps the package: a DER blob's framing before it and its signature
   // bytes after it, neither of which may stop the archive from being found.
@@ -376,16 +387,97 @@ std::vector<std::byte> make_sealed_ofd(std::string_view seal_children,
   writer.add("Doc_0/Signs/Sign_0/Signature.xml",
              std::string(kXmlDeclaration) + "<ofd:Signature " +
                  std::string(kOfdNsDeclaration) +
-                 "><ofd:SignedInfo><ofd:StampAnnot ID=\"1\" PageRef=\"1\" Boundary=\"" +
-                 std::string(stamp_boundary) + "\"" +
-                 (stamp_clip.empty() ? std::string()
-                                     : " Clip=\"" + std::string(stamp_clip) + "\"") +
-                 "/></ofd:SignedInfo>"
+                 "><ofd:SignedInfo>" + stamp_annots + "</ofd:SignedInfo>"
                  "<ofd:SignedValue>" +
                  std::string(relative_paths ? "SignedValue.dat"
                                             : "/Doc_0/Signs/Sign_0/SignedValue.dat") +
                  "</ofd:SignedValue></ofd:Signature>");
   writer.add("Doc_0/Signs/Sign_0/SignedValue.dat", signed_value);
+  return writer.finish();
+}
+
+std::vector<std::byte> make_two_sealed_ofd(std::size_t first_stamps, std::size_t second_stamps,
+                                           std::size_t second_artwork_bytes) {
+  const std::string seal_box = "0 0 30 20";
+  const char* const red_square =
+      "<ofd:Layer><ofd:PathObject Boundary=\"1 1 28 18\" LineWidth=\"1\">"
+      "<ofd:FillColor Value=\"255 0 0\" ColorSpace=\"5\"/>"
+      "<ofd:AbbreviatedData>M 0 0 L 28 0 L 28 18 L 0 18 Z</ofd:AbbreviatedData>"
+      "</ofd:PathObject></ofd:Layer>";
+  // A seal of its own, padded past `padding` bytes when the case needs a large impression.
+  const auto seal_package = [&](std::size_t padding) {
+    ZipWriter seal_writer;
+    seal_writer.add("OFD.xml", std::string(kXmlDeclaration) + "<ofd:OFD " +
+                                 std::string(kOfdNsDeclaration) +
+                                 " Version=\"1.0\"><ofd:DocBody><ofd:DocRoot>"
+                                 "Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>");
+    seal_writer.add("Doc_0/Document.xml",
+                    std::string(kXmlDeclaration) + "<ofd:Document " +
+                        std::string(kOfdNsDeclaration) +
+                        "><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>" + seal_box +
+                        "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>"
+                        "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/>"
+                        "</ofd:Pages></ofd:Document>");
+    seal_writer.add("Doc_0/Pages/Page_0/Content.xml",
+                    std::string(kXmlDeclaration) + "<ofd:Page " +
+                        std::string(kOfdNsDeclaration) +
+                        "><ofd:Area><ofd:PhysicalBox>" + seal_box +
+                        "</ofd:PhysicalBox></ofd:Area><ofd:Content>" + red_square +
+                        "</ofd:Content></ofd:Page>");
+    if (padding > 0) {
+      seal_writer.add("Padding.bin", std::string(padding, 'x'));
+    }
+    return seal_writer.finish();
+  };
+  const auto signed_value = [](const std::vector<std::byte>& seal) {
+    std::string value = "\x30\x82\x10\x00test-signature-blob";
+    value.append(reinterpret_cast<const char*>(seal.data()), seal.size());
+    value.append("\x00\x01trailing-signature-bytes");
+    return value;
+  };
+  const auto signature_xml = [](std::size_t stamps) {
+    std::string annots;
+    for (std::size_t index = 0; index < stamps; ++index) {
+      annots += "<ofd:StampAnnot ID=\"" + std::to_string(index + 1) +
+                "\" PageRef=\"1\" Boundary=\"90 8 30 20\"/>";
+    }
+    return std::string(kXmlDeclaration) + "<ofd:Signature " +
+           std::string(kOfdNsDeclaration) + "><ofd:SignedInfo>" + annots +
+           "</ofd:SignedInfo><ofd:SignedValue>SignedValue.dat</ofd:SignedValue>"
+           "</ofd:Signature>";
+  };
+
+  ZipWriter writer;
+  writer.add("OFD.xml", std::string(kXmlDeclaration) + "<ofd:OFD " +
+                             std::string(kOfdNsDeclaration) +
+                             " DocType=\"OFD\" Version=\"1.0\"><ofd:DocBody>"
+                             "<ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>"
+                             "<ofd:Signatures>Doc_0/Signs/Signatures.xml</ofd:Signatures>"
+                             "</ofd:DocBody></ofd:OFD>");
+  writer.add("Doc_0/Document.xml",
+             std::string(kXmlDeclaration) + "<ofd:Document " +
+                 std::string(kOfdNsDeclaration) +
+                 "><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 140"
+                 "</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>"
+                 "<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/>"
+                 "</ofd:Pages></ofd:Document>");
+  writer.add("Doc_0/Pages/Page_0/Content.xml",
+             std::string(kXmlDeclaration) + "<ofd:Page " +
+                 std::string(kOfdNsDeclaration) +
+                 "><ofd:Area><ofd:PhysicalBox>0 0 210 140</ofd:PhysicalBox></ofd:Area>"
+                 "<ofd:Content/></ofd:Page>");
+  writer.add("Doc_0/Signs/Signatures.xml",
+             std::string(kXmlDeclaration) + "<ofd:Signatures " +
+                 std::string(kOfdNsDeclaration) +
+                 "><ofd:MaxSignId>2</ofd:MaxSignId>"
+                 "<ofd:Signature ID=\"1\" BaseLoc=\"Sign_0/Signature.xml\"/>"
+                 "<ofd:Signature ID=\"2\" BaseLoc=\"Sign_1/Signature.xml\"/>"
+                 "</ofd:Signatures>");
+  writer.add("Doc_0/Signs/Sign_0/Signature.xml", signature_xml(first_stamps));
+  writer.add("Doc_0/Signs/Sign_0/SignedValue.dat", signed_value(seal_package(0)));
+  writer.add("Doc_0/Signs/Sign_1/Signature.xml", signature_xml(second_stamps));
+  writer.add("Doc_0/Signs/Sign_1/SignedValue.dat",
+             signed_value(seal_package(second_artwork_bytes)));
   return writer.finish();
 }
 

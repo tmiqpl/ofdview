@@ -61,10 +61,16 @@ typedef enum ofd_status {
 // environment variable OFDVIEW_BACKEND=direct2d or OFDVIEW_BACKEND=gdiplus, which is read only
 // when the request is AUTO.
 typedef enum ofd_backend {
-  OFD_BACKEND_AUTO = 0,     // the library chooses; Direct2D, with GDI+ if it cannot be made
-  OFD_BACKEND_DIRECT2D = 1,  // Direct2D, or a failure
+  OFD_BACKEND_AUTO = 0,      // the library chooses; Direct2D, with GDI+ if it cannot be made
+  OFD_BACKEND_DIRECT2D = 1,  // Direct2D; see the exception below, then a failure
   OFD_BACKEND_GDIPLUS = 2    // GDI+, or a failure
 } ofd_backend;
+
+// Naming a backend asks for that one, and a request that cannot be served is refused rather than
+// quietly answered with the other -- the thing asked for may be what a host is required to run.
+// One exception: a machine without d2d1.dll or DWrite.dll has no Direct2D to give anyone, and a
+// named OFD_BACKEND_DIRECT2D is shown through GDI+ there, because the alternative is showing
+// nothing. ofd_view_backend() and ofd_doc_backend() answer what a control or document got.
 
 #ifdef __cplusplus
 }  // extern "C"

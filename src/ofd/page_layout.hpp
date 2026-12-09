@@ -11,6 +11,7 @@
 // Nothing in this file needs a window, a graphics backend or a thread: it reads the package and
 // builds a display list.
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,8 +29,12 @@ namespace ofd {
 // and simply does not draw.
 struct SealSet {
   std::vector<SealStamp> stamps;
+  // The opened impression each distinct artwork was laid out from, held for the list's node
+  // references; one entry per stamp, engaged only for the first stamp of an artwork.
   std::vector<std::optional<Package>> packages;
-  std::vector<DisplayList> lists;
+  // One list per stamp, shared by the stamps of one artwork: the same impression is laid out once,
+  // however many stamps carry it.
+  std::vector<std::shared_ptr<const DisplayList>> lists;
 };
 
 // Reads and lays out every seal the package carries. Never throws: a package with no signatures

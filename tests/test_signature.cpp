@@ -1,3 +1,4 @@
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <string>
@@ -8,6 +9,7 @@
 
 #include "ofd/display_list.hpp"
 #include "ofd/package.hpp"
+#include "ofd/page_layout.hpp"
 #include "ofd/signature.hpp"
 #include "ofd/zip.hpp"
 #include "ofd_fixture.hpp"
@@ -42,8 +44,8 @@ TEST(signature_reads_the_stamp_and_its_seal) {
   CHECK_EQ(seals[0].boundary.h, 20.0f);
 
   // The embedded package really is an OFD: it opens, and its page is the seal's 30 x 20 mm.
-  REQUIRE(!seals[0].package.empty());
-  const ofd::Package seal = ofd::Package::open_bytes(seals[0].package);
+  REQUIRE(seals[0].package != nullptr);
+  const ofd::Package seal = ofd::Package::open_bytes(*seals[0].package);
   REQUIRE(seal.pages().size() == std::size_t{1});
   CHECK_EQ(seal.pages()[0].width_mm, 30.0f);
   CHECK_EQ(seal.pages()[0].height_mm, 20.0f);
@@ -63,8 +65,8 @@ TEST(signature_reads_an_impression_carried_as_a_bitmap) {
   REQUIRE(seals.size() == std::size_t{1});
   CHECK_EQ(seals[0].boundary.x, 89.5f);
   CHECK_EQ(seals[0].boundary.w, 41.0f);
-  REQUIRE(seals[0].image.size() == bmp.size());
-  CHECK(std::memcmp(seals[0].image.data(), bmp.data(), bmp.size()) == 0);
+  REQUIRE(seals[0].image->size() == bmp.size());
+  CHECK(std::memcmp(seals[0].image->data(), bmp.data(), bmp.size()) == 0);
   CHECK_EQ(seals[0].image_width, 4);
   CHECK_EQ(seals[0].image_height, 4);
 }
@@ -86,7 +88,7 @@ TEST(signature_does_not_take_a_bare_b_m_pair_for_a_picture) {
 
   // The stamp keeps its place -- it is declared -- but carries no impression.
   REQUIRE(seals.size() == std::size_t{1});
-  CHECK(seals[0].image.empty());
+  CHECK(seals[0].image == nullptr);
   CHECK_EQ(seals[0].image_width, 0);
 }
 
@@ -102,11 +104,11 @@ TEST(signature_reads_an_impression_carried_as_an_image) {
   REQUIRE(seals.size() == std::size_t{1});
   CHECK_EQ(seals[0].page_id, std::string("1"));
   CHECK_EQ(seals[0].boundary.x, 90.0f);
-  CHECK(seals[0].package.empty());
+  CHECK(seals[0].package == nullptr);
   // The picture comes back whole -- header and end chunk both, and nothing of the DER around it.
-  REQUIRE(!seals[0].image.empty());
-  CHECK_EQ(seals[0].image.size(), png.size());
-  CHECK(std::memcmp(seals[0].image.data(), png.data(), png.size()) == 0);
+  REQUIRE(seals[0].image != nullptr);
+  CHECK_EQ(seals[0].image->size(), png.size());
+  CHECK(std::memcmp(seals[0].image->data(), png.data(), png.size()) == 0);
   // The size a renderer needs to place it comes out of the picture's own header.
   CHECK_EQ(seals[0].image_width, 4);
   CHECK_EQ(seals[0].image_height, 4);
@@ -120,7 +122,7 @@ TEST(signature_without_a_seal_package_keeps_the_stamp_position) {
 
   REQUIRE(seals.size() == std::size_t{1});
   CHECK_EQ(seals[0].boundary.w, 30.0f);
-  CHECK(seals[0].package.empty());
+  CHECK(seals[0].package == nullptr);
 }
 
 TEST(signature_unsigned_package_has_no_stamps) {
@@ -221,8 +223,8 @@ TEST(signature_resolves_paths_relative_to_the_file_that_writes_them) {
   REQUIRE(seals.size() == std::size_t{1});
   CHECK_EQ(seals[0].page_id, std::string("1"));
   CHECK_EQ(seals[0].boundary.x, 90.0f);
-  REQUIRE(!seals[0].package.empty());
-  const ofd::Package seal = ofd::Package::open_bytes(seals[0].package);
+  REQUIRE(seals[0].package != nullptr);
+  const ofd::Package seal = ofd::Package::open_bytes(*seals[0].package);
   CHECK(seal.pages().size() == std::size_t{1});
 }
 
@@ -239,5 +241,109 @@ TEST(signature_stamp_page_ref_and_boundary_come_from_the_model) {
   CHECK_EQ(stamps[0].boundary.y, 20.0f);
   CHECK_EQ(stamps[0].boundary.w, 30.0f);
   CHECK_EQ(stamps[0].boundary.h, 20.0f);
-  CHECK(!stamps[0].package.empty());
+  CHECK(stamps[0].package != nullptr);
+}
+
+// The signed value is attacker-controlled, and the search for the seal in it used to be
+// quadratic: every local-header signature cost a walk back through the end-of-directory
+// record. A megabyte of nothing but local headers is the shape that turns a page load into a
+// hang, and the time bound is the assertion -- the fixed scan does a bounded handful of
+// candidates, the broken one needs minutes.
+TEST(signature_refuses_a_megabyte_of_local_headers_in_bounded_work) {
+  std::vector<std::byte> noise(1u << 20);
+  for (std::size_t at = 0; at + 4 <= noise.size(); at += 4) {
+    noise[at] = std::byte{0x50};
+    noise[at + 1] = std::byte{0x4b};
+    noise[at + 2] = std::byte{0x03};
+    noise[at + 3] = std::byte{0x04};
+  }
+  const std::vector<std::byte> ofd = ofd::test::make_image_sealed_ofd("90 8 30 20", noise);
+  const ofd::Package package = ofd::Package::open_bytes(ofd);
+
+  const auto start = std::chrono::steady_clock::now();
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+
+  REQUIRE(seals.size() == std::size_t{1});
+  CHECK(seals[0].package == nullptr);
+  CHECK(seals[0].image == nullptr);
+  CHECK(std::chrono::duration_cast<std::chrono::seconds>(elapsed).count() < 5);
+}
+
+// The same shape for the picture search, whose forward scan for an end marker is the other
+// half of the old cost.
+TEST(signature_refuses_a_megabyte_of_png_signatures_in_bounded_work) {
+  std::vector<std::byte> noise(1u << 20);
+  const std::byte png[4] = {std::byte{0x89}, std::byte{'P'}, std::byte{'N'}, std::byte{'G'}};
+  for (std::size_t at = 0; at + 4 <= noise.size(); at += 4) {
+    for (std::size_t index = 0; index < 4; ++index) {
+      noise[at + index] = png[index];
+    }
+  }
+  const std::vector<std::byte> ofd = ofd::test::make_image_sealed_ofd("90 8 30 20", noise);
+  const ofd::Package package = ofd::Package::open_bytes(ofd);
+
+  const auto start = std::chrono::steady_clock::now();
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+
+  REQUIRE(seals.size() == std::size_t{1});
+  CHECK(seals[0].image == nullptr);
+  CHECK(std::chrono::duration_cast<std::chrono::seconds>(elapsed).count() < 5);
+}
+
+// A signature may declare as many stamps as it likes, and each one used to carry its own copy of
+// the whole seal package. The reader caps how many it keeps, so a document that declares ten
+// thousand costs the same as the handful a real invoice writes.
+TEST(signature_caps_the_stamps_one_document_may_declare) {
+  const ofd::Package package = ofd::Package::open_bytes(
+      ofd::test::make_sealed_ofd(kRedSeal, "90 8 30 20", true, false, {}, 10000));
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  REQUIRE(seals.size() == std::size_t{256});
+  CHECK_EQ(seals.front().page_id, std::string("1"));
+}
+
+// Every stamp a signature declares shows the same impression, and the impression is the
+// document's memory: the stamps share it rather than each holding a copy.
+TEST(signature_shares_one_artwork_across_its_stamps) {
+  const ofd::Package package = ofd::Package::open_bytes(
+      ofd::test::make_sealed_ofd(kRedSeal, "90 8 30 20", true, false, {}, 4));
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  REQUIRE(seals.size() == std::size_t{4});
+  for (std::size_t index = 1; index < seals.size(); ++index) {
+    CHECK(seals[index].package.get() == seals[0].package.get());
+    CHECK(seals[index].image.get() == seals[0].image.get());
+  }
+}
+
+// A document may carry more than one signature -- a company seal on every page and a 骑缝章 on the
+// stack -- and the bound on stamps is the document's, not one signature's. The second signature's
+// stamps must not be refused because the first one used the room.
+TEST(signature_keeps_a_second_signatures_stamps) {
+  const ofd::Package package = ofd::Package::open_bytes(
+      ofd::test::make_two_sealed_ofd(200, 1, 1024 * 1024));
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+
+  REQUIRE(seals.size() == std::size_t{201});
+  CHECK(seals.front().package != nullptr);
+  CHECK(seals.back().package != nullptr);
+  CHECK_EQ(seals.back().page_id, std::string("1"));
+}
+
+// The stamps of one signature are one impression: laid out once and shared, so a page with three
+// stamps on it costs one package and one list, not three.
+TEST(seals_shares_one_layout_between_the_stamps_of_one_signature) {
+  const ofd::Package package = ofd::Package::open_bytes(
+      ofd::test::make_sealed_ofd(kRedSeal, "90 8 30 20", true, false, {}, 3));
+  const ofd::SealSet seals = ofd::load_seals(package);
+
+  REQUIRE(seals.stamps.size() == std::size_t{3});
+  REQUIRE(seals.lists.size() == std::size_t{3});
+  REQUIRE(seals.lists[0] != nullptr);
+  CHECK(seals.lists[0].get() == seals.lists[1].get());
+  CHECK(seals.lists[1].get() == seals.lists[2].get());
+  CHECK(!seals.lists[0]->items.empty());
+  CHECK(seals.packages[0].has_value());
+  CHECK(!seals.packages[1].has_value());
+  CHECK(!seals.packages[2].has_value());
 }

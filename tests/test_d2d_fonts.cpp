@@ -85,8 +85,6 @@ const Typeface* embedded_at(const D2dFontLibrary& fonts, std::size_t index) {
   return fonts.embedded(index, ofd::render::FontRequest{});
 }
 
-void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
-
 }  // namespace
 
 TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_keeps_both_characters_advance_on_a_ligature) {
@@ -94,8 +92,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_keeps_both_characters_advance_on_a_lig
   // rest of the line starts where the two characters ended and not where the one glyph does.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
   REQUIRE(fonts.from_memory(font, "Ligature Sans", 0) != nullptr);
@@ -125,8 +122,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_draws_one_character_as_its_two_glyphs)
   // none, so the pair occupies one character's width and the next character follows it.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
   REQUIRE(fonts.from_memory(font, "Mark Sans", 0) != nullptr);
@@ -158,8 +154,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_slants_a_family_that_has_no_italic_fac
   // the page reads the way the document asked; GDI+ synthesises the same slant of its own.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
   REQUIRE(fonts.from_memory(font, "Upright Only", 0) != nullptr);
@@ -185,8 +180,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_picks_the_face_a_weight_asks_for) {
   D2dFontLibrary fonts;
   const Typeface* const regular = fonts.match(request_of("Segoe UI"));
   if (regular == nullptr) {
-    note_skip("Segoe UI is not installed");
-    return;
+    SKIP("Segoe UI is not installed");
   }
   CHECK_EQ(regular->family(), std::string("Segoe UI"));
 
@@ -211,8 +205,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_answers_a_request_with_one_face) {
   D2dFontLibrary fonts;
   const Typeface* const regular = fonts.match(request_of("Arial"));
   if (regular == nullptr) {
-    note_skip("Arial is not installed");
-    return;
+    SKIP("Arial is not installed");
   }
   CHECK(fonts.match(request_of("Arial")) == regular);
   const Typeface* const bold = fonts.match(request_of("Arial", false, 700));
@@ -223,8 +216,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_answers_a_request_with_one_face) {
   // has, so the system's chain answers it.
   const Typeface* const fallback = fonts.fallback_for(0x4E2D, request_of("Segoe UI"));
   if (fallback == nullptr) {
-    note_skip("no installed font covers U+4E2D");
-    return;
+    SKIP("no installed font covers U+4E2D");
   }
   CHECK(fonts.fallback_for(0x4E2D, request_of("Segoe UI")) == fallback);
 }
@@ -255,19 +247,16 @@ TEST_REQUIRES_BACKEND(Direct2D, a_same_named_file_registered_later_takes_over) {
   // that same name, and from then on match() has to answer with the file.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"times.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\times.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\times.ttf is not installed");
   }
   D2dFontLibrary fonts;
   const Typeface* const installed = fonts.match(request_of("Arial"));
   if (installed == nullptr) {
-    note_skip("Arial is not installed");
-    return;
+    SKIP("Arial is not installed");
   }
   const Typeface* const elsewhere = fonts.match(request_of("Segoe UI"));
   if (elsewhere == nullptr) {
-    note_skip("Segoe UI is not installed");
-    return;
+    SKIP("Segoe UI is not installed");
   }
 
   REQUIRE(fonts.from_memory(font, "Arial", 0) != nullptr);
@@ -289,8 +278,7 @@ TEST_REQUIRES_BACKEND(Direct2D, a_face_does_not_outlive_the_registration_it_came
   D2dFontLibrary fonts;
   const Typeface* const regular = fonts.match(request_of("Arial"));
   if (regular == nullptr) {
-    note_skip("Arial is not installed");
-    return;
+    SKIP("Arial is not installed");
   }
   CHECK(fonts.match(request_of("Arial")) == regular);
 
@@ -304,8 +292,7 @@ TEST_REQUIRES_BACKEND(Direct2D, a_face_does_not_outlive_the_registration_it_came
   // new answer, and this asks only that it is a live one -- not that it is the pointer before.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary embedded;
   const Typeface* const before = embedded.from_memory(font, "Reset Sans", 0);
@@ -322,8 +309,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_reset_answers_nothing_stale) {
   // reachable by the name it was registered under, and registering again works.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
   const Typeface* const before = fonts.from_memory(font, "Reset Only Family", 0);
@@ -368,8 +354,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_stands_in_a_face_of_the_shape_a_font_d
 TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_loads_embedded_ttf_from_memory) {
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
 
   D2dFontLibrary fonts;
@@ -396,8 +381,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_answers_a_system_family) {
   D2dFontLibrary fonts;
   const Typeface* const face = fonts.match(request_of("Segoe UI"));
   if (face == nullptr) {
-    note_skip("Segoe UI is not installed, so the system chain answered instead");
-    return;
+    SKIP("Segoe UI is not installed, so the system chain answered instead");
   }
   // An installed family is exactly what the document asked for: the face reports the same name, and
   // it can be drawn with.
@@ -492,8 +476,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_remembers_a_font_it_refused) {
 
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   CHECK(fonts.from_memory(font, "Sound Sans", 2) != nullptr);
   CHECK(embedded_at(fonts, 2) != nullptr);
@@ -504,8 +487,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_missing_glyphs_use_the_fallback_chain)
   // subset -- has to be rescued per run, not just per family.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
 
   D2dFontLibrary fonts;
@@ -605,8 +587,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_prefers_the_style_a_missing_name_decla
   // rather than whichever sans the system chain happens to open with.
   D2dFontLibrary fonts;
   if (fonts.match(request_of("SimSun")) == nullptr) {
-    note_skip("SimSun is not installed");
-    return;
+    SKIP("SimSun is not installed");
   }
   const Typeface* const face =
       fonts.match(request_of("\xE6\x96\xB9\xE6\xAD\xA3\xE5\xB0\x8F\xE6\xA0\x87\xE5\xAE\x8B\xE4\xBD\x93"));
@@ -659,8 +640,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_offsets_y_place_named_glyphs) {
   // rows exactly as one the character map placed does.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
   REQUIRE(fonts.from_memory(font, "Row Sans", 0) != nullptr);
@@ -757,8 +737,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_uses_the_file_a_run_names_not_its_twin
   // a same-named sibling draws blanks where the sibling has no outline.
   const std::vector<std::byte> complete = ofd::test::read_installed_font(L"segoeui.ttf");
   if (complete.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
   // Index 0 is a subset that lost its `cmap`: it holds glyphs but cannot map a character, so it is
@@ -791,8 +770,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_draws_the_glyphs_a_run_names) {
   // they are the layouter's own choice and the only thing a subset without a `cmap` can draw.
   const std::vector<std::byte> font = ofd::test::read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
   REQUIRE(fonts.from_memory(font, "Index Sans", 0) != nullptr);
@@ -840,8 +818,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_measures_a_face_for_the_canvas) {
   D2dFontLibrary fonts;
   const Typeface* const face = fonts.match(request_of("Segoe UI"));
   if (face == nullptr) {
-    note_skip("Segoe UI is not installed");
-    return;
+    SKIP("Segoe UI is not installed");
   }
   const ofd::render::FontMetrics metrics = face->metrics(40.0f);
   CHECK_EQ(metrics.em, 40.0f);

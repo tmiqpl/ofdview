@@ -5,6 +5,16 @@
 
 #include "test_framework.hpp"
 
+namespace {
+
+// A registry of its own for the harness's self-test, reachable from a captureless case function.
+ofd::test::Registry& failing_probe() {
+  static ofd::test::Registry registry;
+  return registry;
+}
+
+}  // namespace
+
 TEST(core_smoke_ok) { CHECK_EQ(1 + 1, 2); }
 
 TEST(deps_zlib_linked) {
@@ -16,6 +26,35 @@ TEST(deps_pugixml_linked) {
   pugi::xml_document doc;
   REQUIRE(doc.load_string("<a x='1'/>"));
   CHECK_EQ(doc.child("a").attribute("x").as_int(), 1);
+}
+
+TEST(harness_counts_a_runtime_skip_and_does_not_call_it_a_failure) {
+  // A case that cannot run on this machine -- a font it does not install, a backend that draws
+  // nothing -- used to print a line and still report [ OK ], which made a run look complete when
+  // it was not. The tally is the registry's own, so a registry of its own is what checks it.
+  ofd::test::Registry probe;
+  probe.set_quiet(true);
+  probe.add("a_case_that_cannot_run_here", [] { SKIP("this machine lacks what it needs"); },
+            nullptr);
+  CHECK_EQ(probe.run_all(nullptr, nullptr), 0);
+  CHECK_EQ(probe.runtime_skips(), 1);
+  CHECK_EQ(probe.run_count(), 0);
+
+  // A failure recorded before the skip is still a failure: the case cannot run *and* something it
+  // checked was wrong, and folding the two counters must not hide that. The failure goes through
+  // the probe's own record_failure -- CHECK always records into the running registry, which here
+  // is the real one -- and the case then SKIPs.
+  ofd::test::Registry& failing = failing_probe();
+  failing.set_quiet(true);
+  failing.add(
+      "a_case_that_fails_then_cannot_run",
+      [] {
+        failing_probe().record_failure("a check that failed before the skip", __FILE__, __LINE__);
+        SKIP("it cannot run either");
+      },
+      nullptr);
+  CHECK_EQ(failing.run_all(nullptr, nullptr), 1);
+  CHECK_EQ(failing.runtime_skips(), 1);
 }
 
 TEST(harness_compares_c_strings_by_text) {

@@ -10,6 +10,7 @@
 // of scope for this viewer, and a seal is drawn whether or not its signature is good.
 
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -31,13 +32,14 @@ struct SealStamp {
   // every page but shows one narrow slice per page, so the slices join into one seal when the pages
   // are stacked. Absent when the page shows the whole stamp.
   std::optional<BBox> clip;
-  // The seal's own OFD package (a ZIP holding OFD.xml), empty when the signature carries no
-  // embedded package or the one it carries cannot be found.
-  std::vector<std::byte> package;
+  // The seal's own OFD package (a ZIP holding OFD.xml), shared by every stamp the signature
+  // declares; null when the signature carries no embedded package or the one it carries cannot be
+  // found. Shared so that ten thousand stamps cost one artwork, not ten thousand copies.
+  std::shared_ptr<const std::vector<std::byte>> package;
   // Some generators carry the impression as a picture instead: a PNG or JPEG wrapped in the same
-  // DER, with no package at all (iOFD writes the round stamp that way). Empty when the artwork is
+  // DER, with no package at all (iOFD writes the round stamp that way). Null when the artwork is
   // a package, and when there is none.
-  std::vector<std::byte> image;
+  std::shared_ptr<const std::vector<std::byte>> image;
   // The picture's own size in pixels; 0 when `image` is empty.
   int image_width{0};
   int image_height{0};

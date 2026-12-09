@@ -73,8 +73,9 @@ namespace detail {
 
 // WIC needs COM on the calling thread. The control's own Direct2D factory initialises it too, but
 // the wrapper must not depend on that order: a host that exports before it ever showed the control
-// still has to work. Once per process is enough for a control that is used on one thread, and an
-// apartment the host already established -- of either model -- is not an error.
+// still has to work. Once per thread, as the factory's is, because an apartment is per thread; it
+// is held for the thread's life, and an apartment the host already established -- of either model
+// -- is not an error.
 inline void initialise_com() {
   struct Once {
     Once() {
@@ -82,7 +83,7 @@ inline void initialise_com() {
           ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
     }
   };
-  static Once once;
+  thread_local Once once;
 }
 
 [[noreturn]] inline void throw_wic(const char* what, HRESULT hr) {

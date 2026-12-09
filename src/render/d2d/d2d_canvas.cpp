@@ -313,14 +313,11 @@ ComPtr<ID2D1Brush> D2dCanvas::brush_for(const Paint& paint) {
   return brush;
 }
 
-bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
-                                        ID2D1Geometry* geometry) {
-  if (geometry == nullptr || !needs_software_ramp(ramp)) {
-    return false;
-  }
-  D2D1_RECT_F extent{};
-  if (FAILED(geometry->GetBounds(nullptr, &extent))) {
-    return false;
+ComPtr<ID2D1BitmapBrush> D2dCanvas::software_ramp_brush(const Shader& ramp, float opacity,
+                                                          const D2D1_RECT_F& extent,
+                                                          ComPtr<ID2D1Bitmap>& holder) {
+  if (!needs_software_ramp(ramp)) {
+    return nullptr;
   }
   const RampBounds bounds{extent.left, extent.top, extent.right - extent.left,
                           extent.bottom - extent.top};
@@ -328,13 +325,13 @@ bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
   // ramp's own. The raster is sized by how many device pixels a DIP is.
   const float device_per_dip = matrix_.length_scale();
   if (!(device_per_dip > 0.0f)) {
-    return false;
+    return nullptr;
   }
   int width = 0;
   int height = 0;
   std::vector<std::uint32_t> pixels;
   if (!rasterise_ramp(ramp, bounds, device_per_dip, width, height, pixels)) {
-    return false;
+    return nullptr;
   }
   // The samples are 0xAARRGGBB with straight alpha -- the seam's own order -- and the bitmap is
   // declared premultiplied because that is the one Direct2D blends. Premultiply them here, folding
@@ -349,7 +346,7 @@ bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
   if (FAILED(target_->CreateBitmap(
           D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height)), pixels.data(),
           static_cast<UINT32>(width) * 4u, bitmap_properties, bitmap.GetAddressOf()))) {
-    return false;
+    return nullptr;
   }
   const D2D1_BITMAP_BRUSH_PROPERTIES bitmap_brush_properties = D2D1::BitmapBrushProperties(
       D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
@@ -360,9 +357,59 @@ bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
   ComPtr<ID2D1BitmapBrush> brush;
   if (FAILED(target_->CreateBitmapBrush(bitmap.Get(), bitmap_brush_properties, brush_properties,
                                         brush.GetAddressOf()))) {
+    return nullptr;
+  }
+  holder = std::move(bitmap);
+  return brush;
+}
+
+bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
+                                        ID2D1Geometry* geometry) {
+  if (geometry == nullptr) {
+    return false;
+  }
+  D2D1_RECT_F extent{};
+  if (FAILED(geometry->GetBounds(nullptr, &extent))) {
+    return false;
+  }
+  ComPtr<ID2D1Bitmap> bitmap;
+  const ComPtr<ID2D1BitmapBrush> brush = software_ramp_brush(ramp, opacity, extent, bitmap);
+  if (brush == nullptr) {
     return false;
   }
   target_->FillGeometry(geometry, brush.Get());
+  return true;
+}
+
+bool D2dCanvas::stroke_with_software_ramp(const Shader& ramp, float opacity, const Paint& stroke,
+                                          ID2D1Geometry* geometry) {
+  if (geometry == nullptr || !needs_software_ramp(ramp)) {
+    return false;
+  }
+  // The raster has to cover the ink, not just the path: a stroke along a straight line has no
+  // height of its own.
+  D2D1_RECT_F extent{};
+  if (FAILED(geometry->GetBounds(nullptr, &extent))) {
+    return true;
+  }
+  const float half = std::isfinite(stroke.stroke_width) ? stroke.stroke_width * 0.5f : 0.0f;
+  // A mitre reaches past the corner by the limit's multiple of the width, and the bitmap brush
+  // clamps at its edge: the raster has to cover the ink or a sharp corner shows the edge sample.
+  const float reach =
+      stroke.join == JoinStyle::Miter && std::isfinite(stroke.miter_limit)
+          ? half * (std::max)(1.0f, stroke.miter_limit)
+          : half;
+  extent.left -= reach;
+  extent.top -= reach;
+  extent.right += reach;
+  extent.bottom += reach;
+  ComPtr<ID2D1Bitmap> bitmap;
+  const ComPtr<ID2D1BitmapBrush> brush = software_ramp_brush(ramp, opacity, extent, bitmap);
+  if (brush == nullptr) {
+    return false;
+  }
+  const ComPtr<ID2D1StrokeStyle> style = build_stroke_style(*factory_, stroke);
+  target_->DrawGeometry(geometry, brush.Get(), stroke.stroke_width, style.Get());
   return true;
 }
 
@@ -378,9 +425,11 @@ void D2dCanvas::draw_path(const Path& path, const Paint* fill, const Paint* stro
   // A pen with no width paints nothing: the translator drops such a stroke, and a width that is not
   // a number is no width at all.
   if (stroke != nullptr && std::isfinite(stroke->stroke_width) && stroke->stroke_width > 0.0f) {
-    const ComPtr<ID2D1Brush> brush = brush_for(*stroke);
-    const ComPtr<ID2D1StrokeStyle> style = build_stroke_style(*factory_, *stroke);
-    target_->DrawGeometry(geometry.Get(), brush.Get(), stroke->stroke_width, style.Get());
+    if (!stroke_with_software_ramp(stroke->shader, stroke->opacity, *stroke, geometry.Get())) {
+      const ComPtr<ID2D1Brush> brush = brush_for(*stroke);
+      const ComPtr<ID2D1StrokeStyle> style = build_stroke_style(*factory_, *stroke);
+      target_->DrawGeometry(geometry.Get(), brush.Get(), stroke->stroke_width, style.Get());
+    }
   }
 }
 

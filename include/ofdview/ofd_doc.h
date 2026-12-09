@@ -13,11 +13,13 @@
 // on the same backend the same pixels. So the control's "Known limitations" are this API's too --
 // text is drawn and not extractable, nothing is edited or saved, a seal is drawn and not verified.
 //
-// Threading: ofd_init() is called once per thread that will use this API, because it is the thread
-// the rasteriser's COM apartment is made on. A document, and every page of a document, belong to
-// the thread that opened it: every call on them must come from that thread. Several documents may
-// be open at once, on one thread or on several, and they do not share state. A page must be closed
-// before the document it came from.
+// Threading: ofd_init() is called once per thread that will use this API, because the first call on
+// a thread makes that thread's COM apartment (apartment-threaded, OLE1 disabled) and the last
+// ofd_shutdown() leaves it. A thread that already had an apartment of either model keeps it: this
+// API only balances what it made. A document, and every page of a document, belong to the thread
+// that opened it: every call on them must come from that thread. Several documents may be open at
+// once, on one thread or on several, and they do not share state. A page must be closed before the
+// document it came from, and every document before the thread's last ofd_shutdown().
 //
 // No function here throws: a failure comes back as an ofd_status (or as a null handle, a 0 count or
 // an empty string where the return type cannot carry one), and the status and text of the calling
@@ -44,10 +46,12 @@ typedef struct ofd_page ofd_page;
 // header stays compatible.
 //
 // `backend` is an ofd_backend, and 0 -- the default a zeroed structure gets -- is
-// OFD_BACKEND_AUTO: Direct2D where it can be made, GDI+ otherwise. Naming one asks for that one or
-// for an open that fails with OFD_E_BACKEND_UNAVAILABLE, never for the other. A value this build
-// does not know behaves as AUTO, so a caller built against a header that added a backend still
-// gets a document.
+// OFD_BACKEND_AUTO: Direct2D where it can be made, GDI+ otherwise. Naming one asks for that one, or
+// for an open that fails with OFD_E_BACKEND_UNAVAILABLE; it is not quietly answered with the other.
+// A machine without d2d1.dll or DWrite.dll is the one exception, because it has no Direct2D at all:
+// a named OFD_BACKEND_DIRECT2D is shown through GDI+ there. ofd_doc_backend() answers which backend
+// a document actually got. A value this build does not know behaves as AUTO, so a caller built
+// against a header that added a backend still gets a document.
 //
 // The choice is per thread and is settled by the thread's first successful ofd_init(): a later
 // call on the same thread may repeat it or ask for AUTO, but naming a different backend is
@@ -83,7 +87,8 @@ typedef struct ofd_surface {
 // goes. `options` may be null, which asks for AUTO.
 //
 // Fails with OFD_E_INVALID_ARG when a backend is named that the thread has already settled
-// differently, and nothing is initialised by the failed call. Whether the backend can be made on
+// differently, and with OFD_E_BACKEND_UNAVAILABLE when the calling thread has no COM apartment to
+// put a rasteriser in; nothing is initialised by a failed call. Whether the backend can be made on
 // this machine is not asked here -- there is nothing to draw yet -- so a machine with neither
 // rasteriser answers at the first ofd_doc_open() with OFD_E_BACKEND_UNAVAILABLE instead.
 ofd_status OFD_API ofd_init(const ofd_init_options* options);
@@ -204,7 +209,8 @@ ofd_status OFD_API ofd_surface_init(ofd_surface* surface, void* pixels, int widt
 
 // Makes a `width` x `height` surface, tightly packed, the pixels of the calling thread's COM heap
 // (CoTaskMemAlloc, so a host that keeps them in a COM object of its own can take them over). Fails
-// with OFD_E_NO_MEMORY when they cannot be allocated, leaving the surface zeroed.
+// with OFD_E_INVALID_ARG for an area that is not positive or a row longer than an int can measure,
+// and with OFD_E_NO_MEMORY when the bytes cannot be allocated; the surface is zeroed either way.
 ofd_status OFD_API ofd_surface_alloc(ofd_surface* surface, int width, int height);
 
 // Releases the pixels ofd_surface_alloc() made and zeroes the structure. A surface ofd_surface_init()

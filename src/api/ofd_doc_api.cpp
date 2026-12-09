@@ -37,6 +37,9 @@ using ofd::doc::Surface;
 // calling thread's -- and because two threads' documents share nothing but the package format.
 struct ThreadState {
   int references{0};
+  // Whether this thread's COM apartment is one this thread's ofd_init() made and ofd_shutdown()
+  // must leave. False when the host had already made one (either model is usable here).
+  bool com_initialised{false};
   ofd::render::BackendKind backend_kind{ofd::render::BackendKind::Direct2D};
   bool allow_backend_fallback{true};
   ofd_status last_status{OFD_OK};
@@ -241,6 +244,19 @@ ofd_status OFD_API ofd_init(const ofd_init_options* options) {
                      "the rasteriser it is drawn with");
     }
   } else {
+    // The first init on a thread is what makes its COM apartment. WIC and the Direct2D factory are
+    // COM objects, and an apartment belongs to the thread that made it: a second thread that never
+    // initialised COM cannot create either, whatever this process's first thread did. S_OK and
+    // S_FALSE both leave this call holding a reference that the last ofd_shutdown() releases;
+    // RPC_E_CHANGED_MODE means the thread already has an apartment of the other model, which both
+    // rasterisers work in, and nothing here made it.
+    const HRESULT com =
+        ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(com) && com != RPC_E_CHANGED_MODE) {
+      return failure(OFD_E_BACKEND_UNAVAILABLE,
+                     "the calling thread has no COM apartment to make a rasteriser on");
+    }
+    g_thread.com_initialised = SUCCEEDED(com);
     g_thread.backend_kind = choice.kind;
     g_thread.allow_backend_fallback = choice.allow_fallback;
   }
@@ -251,6 +267,10 @@ ofd_status OFD_API ofd_init(const ofd_init_options* options) {
 void OFD_API ofd_shutdown(void) {
   if (g_thread.references > 0) {
     --g_thread.references;
+    if (g_thread.references == 0 && g_thread.com_initialised) {
+      g_thread.com_initialised = false;
+      ::CoUninitialize();
+    }
   }
 }
 
@@ -483,6 +503,13 @@ ofd_status OFD_API ofd_surface_alloc(ofd_surface* surface, int width, int height
   *surface = ofd_surface{};
   if (width <= 0 || height <= 0) {
     return failure(OFD_E_INVALID_ARG, "the surface has no area");
+  }
+  // The stride written below is four bytes a pixel in an int, so a width whose row does not fit
+  // an int is refused here rather than wrapped into a negative stride the render would walk
+  // backwards through. The same guard `ofd_surface_init` makes for a caller's own buffer.
+  if (static_cast<std::uint64_t>(width) * 4u >
+      static_cast<std::uint64_t>((std::numeric_limits<int>::max)())) {
+    return failure(OFD_E_INVALID_ARG, "the surface row is longer than an int can measure");
   }
   const auto bytes = static_cast<std::uint64_t>(width) * 4u * static_cast<std::uint64_t>(height);
   if (bytes > static_cast<std::uint64_t>((std::numeric_limits<size_t>::max)())) {

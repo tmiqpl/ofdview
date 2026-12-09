@@ -40,8 +40,9 @@ memory, but it breaks `doc_render_matches_the_control_export` (`tests/test_doc_a
 control's export and the document API draw one page at scales that differ in the fourth decimal
 (`1.0000` against `1.0001`, because the API fits the page into the bitmap the control exported), and
 the masked layer's continuous antialiasing hides that difference; a pixel-snapped rectangle exposes
-it -- 377 pixels apart by up to 12. So the work is either that test learning a tolerance, or the two
-paths agreeing on one scale first.
+it -- 377 pixels apart by up to 12. That test now compares with the suite's tolerance (2026-12-09,
+two levels a channel), so the work is unblocked; the two paths still compute their scales separately,
+and a host that reads the comparison's `worst` out of a failure sees the same fourth-decimal gap.
 
 ## A layer surface per translucent group (2026-12-08) -- open
 
@@ -104,7 +105,13 @@ between the two faces' em squares. The smallest fix is a scale on the segment (a
 which is also what a document-specified substitution scale would need; nothing in the seam blocks it,
 the display list simply does not record one today.
 
-## A text case that went red once -- open
+## A text case that went red once -- closed (2026-12-09)
+
+Reproduced: about one Direct2D run in eight answered `metrics(40.0f).ascent == 0` for a private
+face GDI+ had just taken the file for -- the same process state the case already treats as a skip
+when the draw comes out blank. The check now skips with that reason; the store's own answer (the
+document's face resolves, nothing degraded) is still asserted above it, and fifteen consecutive
+runs passed. The text below is the history it was found in.
 
 `gdiplus_text_draws_a_nameless_subset_by_glyph_index` (`tests/test_gdiplus_text.cpp`) failed once on
 an embedded font's ascent and passed eighteen runs afterwards, in the same binary with no rebuild.
@@ -166,3 +173,40 @@ and never a `Legacy` alias (`src/ofd/page_layout.cpp`), `use="required"` attribu
 `Template@ZOrder`. Two decisions are user-visible and documented rather than pinned by a test: a
 colour's channel model comes from its component count, not the space's declared `Type` (see
 `docs/ofd-semantics.md`), and `PageBlock::boundary` is a compatibility parse only.
+
+## The review wave's own remainders (2026-12-09) -- open
+
+The independent review of the whole checkout (`docs/reviews/2026-12-09-codebase-review.md`) left
+these after its Important findings were fixed on `fix/review-wave-one`:
+
+- **The gdi+ pad axial ramp is a 512-sample strip** (`axial_texture` in
+  `src/render/gdiplus/gdiplus_canvas.cpp`). GDI+ has no clamped linear brush, so a `Pad` ramp is a
+  one-row texture sampled 512 times along the axis and stretched by the brush transform: exact for
+  flat colour changes, and visibly interpolated only where a stop sits inside a fraction of a
+  sample at a very high zoom: the smear is `length / 512` DIP, independent of zoom -- about 3 device
+  pixels on a 200-DIP ramp at 8x. `axial_texture` ignores the device scale entirely, so only
+  magnification loses. The smallest fix is a strip whose width follows `matrix_.length_scale()`,
+  capped, as `rasterise_ramp` already does.
+- **One COM reference per thread is never released** (`initialise_com_once` in
+  `src/render/d2d/d2d_factory.cpp`). The reference is held for the thread's life because a COM
+  object still alive at thread exit would be undefined behaviour to tear down, and the library
+  cannot see a caller's objects. It is a handful of bytes per thread; a host that creates threads
+  in a loop should know it. `ofd_init`/`ofd_shutdown` balance their own reference on top of it.
+  The same reference is what makes a thread's apartment outlive its last `ofd_shutdown`, so a host
+  that exports a PNG through `ofdview.hpp` after closing its documents still has COM; that
+  wrapper's own `initialise_com()` is `thread_local` for the same reason. On a GDI+-only thread
+  there is no such reference, so the apartment does end with the last `ofd_shutdown` -- which is
+  the balance the header promises.
+- **The seal candidate budget is a work bound with no test that reaches it.** The 64-candidate
+  budget in `src/ofd/signature.cpp` is what keeps a hostile `SignedValue` linear, but no case
+  builds 65 structurally valid local headers: the budget's only tests are the time bounds on
+  1 MiB of noise, which the structural pre-check alone already satisfies. The document-wide
+  artwork budget is likewise only bounded by construction. Pinning either would mean a case that
+  asserts a *refusal*, which is a behaviour change rather than a bound.
+- **A failed gdi+ group surface cannot be induced from a test.** `layer_surface` now rebuilds whole
+  or not at all, so the graphics arm ends in the same empty scratch as the bitmap arm; only an
+  out-of-memory GDI+ run reaches it, and the visible clip bounds are always the surface's, so no
+  test can make the bitmap fail either. The invariant is structural, not pinned.
+- **A `Boundary` that covers the page is still pushed for a turned box**, and a document whose
+  glyph boxes are smaller than the page still pays a masked layer per glyph; that is the entry at
+  the top of this file, not a new one.

@@ -11,6 +11,10 @@
 // that backend -- `--skip-backend direct2d` -- reports the case as skipped instead of running it,
 // and says at the end how many it skipped. That is how the same binary covers both backends.
 //
+// A case that cannot run on the machine it is on -- a font Windows does not install, a rasteriser
+// that drew nothing -- says so with SKIP("why"). It reports [ SKIP ] with the reason, is counted
+// apart from the run cases, and is not a failure; the summary names the count.
+//
 // Header-only on purpose: every test translation unit links the same registry
 // instance through Registry::instance(), so adding tests needs no build glue.
 
@@ -50,6 +54,13 @@ struct Case {
 // Thrown by REQUIRE so the remainder of the current case is skipped.
 class AbortTest {};
 
+// Thrown by SKIP: the case could not run on this machine, which is not the same as passing.
+class SkipTest {
+ public:
+  explicit SkipTest(const char* why) noexcept : why(why) {}
+  const char* const why;
+};
+
 class Registry {
  public:
   static Registry& instance();
@@ -58,6 +69,14 @@ class Registry {
   // Runs the cases whose name contains `filter` -- every case when it is null or empty -- except
   // the ones that need `skip_backend`, which are reported and counted as skipped.
   int run_all(const char* filter, const char* skip_backend);
+
+  // How many cases ran, and how many of those that SKIPped could not run here.
+  int run_count() const noexcept { return run_count_; }
+  int runtime_skips() const noexcept { return runtime_skips_; }
+
+  // A registry a case runs to test the harness itself reports nothing: its output is not the
+  // suite's, and a printed [ SKIP ] from it would read as a case of the real run.
+  void set_quiet(bool value) noexcept { quiet_ = value; }
 
   void record_failure(const std::string& message, const char* file, int line);
 
@@ -70,6 +89,8 @@ class Registry {
   int total_failures_ = 0;
   int run_count_ = 0;
   int skipped_count_ = 0;
+  int runtime_skips_ = 0;
+  bool quiet_ = false;
 };
 
 struct Registrar {
@@ -93,11 +114,14 @@ inline void Registry::end_case() { total_failures_ += case_failures_; }
 
 inline void Registry::record_failure(const std::string& message, const char* file, int line) {
   ++case_failures_;
-  std::printf("  FAIL %s:%d: %s\n", file, line, message.c_str());
+  if (!quiet_) {
+    std::printf("  FAIL %s:%d: %s\n", file, line, message.c_str());
+  }
 }
 
 inline int Registry::run_all(const char* filter, const char* skip_backend) {
   skipped_count_ = 0;
+  runtime_skips_ = 0;
   const bool filter_active = filter != nullptr && filter[0] != '\0';
   for (const Case& test_case : cases_) {
     if (filter_active && std::strstr(test_case.name, filter) == nullptr) {
@@ -106,13 +130,22 @@ inline int Registry::run_all(const char* filter, const char* skip_backend) {
     if (test_case.backend != nullptr && skip_backend != nullptr &&
         std::strcmp(test_case.backend, skip_backend) == 0) {
       ++skipped_count_;
-      std::printf("[ SKIP ] %s (requires the %s backend)\n", test_case.name, test_case.backend);
+      if (!quiet_) {
+        std::printf("[ SKIP ] %s (requires the %s backend)\n", test_case.name, test_case.backend);
+      }
       continue;
     }
-    ++run_count_;
     begin_case();
+    bool skipped = false;
     try {
       test_case.fn();
+    } catch (const SkipTest& skip) {
+      // The case says why it cannot run here; it is not a failure and not a run either.
+      skipped = true;
+      ++runtime_skips_;
+      if (!quiet_) {
+        std::printf("[ SKIP ] %s (%s)\n", test_case.name, skip.why);
+      }
     } catch (const AbortTest&) {
       // REQUIRE already recorded the failure.
     } catch (const std::exception& error) {
@@ -121,15 +154,29 @@ inline int Registry::run_all(const char* filter, const char* skip_backend) {
       record_failure("unexpected non-standard exception", "<harness>", 0);
     }
     end_case();
-    if (case_failures_ == 0) {
-      std::printf("[  OK  ] %s\n", test_case.name);
-    } else {
-      std::printf("[ FAIL ] %s (%d failed checks)\n", test_case.name, case_failures_);
+    if (skipped) {
+      continue;
+    }
+    ++run_count_;
+    if (!quiet_) {
+      if (case_failures_ == 0) {
+        std::printf("[  OK  ] %s\n", test_case.name);
+      } else {
+        std::printf("[ FAIL ] %s (%d failed checks)\n", test_case.name, case_failures_);
+      }
     }
   }
-  std::printf("%d tests, %d failures\n", run_count_, total_failures_);
-  if (skipped_count_ > 0) {
-    std::printf("%d tests skipped: this run is not the %s backend's\n", skipped_count_, skip_backend);
+  if (!quiet_) {
+    std::printf("%d tests, %d failures\n", run_count_, total_failures_);
+    if (runtime_skips_ > 0) {
+      std::printf(
+          "%d tests skipped at runtime: this machine or this backend lacks what they need\n",
+          runtime_skips_);
+    }
+    if (skipped_count_ > 0) {
+      std::printf("%d tests skipped: this run is not the %s backend's\n", skipped_count_,
+                  skip_backend);
+    }
   }
   return total_failures_ == 0 ? 0 : 1;
 }
@@ -244,6 +291,10 @@ void check_eq(const Actual& actual, const Expected& expected, const char* expres
 
 #define REQUIRE(expression) \
   ::ofd::test::detail::require(static_cast<bool>(expression), #expression, __FILE__, __LINE__)
+
+// The case cannot run on this machine: a font, a codec, a rasteriser the run does not have.
+// Reported and counted as a skip, never as a pass.
+#define SKIP(why) throw ::ofd::test::SkipTest{why}
 
 #define CHECK_EQ(actual, expected) \
   ::ofd::test::detail::check_eq((actual), (expected), #actual " == " #expected, __FILE__, __LINE__)

@@ -63,8 +63,6 @@ void ensure_gdiplus_started() {
   static_cast<void>(backend);
 }
 
-void note_skip(const char* why) { std::printf("  (skipped: %s)\n", why); }
-
 DisplayList canvas(float width_dip = 200.0f, float height_dip = 100.0f) {
   DisplayList list;
   list.width_dip = width_dip;
@@ -381,8 +379,7 @@ TEST(gdiplus_text_draws_a_ligature_as_the_one_glyph_it_names) {
   // characters wide so the next character starts past both of them.
   const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   DisplayList plain = canvas(220.0f, 140.0f);
   plain.embedded_fonts.push_back(ofd::EmbeddedFont{"Ligature Sans", font});
@@ -413,8 +410,7 @@ TEST(gdiplus_text_slants_a_family_that_has_no_italic_face) {
   // The two backends agree that the page is italic, which is what the document asked for.
   const std::vector<std::byte> font = read_installed_font(L"segoeui.ttf");
   if (font.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   DisplayList upright_list = canvas(220.0f, 140.0f);
   upright_list.embedded_fonts.push_back(ofd::EmbeddedFont{"Upright Only", font});
@@ -633,8 +629,7 @@ TEST(gdiplus_text_embedded_font_renders) {
   // which would make this test depend on what ran before it.
   const std::vector<std::byte> installed = read_installed_font(L"segoeui.ttf");
   if (installed.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
 
   const std::string family = "Ofd Embedded Only Sans";
@@ -688,8 +683,7 @@ TEST(gdiplus_text_covered_embedded_face_is_used) {
   // not passed over. Its family is fictitious, so nothing but the registration can answer for it.
   const std::vector<std::byte> installed = read_installed_font(L"segoeui.ttf");
   if (installed.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   ensure_gdiplus_started();
 
@@ -826,8 +820,7 @@ TEST(gdiplus_text_glyph_less_embedded_subset_falls_back) {
   // under the name it cached: the file has to be one this process has not registered yet.
   const std::vector<std::byte> installed = read_installed_font(L"tahoma.ttf");
   if (installed.empty()) {
-    note_skip("%WINDIR%\\Fonts\\tahoma.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\tahoma.ttf is not installed");
   }
   const std::string original = font_family_name(installed);
   REQUIRE(!original.empty());
@@ -868,8 +861,13 @@ TEST(gdiplus_text_draws_a_nameless_subset_by_glyph_index) {
   const ShapedRun shaped = ofd::shape_run(run, library);
   CHECK(first_face_of(shaped) == face);
   CHECK_EQ(shaped.degraded, 0);
-  // A family GDI+ added but cannot measure would leave the run with nowhere to sit.
-  CHECK(face->metrics(40.0f).ascent > 20.0f);
+  // A family GDI+ added but cannot measure would leave the run with nowhere to sit. This check is
+  // about the machine, not the store -- the same process state that later declines the draw can
+  // already answer zero metrics for a face it has just taken the file for -- so a zero here is the
+  // skip below, and the store's own answer is pinned above by `first_face_of`.
+  if (!(face->metrics(40.0f).ascent > 20.0f)) {
+    SKIP("GDI+ could not measure a face it had just taken the file for");
+  }
 
   DisplayList list = canvas();
   list.embedded_fonts.push_back(ofd::EmbeddedFont{run.font_family, font});
@@ -884,8 +882,7 @@ TEST(gdiplus_text_draws_a_nameless_subset_by_glyph_index) {
   if (count_ink(bitmap) == 0) {
     // Still nothing: GDI+ declined every draw for the file in this process, which says nothing about
     // what the store answered -- the assertions above are the regression this test exists for.
-    note_skip("GDI+ drew nothing for a face it had just registered");
-    return;
+    SKIP("GDI+ drew nothing for a face it had just registered");
   }
   // A square of 500 design units in a 1000-unit em, drawn at 40 DIP: about 20 x 20 pixels of ink.
   CHECK(count_ink(bitmap) > 200);
@@ -955,8 +952,7 @@ TEST(gdiplus_text_survives_reset_document) {
   // the family is unknown and the run is counted, and every page keeps its text.
   const std::vector<std::byte> installed = read_installed_font(L"segoeui.ttf");
   if (installed.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   ensure_gdiplus_started();
 
@@ -1030,8 +1026,7 @@ TEST(gdiplus_text_survives_reset_document) {
     // draw for a face it has just taken; the store's own answers above are this test's subject.
     if (count_ink(render_page_with(BackendKind::GdiPlus, page_of(store_family, store_font),
                                    1.0f)) == 0) {
-      note_skip("GDI+ drew nothing for a face it had just registered");
-      return;
+      SKIP("GDI+ drew nothing for a face it had just registered");
     }
   }
 
@@ -1042,8 +1037,7 @@ TEST(gdiplus_text_survives_reset_document) {
   const Bitmap first = render_with(backend, page_of(page_family, page_font), 1.0f);
   const Bounds first_box = ink_bounds(first);
   if (first_box.empty()) {
-    note_skip("GDI+ drew nothing for a face it had just registered");
-    return;
+    SKIP("GDI+ drew nothing for a face it had just registered");
   }
   CHECK(count_ink(first) > 200);
 
@@ -1063,8 +1057,7 @@ TEST(gdiplus_text_survives_reset_document) {
   // own state, which the assertions above have already read, so a page GDI+ refused to draw is
   // reported rather than failed.
   if (ink_bounds(second).empty()) {
-    note_skip("GDI+ drew nothing for a file it had already registered");
-    return;
+    SKIP("GDI+ drew nothing for a file it had already registered");
   }
   REQUIRE(!ink_bounds(second).empty());
   CHECK(count_ink(second) > 200);
@@ -1102,8 +1095,7 @@ TEST(gdiplus_glyph_indices_answer_with_the_run_s_own_file) {
   // other face would put those indices on the wrong outlines.
   const std::vector<std::byte> installed = read_installed_font(L"segoeui.ttf");
   if (installed.empty()) {
-    note_skip("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
-    return;
+    SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   ensure_gdiplus_started();
   const std::string family = "Ofd Glyph Only Sans";

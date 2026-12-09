@@ -15,6 +15,28 @@ std::uint32_t pack(int red, int green, int blue, int alpha) {
          (static_cast<std::uint32_t>(green) << 8) | static_cast<std::uint32_t>(blue);
 }
 
+// Where a parameter outside [0, 1] goes: an absent `Extend` pads, a repeat starts the ramp again,
+// a reflect runs it backwards. One spelling, so a ramp's continuation is the same wherever it is
+// computed.
+float fold_spread(double position, Spread spread) noexcept {
+  switch (spread) {
+    case Spread::Repeat: {
+      const double folded = position - std::floor(position);
+      return static_cast<float>(folded);
+    }
+    case Spread::Reflect: {
+      double wrapped = std::fmod(position, 2.0);
+      if (wrapped < 0.0) {
+        wrapped += 2.0;
+      }
+      return static_cast<float>(wrapped <= 1.0 ? wrapped : 2.0 - wrapped);
+    }
+    case Spread::Pad:
+      break;
+  }
+  return static_cast<float>(std::clamp(position, 0.0, 1.0));
+}
+
 }  // namespace
 
 float radial_position(const Shader& ramp, float x, float y) noexcept {
@@ -41,7 +63,7 @@ float radial_position(const Shader& ramp, float x, float y) noexcept {
       return 0.0f;
     }
     const double t = -c / b;
-    return static_cast<float>(std::clamp(t, 0.0, 1.0));
+    return fold_spread(t, ramp.spread);
   }
 
   const double discriminant = b * b - 4.0 * a * c;
@@ -59,12 +81,19 @@ float radial_position(const Shader& ramp, float x, float y) noexcept {
   const auto distance_outside = [](double t) { return t < 0.0 ? -t : (t > 1.0 ? t - 1.0 : 0.0); };
   const double t =
       distance_outside(first) <= distance_outside(second) ? first : second;
-  return static_cast<float>(std::clamp(t, 0.0, 1.0));
+  return fold_spread(t, ramp.spread);
 }
 
 bool needs_software_ramp(const Shader& ramp) noexcept {
   if (ramp.kind != Shader::Kind::Radial || ramp.stops.size() < std::size_t{2}) {
     return false;
+  }
+  // A ramp that repeats or reflects past its end has no native brush that agrees with the cone:
+  // GDI+'s paints nothing outside its ellipse, and a native brush of either backend would have to
+  // be trusted to fold the parameter the way the document's spread says. The software ramp is the
+  // one spelling of that fold, so both sinks use it.
+  if (ramp.spread != Spread::Pad) {
+    return true;
   }
   const double dx = static_cast<double>(ramp.x1) - static_cast<double>(ramp.x0);
   const double dy = static_cast<double>(ramp.y1) - static_cast<double>(ramp.y0);
