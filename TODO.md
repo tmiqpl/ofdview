@@ -35,7 +35,7 @@ as `Background`.
 
 ## A masked layer per rectangular clip (2026-12-07) -- open
 
-`D2dCanvas::clip_path` in `src/render/d2d_canvas.cpp` implements every clip as a layer masked by
+`D2dCanvas::clip_path` in `src/render/d2d/d2d_canvas.cpp` implements every clip as a layer masked by
 the item's geometry: `PushLayer` with the region's contours as its geometric mask, so the driver
 makes a layer surface the size of the render target -- and a composite -- per clip. (`push_clip` in
 `src/ofd/paint_page.cpp` only decides the region and hands it on as one `save()` and one
@@ -110,7 +110,7 @@ The smallest fix is two paths, and neither needs new code in a format:
 
 - Decoding: `src/render/gdiplus/gdiplus_images.cpp` already decodes with `GdipLoadImageFromStream`
   over a memory stream -- GDI+ 1.0 carries its own PNG, JPEG, BMP, GIF and TIFF codecs and Windows
-  XP ships it -- so the GDI+ backend needs no WIC at all. Only `src/render/d2d_images.cpp`, the
+  XP ships it -- so the GDI+ backend needs no WIC at all. Only `src/render/d2d/d2d_images.cpp`, the
   Direct2D backend's, does. A picture on XP therefore wants the GDI+ backend, which is what
   OFD_BACKEND_AUTO already falls back to when Direct2D cannot be made.
 - Encoding: `include/ofdview/ofdview.hpp`'s `render_to_png` opens `CLSID_WICImagingFactory` itself
