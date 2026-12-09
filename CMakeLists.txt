@@ -162,8 +162,8 @@ target_include_directories(ofdview_static PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 target_link_libraries(ofdview_static PUBLIC ofd_pugixml windowscodecs ole32
                                      user32 gdi32 gdiplus PRIVATE ofd_zlib shlwapi)
 if(MSVC)
-  # /utf-8: sources are pure ASCII, but the compiler's default code page would still
-  # turn one stray non-ASCII byte into a C4819 diagnostic that /WX rejects.
+  # /utf-8: sources are UTF-8 -- non-ASCII in comments and in the test fixtures' string literals --
+  # and the compiler's default code page would turn one into a C4819 diagnostic that /WX rejects.
   target_compile_options(ofdview_objects PRIVATE /W4 /WX /permissive- /utf-8)
   target_compile_options(ofd_zlib PRIVATE /W0)
   target_compile_options(ofd_pugixml PRIVATE /W0)

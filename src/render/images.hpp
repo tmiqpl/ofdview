@@ -1,9 +1,9 @@
 #pragma once
 
 // The pictures a backend can draw, and how it is asked to decode one. Decoding is the sink's own
-// business -- WIC for both existing backends, an image library for a future one -- so nothing here
-// knows what a PNG is. What stays on the OFD side is which resource is wanted and whether a seal
-// impression's paper shows through, which arrive as arguments to decode().
+// business -- WIC for the Direct2D backend, GDI+'s own codecs for the other, an image library for a
+// future one -- so nothing here knows what a PNG is. What stays on the OFD side is which resource is
+// wanted and whether a seal impression's paper shows through, which arrive as arguments to decode().
 
 #include <cstddef>
 #include <span>
