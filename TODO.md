@@ -63,9 +63,10 @@ would take the per-repaint allocation away as well.
 
 That allocation stays able to fail as it does now: `save_layer` throws `RenderError` when the
 surface cannot be made, which leaves the page undrawn and reports a generic failure (caught in
-`src/render/gdiplus/gdiplus_backend.cpp`) rather than falling back to the opaque group this backend
-drew before the change. Direct2D pays its own version of the same cost -- a layer surface per clip
-and per group, with the driver choosing that surface.
+`src/view/view.cpp` for a window frame and in `src/render/gdiplus/gdiplus_backend.cpp` for an export)
+rather than falling back to the opaque group this backend drew before the change. Direct2D pays its
+own version of the same cost -- a layer surface per clip and per group, with the driver choosing that
+surface.
 
 ## Windows XP: the PNG writer is the last thing that wants WIC (2026-12-07) -- open
 
@@ -126,20 +127,23 @@ the display list simply does not record one today.
 `src/ofd/paint_page.hpp` still declares `Frame` (a span of `PagePlacement`s and the colour behind
 them), and its own comment says "no production code builds one today -- the control builds a
 `vector<PagePlacement>` and calls `begin_frame`/`paint_page` directly". Only
-`tests/test_backend.cpp` and `tests/test_gdiplus_path.cpp` name it. It is kept for a print or export
-loop that will want one container, which is a reservation and not a use: either delete it until that
-loop exists, or say in the header that it is a shape the tests hold open. (`PagePlacement` itself is
-live -- it is what the control and the export pass to `paint_page`.)
+`tests/test_backend.cpp` and `tests/test_gdiplus_path.cpp` name that struct -- the name is not free:
+`src/ofd/layout_internal.hpp` also declares `ofd::Frame`, an alias for `Matrix`, which every
+`layout_*.cpp` uses. It is kept for a print or export loop that will want one container, which is a
+reservation and not a use: either delete it until that loop exists, or say in the header that it is a
+shape the tests hold open. (`PagePlacement` itself is live -- it is what the control and the export
+pass to `paint_page`.)
 
 ## `begin_frame` does not resize a standing surface -- open
 
 `D2dBackend::begin_frame` and `GdiPlusBackend::begin_frame` record the frame's width and height and
 build the surface only when there is none (`if (!target_)` / `if (surface_ == nullptr)`), so a frame
-at a new size paints into the previous bitmap -- clipped, with the rest of the window left as the
-last frame left it. Unreachable today because the control rebuilds on `WM_SIZE` and the export builds
-its own target, and `end_frame` would present the stale surface as a success. The smallest fix is to
-compare the recorded size with the surface's and rebuild when they differ, or to state the
-precondition in `src/render/device.hpp`; until one of the two is done, the seam's contract is
+at a new size paints into the previous bitmap -- clipped on Direct2D, with the rest of the window left
+as the last frame left it, and stretched to the new size on GDI+, whose `end_frame` draws the old
+bitmap into the new client rectangle. Unreachable today because the control rebuilds on `WM_SIZE` and
+the export builds its own target, and `end_frame` would present the stale surface as a success. The
+smallest fix is to compare the recorded size with the surface's and rebuild when they differ, or to
+state the precondition in `src/render/device.hpp`; until one of the two is done, the seam's contract is
 narrower than its signature suggests.
 
 ## A text case that went red once -- open
@@ -149,13 +153,14 @@ an embedded font's ascent and passed eighteen runs afterwards, in the same binar
 The suspicion is GDI+'s own font-table cache answering differently for a face registered by path
 under a name the document invented; it has not been reproduced, so nothing has been changed. What
 would settle it is the failure's own numbers (which ascent, from which face) recorded the next time
-it happens -- the check reports them, the log of that run was not kept.
+it happens -- and the check has to change first, because `CHECK` prints the expression it failed on,
+not the value it measured or the face that answered, and the log of that red run was not kept.
 
 ## The schema-model review (2026-12-05) -- paid
 
 All thirteen findings from the independent review of the schema layer are fixed, and the rulings
 worth keeping are stated where the code applies them: the page report names a `Warning` or `Error`
-and never a `Legacy` alias (`src/view/view.cpp`), `use="required"` attributes are read with the
+and never a `Legacy` alias (`src/ofd/page_layout.cpp`), `use="required"` attributes are read with the
 `require_*` readers so an absent one is an `Error`, a gradient with no `Extend` pads
 (`tests/test_color.cpp`), a written `Boundary` that could not be read still drops its unit
 (`tests/test_layout_resolution.cpp`), and `PageBlock@Thumbnail` belongs to `CT_CellContent`.

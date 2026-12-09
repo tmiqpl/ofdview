@@ -1,8 +1,8 @@
 # What the viewer reads
 
 The README says what this viewer does; this file says how it reads the places the OFD standard
-leaves open. A decision that loses something is in the README's
-[Known limitations](../README.md#known-limitations); everything here is read and drawn.
+leaves open. The decisions that drop content are marked where they are stated; the ones this viewer
+does not implement at all are in the README's [Known limitations](../README.md#known-limitations).
 
 ## Text, fonts and writing direction
 
@@ -17,13 +17,15 @@ leaves open. A decision that loses something is in the README's
   own synthesis. A font resource's `Serif` and `FixedWidth` are what a stand-in is matched against
   when the family is not installed: a fixed-width amount column falls back to a monospaced face and a
   serifed title to a serif one.
-- Vertical writing is what the document says and no more. `ReadDirection` is 表 47's clockwise
-  angle: 0 reads left to right, 90 one character a row down the page, 180 right to left (the pen
-  steps an em to the left when the document wrote no `DeltaX`) and 270 one a row upwards; `1` is
-  read as the 90 the generators that write it mean. `CharDirection` turns each character on its row
-  (0/90/180/270, clockwise) about its own drawn point, including when the document left the advances
-  to the face. OFD's column labels -- a `TextCode` with `DeltaY` and no `DeltaX` -- are the same
-  machinery, as are the run-length `g <count> <value>` forms of `DeltaX` and `DeltaY` that real
+- Vertical writing is what the document says and no more. `ReadDirection` (表 47's clockwise
+  angle) is read and kept as written, and supplies no step of its own: the layout applies the
+  `DeltaX` and `DeltaY` lists the document wrote and nothing else, so a 90 or 270 column is its own
+  `DeltaY` list, a right-to-left label its own negative `DeltaX`, and a code that writes neither
+  leaves every character on the code's own origin -- nothing is stepped in from the size, and `1` is
+  not remapped to the 90 the generators that write it mean. `CharDirection` turns each character on
+  its row (0/90/180/270, clockwise) about its own drawn point, including when the document left the
+  advances to the face. OFD's column labels -- a `TextCode` with `DeltaY` and no `DeltaX` -- are the
+  same machinery, as are the run-length `g <count> <value>` forms of `DeltaX` and `DeltaY` that real
   invoices use.
 - Text is painted by its two CT_Text switches: `Fill="false" Stroke="true"` is a hollow title, its
   letters drawn as the outline `LineWidth` wide in the `StrokeColor` the object or its draw parameter
@@ -35,9 +37,11 @@ leaves open. A decision that loses something is in the README's
 - `CGTransform` is read as 11.4 defines it: each entry counts from the first character of the
   `TextCode` the schema groups it before (表 48), `CodeCount` and `GlyphCount` default to 1, and a
   range may name fewer glyphs than characters (a ligature) or more (a decomposed character) -- the
-  glyphs carry the advance of the characters they draw. The entries have to cover a code's characters
-  exactly once to be used; a code covered only in part is mapped through the character map instead,
-  and so is a run whose face is not the file it names.
+  glyphs carry the advance of the characters they draw. The entries have to start at the code's first
+  character and meet without a gap or an overlap; a range that covers only the beginning of a code
+  draws those characters and stops there, and a range that starts past the first character names
+  nothing for the characters before it, so that whole code goes to the font's character map as it is
+  spelled -- as does a run whose face is not the file it names.
 
 ## Paths, strokes and paints
 
@@ -131,8 +135,8 @@ leaves open. A decision that loses something is in the README's
   applies once to the flattened group rather than once per child, so two overlapping children darken
   once where they meet and a translucent mask over a picture keeps the picture beneath it;
   `Alpha="0"` paints nothing at all. Direct2D draws the group as a layer pushed with that opacity,
-  while GDI+ draws it into a layer bitmap the size of the visible clip, reuses that bitmap across
-  groups, and blends it over the page once.
+  while GDI+ draws it into a layer bitmap the size of the visible clip, in device pixels, reuses that
+  bitmap across groups, and blends it over the page once.
 - Layers and templates paint in the order GB/T 33190-2016 gives them (图16): a Background template,
   then the Background layers, a Body template, the Body layers, a Foreground template and finally the
   Foreground layers. `Layer/@Type` decides the slot (`Custom` paints with `Body`), and a

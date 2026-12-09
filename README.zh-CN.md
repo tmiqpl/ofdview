@@ -22,8 +22,9 @@ Win32 子窗口控件（附 header-only 的 C++ 包装 `ofdview.h`／`ofdview.hp
 ## 环境要求
 
 - Windows XP 或更新版本，x86（Win32）。二进制按 XP 链接 —— 子系统 5.01 —— XP 没有的入口点由
-  YY-Thunks 转发。图片和 PNG 导出需要 WIC（Vista 及更新版本）：只有路径和文字的页面在 XP 上能
-  显示，带图像的不能。
+  YY-Thunks 转发。PNG 导出需要 WIC（Vista 及更新版本）；图片不需要 —— 图像由各后端用自己的编解码器
+  解码，所以带图像的页面在 XP 上经 GDI+ 后端也能显示，而 `OFD_BACKEND_AUTO` 在 Direct2D 建不起来时
+  回退到的正是它。
 - 无需安装运行时：C 运行时被静态链接（`/MT`）。
 - Visual Studio 2026（MSVC 工具集 v145）及 Windows SDK，CMake 3.28 或更新版本。
 
@@ -79,7 +80,8 @@ ctest --test-dir build-x86 -C Debug --output-on-failure
 ./build-x86/Debug/ofdview_tests.exe --filter export_
 ```
 
-最后一行永远是 `N tests, M failures`；只要有检查失败，退出码就非零（命令行本身无效时为 2）。
+运行以 `N tests, M failures` 结束，`--skip-backend` 运行时其后还会跟一行说明跳过了多少个用例；只要有
+检查失败，退出码就非零（命令行本身无效时为 2）。
 
 ## 集成控件
 
@@ -117,8 +119,9 @@ ofd_backend selected = ofd_view_backend(view); // OFD_BACKEND_DIRECT2D 或 OFD_B
 ```
 
 `OFD_BACKEND_AUTO` 能建 Direct2D 就用它，否则用 GDI+。指名某个后端就只会得到那一个 ——
-`OFD_E_BACKEND_UNAVAILABLE` 而不是悄悄换掉 —— 唯一的例外是机器上根本没有该后端：文档照样通过
-GDI+ 显示，`ofd_view_backend()` 与 `OFD_EVENT_BACKEND_SELECTED` 消息会说明这一点。
+`OFD_E_BACKEND_UNAVAILABLE` 而不是悄悄换掉 —— 唯一的例外是机器上根本没有 Direct2D（缺它自己的
+DLL）：即使指名了它，文档照样通过 GDI+ 显示，`ofd_view_backend()` 与 `OFD_EVENT_BACKEND_SELECTED`
+消息会说明这一点。
 `background_argb` 是纸张颜色（0 表示默认的不透明白色，不透明表面用不上 alpha 0），`page_gap_dip`
 是页间留白（0 是页面相接，不是默认的 12）。这个选择在创建控件时定下，之后不再改变：字体、解码后
 的图像和表面都属于创建它们的后端；后端彻底失败会以 `OFD_EVENT_ERROR` 报告 —— 正确做法是销毁
@@ -127,9 +130,10 @@ GDI+ 显示，`ofd_view_backend()` 与 `OFD_EVENT_BACKEND_SELECTED` 消息会说
 `OFDVIEW_BACKEND`（`direct2d` 或 `gdiplus`）只为 AUTO 替换这一选择，用于测试运行或现场诊断。
 Direct2D 是在某次运行真的要建立它时才第一次通过 `LoadLibrary` 解析的，所以用 GDI+ 的宿主根本
 不会映射 `d2d1.dll`；本项目也不导入 `d3d11.dll` 或 `dxgi.dll`，因为 Direct2D 一侧是针对 1.0 的
-render target 写的。两个后端在几何和排版上一致，不在像素上一致；它们对缺失字体的解析也不同 ——
-GDI+ 为每个字符定下一种字形，Direct2D 把一段文字按字体链切成若干段分别成形。两者都尊重文档自己
-写出的步进和字形索引。细节见 [`docs/ofd-semantics.zh-CN.md`](docs/ofd-semantics.zh-CN.md)。
+render target 写的。两个后端在几何和排版上一致，不在像素上一致；它们对缺失字体的解析也不同：
+两者都把一段文字按字体切成若干段，不同之处在于各自走的字体链 —— GDI+ 用自己的候选列表，Direct2D
+用 `IDWriteFontFallback::MapCharacters`。两者都尊重文档自己写出的步进和字形索引。细节见
+[`docs/ofd-semantics.zh-CN.md`](docs/ofd-semantics.zh-CN.md)。
 
 ### API 一览
 
@@ -142,7 +146,7 @@ GDI+ 为每个字符定下一种字形，Direct2D 把一段文字按字体链切
 | `ofd_view_outline_count` / `ofd_view_outline_first` / `ofd_view_outline_at` | 文档大纲，以链表节点交出：标题、目标页、目标区域、父/子/兄弟指针 |
 | `ofd_view_set_zoom` / `ofd_view_zoom` / `ofd_view_fit` | 缩放（1.0 为 100%，限制在 0.1–8.0），以及适应宽度／适应页面／实际大小 |
 | `ofd_view_last_error` | 最近一次失败的文本，UTF-8 编码 |
-| `ofd_view_set_event_callback` | 后端已选定、文档已打开、页面改变、缩放改变、错误 —— 同步，在抛出它的线程上 |
+| `ofd_view_set_event_callback` | 后端已选定、文档已打开、页面改变、缩放改变、错误 —— 同步，在触发它的线程上 |
 | `ofd_view_render_to_bitmap` / `ofd_view_free_bitmap` | 把一页离屏渲染到白底上的预乘 32bpp BGRA 并报告 DPI；缓冲区底层用 `CoTaskMemFree` 释放 |
 | `ofd::View` / `ofd::Error` | `ofdview.hpp` 中的 RAII 包装及其异常；`render_to_png` 是在该导出之上的 WIC PNG 编码器 |
 
@@ -168,8 +172,9 @@ view.render_to_png(L"C:\\docs\\page-1.png");    // 当前显示的页面，按�
 
 每个函数在头文件里都以 `OFD_API` 声明 —— x86 上是 `__stdcall`，x64 上什么也不加 —— 但导出名字在
 两种架构上都不带修饰：`src/api/ofdview.def` 按头文件声明的名字列出它们，因此 32 位构建上
-`GetProcAddress(L"ofdview.dll", L"ofd_view_open")` 同样能取到。除此之外不导出任何东西：解析器、
-排版过程和两个后端的 C++ 符号都不会离开 DLL。
+`GetProcAddress(GetModuleHandleW(L"ofdview.dll"), "ofd_view_open")` 同样能取到 —— `GetProcAddress`
+要的是模块句柄和 ANSI 名字。除此之外不导出任何东西：解析器、排版过程和两个后端的 C++ 符号都不会
+离开 DLL。
 
 ## 文档 API（无窗口）
 
@@ -239,8 +244,9 @@ ofd_shutdown();
 
 - 没有文字选择、复制、搜索、表单域、签名验证、多媒体或 3D，也没有印章以外的注释。印章按其
   `StampAnnot` 的位置绘制、按该印章声明的 `Clip` 切片裁剪 —— 这正是骑缝章在一叠文件的每一页上
-  显示同一印记的一条窄带的方式 —— 本身不带 alpha 通道的印章图片会抠掉近白像素。签名本身从不
-  验证，所以屏幕上的印章说明不了文档的任何事。
+  显示同一印记的一条窄带的方式 —— 本身不带 alpha 通道的印章图片会抠掉近白像素。印记按文档携带的
+  方式读取：签名值里内嵌的小 OFD 包，或者 DER 包裹的图片 —— PNG、JPEG，或 `SES_Seal` 指名的 BMP
+  （iOFD 和电子发票签章软件所写的）。签名本身从不验证，所以屏幕上的印章说明不了文档的任何事。
 - 任何地方都没有文字 API：显示列表只绘制字形，不保留字符。需要字符的宿主自己读取页面的
   `Content.xml`。
 - 不做编辑、不做保存、没有打印对话框：打印是宿主的事，从 `ofd_view_render_to_bitmap` 及其报告的
@@ -250,8 +256,8 @@ ofd_shutdown();
 - `GouraudShd`、`LaGourandShd` 和 `Pattern` 不画：退回元素自身携带的纯色。图像的 `Border` 与
   `Substitution` 只建模，不绘制、不选用。注释、附件、扩展、书签和动作只从 schema 建模、不绘制；
   阅读器把哪些大纲条目展开不写回文档。
-- 竖排只做到文档所说的那么多：`ReadDirection` 与 `CharDirection` 会被遵守，像排版工人那样排的
-  页面（标点挪进字格、注音、混合分栏）不是。
+- 竖排只做到文档所说的那么多：`CharDirection` 会被遵守，`ReadDirection` 按写出值读取并保留，但自己
+  不提供任何步进；像排版工人那样排的页面（标点挪进字格、注音、混合分栏）不是。
 - 仅限 Windows，且控件是单线程的：每次调用都属于拥有其窗口的线程。后端在创建时固定，两者绘制的
   也并非完全相同的像素 —— GDI+ 逐字形绘制文字，精确但调用次数比 DirectWrite 多。
 - 除页面之外没有 UI：没有工具栏、菜单或滚动条；滚轮、翻页键和宿主自己的控件就是导航手段。
@@ -264,7 +270,7 @@ src/ofd/schema/     标准的对象模型：每个 schema 文档一个头文件�
 src/ofd/            与平台无关的模型、ZIP/DEFLATE、XML、排版，以及 paint_page.cpp ——
                     读取显示列表并发出 canvas 调用的翻译层
 src/doc/            文档模型（包、资源、印章、页面、大纲）与文档 API 的实现 ——
-                    自身不带光栅器
+                    自身不带光栅化器
 src/render/         光栅化接缝（canvas.hpp、fonts.hpp、images.hpp、device.hpp）和两个 sink：
                     d2d/ 与 gdiplus/
 src/view/           控件：窗口、输入、滚动与绘制，建立在一个文档模型之上
@@ -304,12 +310,12 @@ TEST(my_case) {
 - schema 类型位于 `namespace ofd::schema`，保留 XSD 的名字（`CT_Text`、`Page`、`TextObject`），
   且绝不包含渲染头文件：它们说明文档写了什么，而 `layout*.cpp`、`resources.cpp`、`package.cpp`
   和 `signature.cpp` 说明阅读器画什么。
-- 源文件为 ASCII。
+- 源文件为 UTF-8，并以 `/utf-8` 编译；其中的非 ASCII 字符出现在注释和测试数据的字符串字面量里。
 
 ## 细节在哪里
 
 - **[`docs/ofd-semantics.zh-CN.md`](docs/ofd-semantics.zh-CN.md)** —— 标准留下的每一处空间这个
-  阅读器是怎么读的：文字与书写方向、裁剪与 Boundary、渐变、图像与掩码、组、颜色、诊断，以及
-  哪些没有实现。
+  阅读器是怎么读的：文字、字体与书写方向；路径、描边与绘制方式；渐变与颜色；图像；组、图层与页面
+  顺序；诊断。
 - **[`docs/superpowers/specs/`](docs/superpowers/specs)** —— 每项功能一份设计文档。
 - **[`TODO.md`](TODO.md)** —— 代码里已知的、有意保留的技术债。

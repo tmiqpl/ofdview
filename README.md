@@ -23,8 +23,9 @@ of backends that agree on every pixel. See [Known limitations](#known-limitation
 ## Requirements
 
 - Windows XP or newer, x86 (Win32). The binaries are linked for XP -- subsystem 5.01 -- and the
-  entry points XP does not have are thunked by YY-Thunks. Pictures and PNG export need WIC (Vista+):
-  a page of paths and text shows on XP, one with an image does not.
+  entry points XP does not have are thunked by YY-Thunks. PNG export needs WIC (Vista+); pictures
+  do not -- each backend decodes with its own codecs, so a page with an image shows on XP through
+  the GDI+ backend, which is what `OFD_BACKEND_AUTO` falls back to.
 - No runtime to install: the C runtime is linked in (`/MT`).
 - Visual Studio 2026 (MSVC toolset v145) with the Windows SDK, and CMake 3.28 or newer.
 
@@ -85,8 +86,8 @@ Run the executable directly to see cases, `--filter <substring>` to select them 
 ./build-x86/Debug/ofdview_tests.exe --filter export_
 ```
 
-The last line is always `N tests, M failures`, and the exit code is non-zero if any check failed (2
-for a command line it cannot read).
+The run ends with `N tests, M failures`, followed by how many cases a `--skip-backend` run skipped,
+and the exit code is non-zero if any check failed (2 for a command line it cannot read).
 
 ## Using the control
 
@@ -125,22 +126,24 @@ ofd_backend selected = ofd_view_backend(view); // OFD_BACKEND_DIRECT2D or OFD_BA
 ```
 
 `OFD_BACKEND_AUTO` takes Direct2D where it can be made and GDI+ otherwise. A named backend gets
-exactly that one -- `OFD_E_BACKEND_UNAVAILABLE` rather than a silent substitute -- except on a machine
-that has none at all, where the document is shown through GDI+ and `ofd_view_backend()` and the
-`OFD_EVENT_BACKEND_SELECTED` message say so. `background_argb` is the paper colour (0 asks for the
-default opaque white, since an opaque surface has no use for alpha 0), and `page_gap_dip` is the gap
-between pages (0 is pages touching, not the default 12). The choice is settled when the control is
-created and never changes: the fonts, the decoded images and the surface all belong to the backend
-that made them, and a backend that fails for good is reported as an `OFD_EVENT_ERROR` -- the answer is
-to destroy the control and create one that names the other backend.
+exactly that one -- `OFD_E_BACKEND_UNAVAILABLE` rather than a silent substitute -- except on a
+machine with no Direct2D at all (its own DLLs are missing), where even a request that named it is
+shown through GDI+ and `ofd_view_backend()` and the `OFD_EVENT_BACKEND_SELECTED` message say so.
+`background_argb` is the paper colour (0 asks for the default opaque white, since an opaque surface
+has no use for alpha 0), and `page_gap_dip` is the gap between pages (0 is pages touching, not the
+default 12). The choice is settled when the control is created and never changes: the fonts, the
+decoded images and the surface all belong to the backend that made them, and a backend that fails
+for good is reported as an `OFD_EVENT_ERROR` -- the answer is to destroy the control and create one
+that names the other backend.
 
 `OFDVIEW_BACKEND` (`direct2d` or `gdiplus`) replaces the choice for AUTO only, for a test run or a
 diagnosis in the field. Direct2D is reached through `LoadLibrary` the first time a run builds it, so
 a GDI+ host never maps `d2d1.dll`; nothing here imports `d3d11.dll` or `dxgi.dll` either, because the
 Direct2D side is written against the 1.0 render targets. The two backends agree on geometry and
-layout, not on pixels, and they resolve a missing font differently -- GDI+ settles one face per
-character, Direct2D shapes a run in stretches, one per face the fallback chain names. Both honour the
-advances and the glyph indices the document itself wrote. Details in
+layout, not on pixels, and they resolve a missing font differently: both split a run into stretches,
+one per face, and what differs is the chain each library walks -- GDI+ its own candidates, Direct2D
+`IDWriteFontFallback::MapCharacters`. Both honour the advances and the glyph indices the document
+itself wrote. Details in
 [`docs/ofd-semantics.md`](docs/ofd-semantics.md).
 
 ### The API at a glance
@@ -181,8 +184,9 @@ the C bitmap itself should hand `dpi` to the print API the same way.
 
 Every function is `OFD_API`-declared in the headers -- `__stdcall` on x86, nothing on x64 -- but the
 exports are undecorated on both: `src/api/ofdview.def` lists them by the names the headers declare, so
-`GetProcAddress(L"ofdview.dll", L"ofd_view_open")` answers on a 32-bit build too. Nothing else leaves
-the DLL: no C++ symbol of the parser, the layout pass or the backends.
+`GetProcAddress(GetModuleHandleW(L"ofdview.dll"), "ofd_view_open")` answers on a 32-bit build too --
+a module handle and an ANSI name, which is what `GetProcAddress` takes. Nothing else leaves the DLL:
+no C++ symbol of the parser, the layout pass or the backends.
 
 ## The document API (headless)
 
@@ -258,7 +262,10 @@ Nothing here is a bug waiting to be found; each is a decision for this version.
   annotations other than seals. A seal is drawn where its `StampAnnot` places it, cut to the `Clip`
   slice that stamp declares -- which is how a 骑缝章 shows one narrow strip of the same impression on
   every page -- and a seal's picture without an alpha channel has its near-white pixels keyed out. The
-  signature itself is never verified, so a seal on screen says nothing about the document.
+  impression is read however the document carries it: a small OFD package embedded in the signed
+  value, or a picture the DER wraps instead -- PNG, JPEG or the BMP a `SES_Seal` names (what iOFD and
+  e-invoice signing software write). The signature itself is never verified, so a seal on screen says
+  nothing about the document.
 - No text API anywhere: the display list draws glyphs and keeps no characters. A host that needs the
   characters reads the page's `Content.xml` itself.
 - No editing, no saving, no print dialog: printing is the host's, from `ofd_view_render_to_bitmap` and
@@ -269,8 +276,9 @@ Nothing here is a bug waiting to be found; each is a decision for this version.
   element carries. An image's `Border` and `Substitution` are modelled, not drawn or chosen.
   Annotations, attachments, extensions, bookmarks and actions are modelled from the schema but not
   drawn; which outline entries a reader left open is not written back.
-- Vertical writing is what the document says and no more: `ReadDirection` and `CharDirection` are
-  honoured, a typographically set page (punctuation moved into its cell, ruby, mixed columns) is not.
+- Vertical writing is what the document says and no more: `CharDirection` is honoured, while
+  `ReadDirection` is read and kept as written but supplies no step of its own; a typographically set
+  page (punctuation moved into its cell, ruby, mixed columns) is not.
 - Windows only, and the control is single-threaded: every call belongs to the thread that owns its
   window. The backend is fixed at creation, and the two do not paint identical pixels -- GDI+ draws
   text one glyph at a time, which is exact and more calls than DirectWrite.
@@ -327,12 +335,13 @@ the Direct2D entry and is skipped, and counted, in the GDI+ one.
 - Schema types live in `namespace ofd::schema`, keep the XSD names (`CT_Text`, `Page`, `TextObject`),
   and never include a render header: they say what the document wrote, while `layout*.cpp`,
   `resources.cpp`, `package.cpp` and `signature.cpp` say what the viewer draws.
-- Sources are ASCII.
+- Sources are UTF-8 and compiled with `/utf-8`; the non-ASCII in them is comments and the test
+  fixtures' string literals.
 
 ## Where the detail lives
 
 - **[`docs/ofd-semantics.md`](docs/ofd-semantics.md)** -- how this viewer reads each place the OFD
-  standard leaves open: text and writing direction, clips and boundaries, gradients, images and masks,
-  groups, colours, diagnostics, and what is not implemented.
+  standard leaves open: text, fonts and writing direction; paths, strokes and paints; gradients and
+  colour; images; groups, layers and page order; diagnostics.
 - **[`docs/superpowers/specs/`](docs/superpowers/specs)** -- the design documents, one per feature.
 - **[`TODO.md`](TODO.md)** -- known, deliberate debt in code that is otherwise finished.
