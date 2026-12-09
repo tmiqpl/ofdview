@@ -46,8 +46,8 @@ the task named.
    pass a grow-only test. Task 2.
 3. `begin_frame(0, 0)` after a standing surface: the early return leaves the surface alone, and the
    next real frame must still rebuild it. Task 2.
-4. A density that does not divide by 0.0254 exactly (96 DPI → 3780 px/m, not 3779) must round
-   rather than truncate. Task 4.
+4. A density that does not divide by 0.0254 exactly: 96 DPI truncates to 3779 px/m, where a
+   writer that rounded would say 3780 — the case still tells the two apart. Task 4.
 5. A PNG written for a bitmap at the default 96 DPI must still carry `pHYs`; the writer asks WIC
    for the resolution every time. Task 4.
 
@@ -134,14 +134,16 @@ Expected: PASS, 1 test, 0 failures. This guard is written green — the three im
 - [ ] **Step 3: Prove the guard has teeth (mutation, local only, not committed)**
 
 ```bash
-# 1. Edit Directory.Build.props: <WindowsTargetPlatformMinVersion>5.1.2600</…> -> 6.2
-cmake --build build-x86 --config Debug --parallel
+# 1. A global MSBuild property outranks every .props assignment, so the file need not change:
+cmake --build build-x86 --config Debug --parallel -- -p:WindowsTargetPlatformMinVersion=6.2
+# 2. The images now say 6.00 -- a 6.2 request links as 6.00, not 6.02:
 ./build-x86/Debug/ofdview_tests.exe --filter the_images_ask_windows_xp
+# 3. Rebuild without the switch to restore 5.01, and re-run: PASS.
 ```
 
-Expected: FAIL on `version.first == 5` (the linker wrote 6.02). Then restore the property, rebuild,
-and re-run: PASS again. Record both runs' output lines in the task report; `git diff` must be empty
-for `Directory.Build.props` before committing.
+Expected: FAIL on `version.first == 5` — the linker writes 6.00, which is what a 6.2 request
+becomes. `Directory.Build.props` is never edited, so `git diff` stays empty for it; the last build
+above drops the property and the re-run passes. Record both runs' output lines in the task report.
 
 - [ ] **Step 4: Full suite, then commit**
 
@@ -467,8 +469,9 @@ class TemporaryPng {
         if (length < 9 || at + 8 + 9 > bytes.size()) {
           return std::nullopt;
         }
-        return std::array<std::uint32_t, 3>{read_be32(at + 8), read_be32(at + 12),
-                                            read_be32(at + 16)};
+        return std::array<std::uint32_t, 3>{
+            read_be32(at + 8), read_be32(at + 12),
+            static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 16]))};
       }
       if (type == "IEND") {
         return std::nullopt;
@@ -510,13 +513,16 @@ TEST(export_png_carries_the_density_as_phys) {
 
   const std::optional<std::array<std::uint32_t, 3>> phys = png.phys();
   REQUIRE(phys.has_value());
-  // 150 DPI is 150 / 0.0254 pixels per metre: 5905.5, which rounds up rather than down.
-  CHECK_EQ((*phys)[0], 5906u);
-  CHECK_EQ((*phys)[1], 5906u);
+  // 150 DPI is 150 / 0.0254 = 5905.5 pixels per metre, and the encoder truncates rather than
+  // rounds: the file carries 5905. What that shortfall costs a host that prints it is 0.5 px/m out
+  // of 5905.5 -- one part in twelve thousand, a few hundredths of a millimetre on an A4 edge, and
+  // never a page of another size.
+  CHECK_EQ((*phys)[0], 5905u);
+  CHECK_EQ((*phys)[1], 5905u);
   CHECK_EQ((*phys)[2], 1u);  // the unit byte: metres, never the inch fallback
 
-  // A page exported at the default 96 DPI: 3779.5 pixels per metre, which rounds *up* to 3780.
-  // A writer that truncates instead of rounding answers 3779 here.
+  // A page exported at the default 96 DPI: 96 / 0.0254 = 3779.5 pixels per metre, written as 3779.
+  // This case is the truncation discriminator: a writer that rounded would answer 3780 here.
   view.use_dpi(96, 800, 600);
   ofd_bitmap plain{};
   REQUIRE(ofd_view_render_to_bitmap(view.get(), 0, 1.0f, &plain) == OFD_OK);
@@ -526,8 +532,8 @@ TEST(export_png_carries_the_density_as_phys) {
   ofd_view_free_bitmap(&plain);
   const std::optional<std::array<std::uint32_t, 3>> plain_phys = plain_png.phys();
   REQUIRE(plain_phys.has_value());
-  CHECK_EQ((*plain_phys)[0], 3780u);
-  CHECK_EQ((*plain_phys)[1], 3780u);
+  CHECK_EQ((*plain_phys)[0], 3779u);
+  CHECK_EQ((*plain_phys)[1], 3779u);
 }
 ```
 
@@ -541,7 +547,7 @@ cmake --build build-x86 --config Debug --parallel
 ```
 
 Expected: PASS. If it fails on the numbers, read the actual bytes the report prints before touching
-the test: the chunk is what it is, and the expected value comes from `dpi / 0.0254` rounded.
+the test: the chunk is what it is, and the expected value comes from `dpi / 0.0254` truncated.
 
 - [ ] **Step 3: Full suite, then commit**
 

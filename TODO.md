@@ -87,28 +87,8 @@ backend cannot be built on XP anyway.
 GDI+ writes PNG on its own -- `GdipSaveImageToStream` with the `image/png` codec from
 `GetImageEncoders` -- so the writer only has to pick the codec instead of the encoder, and carry the
 DPI the export documents: `Bitmap::SetResolution(dpi, dpi, UnitPixel)` before the save, which is what
-writes the PNG's `pHYs`. That DPI has no test today; see the entry below, which that work would close.
-
-## The exported PNG's density has no test -- open
-
-`render_to_png` documents that the file carries the DPI the page was rasterised at
-(`frame->SetResolution` in `include/ofdview/ofdview.hpp`, which the WIC PNG encoder turns into a
-`pHYs` chunk), and a host that prints the file depends on it -- a page exported on a 150% display
-prints at A4 rather than at 150% of it. No case in `tests/` reads that chunk back. The smallest fix
-is one test: export a page at a known DPI, walk the PNG's chunk list for `pHYs`, and check its
-pixels-per-metre against `round(dpi / 0.0254)`. It belongs with the XP work above, since a GDI+
-writer would have to write the same chunk by hand.
-
-## Nothing asserts the XP subsystem version -- open
-
-`tests/test_no_d3d_imports.cpp` proves the import tables name nothing XP lacks, which is what a
-skipped NuGet restore breaks. It does not prove the image header says 5.01: that number is written by
-`WindowsTargetPlatformMinVersion` through YY-Thunks, and a property changed -- or a thunks package
-upgraded to one that guesses differently -- would leave every import test green and the DLL
-unloadable on XP. The smallest fix is the same test reading the PE optional header's
-`MajorSubsystemVersion`/`MinorSubsystemVersion` and asserting 5.01. (The file above used to claim
-"5.01 on x86 and 5.02 on x64"; there is no x64 configuration -- `CMakePresets.json` has one preset,
-`vs2026-x86`, `Win32` -- so that half was speculation, and this test is what would settle it.)
+writes the PNG's `pHYs`. That DPI now has a test -- `export_png_carries_the_density_as_phys` in
+`tests/test_export.cpp` reads the `pHYs` chunk back out of the exported file.
 
 ## A stand-in font is drawn at the run's size -- open
 
@@ -121,30 +101,6 @@ have given it: the glyph is the right character in roughly the right place, up t
 between the two faces' em squares. The smallest fix is a scale on the segment (and in `draw_glyphs`),
 which is also what a document-specified substitution scale would need; nothing in the seam blocks it,
 the display list simply does not record one today.
-
-## `ofd::Frame` has no producer -- open
-
-`src/ofd/paint_page.hpp` still declares `Frame` (a span of `PagePlacement`s and the colour behind
-them), and its own comment says "no production code builds one today -- the control builds a
-`vector<PagePlacement>` and calls `begin_frame`/`paint_page` directly". Only
-`tests/test_backend.cpp` and `tests/test_gdiplus_path.cpp` name that struct -- the name is not free:
-`src/ofd/layout_internal.hpp` also declares `ofd::Frame`, an alias for `Matrix`, which every
-`layout_*.cpp` uses. It is kept for a print or export loop that will want one container, which is a
-reservation and not a use: either delete it until that loop exists, or say in the header that it is a
-shape the tests hold open. (`PagePlacement` itself is live -- it is what the control and the export
-pass to `paint_page`.)
-
-## `begin_frame` does not resize a standing surface -- open
-
-`D2dBackend::begin_frame` and `GdiPlusBackend::begin_frame` record the frame's width and height and
-build the surface only when there is none (`if (!target_)` / `if (surface_ == nullptr)`), so a frame
-at a new size paints into the previous bitmap -- clipped on Direct2D, with the rest of the window left
-as the last frame left it, and stretched to the new size on GDI+, whose `end_frame` draws the old
-bitmap into the new client rectangle. Unreachable today because the control rebuilds on `WM_SIZE` and
-the export builds its own target, and `end_frame` would present the stale surface as a success. The
-smallest fix is to compare the recorded size with the surface's and rebuild when they differ, or to
-state the precondition in `src/render/device.hpp`; until one of the two is done, the seam's contract is
-narrower than its signature suggests.
 
 ## A text case that went red once -- open
 
@@ -163,7 +119,11 @@ after a rebuild and never reproduced in nineteen later runs over the same work. 
 was lost with `LastTest.log`, so there is nothing yet to diagnose: it may be a flake in the suite,
 a machine-level one, or a stale artefact of the rebuild itself. If it recurs, capture
 `build-x86/Testing/Temporary/LastTest.log` before re-running -- the same ask as the entry above
-about the text case that went red once.
+about the text case that went red once. It has since happened a second time: the first `ctest` run
+in the worktree `E:/projects/ofdview/.worktrees/todo-batch-one`, immediately after the first build
+there, failed on `ofdview_tests_direct2d` (`LastTestsFailed.log` read `1:ofdview_tests_direct2d`)
+and passed on the next two runs -- and its detail was lost exactly as this entry warns, because the
+follow-up run overwrote `LastTest.log`.
 
 ## The schema-model review (2026-12-05) -- paid
 

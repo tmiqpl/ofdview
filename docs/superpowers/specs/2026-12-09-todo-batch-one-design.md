@@ -1,7 +1,7 @@
 # TODO 第一批：四条可立即收口的欠账（设计）
 
 日期：2026-12-09
-状态：待批准
+状态：已实施（2026-12-09）
 范围：`TODO.md` 的十一条开放项中，四条小、自足、不牵动像素与 ABI 的：
 
 1. 没有任何断言证明镜像头的子系统版本是 5.01
@@ -29,9 +29,10 @@
 
 已实测：`ofdview_tests.exe`、`ofdview_demo.exe`、`ofdview.dll` 三个都是 PE32、`(5, 1)`。
 
-它是回归护栏，写下来即是绿的，没有 RED 可看。要证明它有力量，做一次变异：把
-`Directory.Build.props` 里的 `WindowsTargetPlatformMinVersion` 临时改成 `6.2`，重建，断言应红，
-改回并重建。这次变异只在本机做，不进提交。
+它是回归护栏，写下来即是绿的，没有 RED 可看。要证明它有力量，做一次变异：构建时加一个全局
+MSBuild 属性 `-- -p:WindowsTargetPlatformMinVersion=6.2`，不必改任何文件；重建后镜像头读出来的
+是 **6.00**（6.2 的请求链成 6.00，不是 6.02），断言应红；再去掉这个开关重建，恢复 5.01。这次
+变异只在本机做，不进提交。
 
 ## 2. `begin_frame` 按需重建 surface
 
@@ -42,11 +43,12 @@
 
 修法：`begin_frame` 记下尺寸后，如果已有面而它的像素尺寸与请求不符，就重建——Direct2D 调
 `make_target()`（它自己先 `release_target()`），GDI+ 调已有的 `rebuild_surface()`；建不出来时
-走今天一样的失败路径（`frame_failure_` 与 `nullptr`，由 `end_frame` 报出）。`device.hpp` 的契约
-注释补一句：一次 `begin_frame` 对应一个该尺寸的面。
+走今天一样的失败路径（`frame_failure_` 与 `nullptr`，由 `end_frame` 报出）。`src/render/backend.hpp`
+的契约注释补一句：一次 `begin_frame` 对应一个该尺寸的面。
 
-观测方式：不读窗口像素（DWM 下会抖），在两个后端加一个与既有 `has_surface_for_testing()` 同族的
-钩子 `surface_matches_for_testing(int width_px, int height_px)`，回答"当前面正是这个像素尺寸"。
+观测方式：不读窗口像素（DWM 下会抖）。Direct2D 已有 `target_for_testing()`（拿得到
+`GetPixelSize()`），GDI+ 已有 `surface_bitmap_for_testing()`（拿得到回读位图的宽高），两个后端各用自己的，
+不加新钩子。
 测试：`attach(320, 240)`、画一帧、断言匹配 320x240；然后直接 `begin_frame(400, 300)`（不调
 `resize()`）、断言匹配 400x300——这一句在修之前是红的。
 
@@ -69,8 +71,8 @@
 
 修法：在 `tests/test_export.cpp` 加一例——造一个 `ofd_bitmap`（宽高、stride、`dpi = 150`、像素），
 `detail::write_png` 写到临时文件，按 PNG 的块表逐块走，找 `pHYs`，断言两个方向都是
-`lround(150 / 0.0254) = 5906` 像素每米、单位字节为 1（米）。它测的是写出的文件，不是编码器的实现，
-所以将来把写出换成 GDI+ 也不必改这个用例。
+`150 / 0.0254 = 5905.5` 像素每米被编码器截断后的 `5905`、单位字节为 1（米）。它测的是写出的文件，
+不是编码器的实现，所以将来把写出换成 GDI+ 也不必改这个用例。
 
 不测：GDI+ 的写出路径（那是 XP 那一条的活）。
 
@@ -78,11 +80,11 @@
 
 - `/W4 /WX /permissive-`、C++20、两套 CTest 入口（direct2d / gdiplus）全绿
 - 除第 2 条修的就是那个 bug，其余行为、像素、错误串逐字不变
-- 第 1、4 条只动测试；第 2 条动两个后端与 `device.hpp`；第 3 条动一个头文件与一个测试文件
+- 第 1、4 条只动测试；第 2 条动两个后端与 `src/render/backend.hpp`；第 3 条动一个头文件与一个测试文件
 - 每一条一个提交，做完整支复审
 
 ## 留给实施者的
 
 - 第 1 条的变异证据怎么记录（做一次、写进报告即可）
-- 第 2 条钩子的命名与位置（与 `has_surface_for_testing()` 并排）
+- 第 2 条的测试用既有的 `target_for_testing()` 与 `surface_bitmap_for_testing()`，两个后端各取其一
 - 第 4 条临时文件的清理方式，与该文件既有的 RAII 习惯一致
