@@ -560,10 +560,83 @@ git commit -m "test(export): the PNG's density is its pHYs chunk"
 - Modify: `docs/superpowers/specs/2026-12-09-todo-batch-one-design.md` (`状态:` line; §2's
   `device.hpp` becomes `backend.hpp`, and the "new hook" sentence becomes the truth: the backends'
   existing hooks suffice)
+- Modify: `src/render/d2d/d2d_backend.cpp` (one comment whose claim Task 2 reversed)
+- Modify: `src/render/gdiplus/gdiplus_backend.cpp` (one comment that explains the wrong arm)
+- Modify: `tests/test_backend.cpp` (one check the 0×0 stanza claims but does not make)
 
 **Interfaces:** none.
 
-- [ ] **Step 1: Delete the four entries from `TODO.md`**
+**Why this task carries code comments:** the Task 2 review left three prose defects and Task 2 is
+closed; a stale comment that now states the opposite of the code is a documentation defect, and the
+record is where documentation defects go. They are routed here rather than into a fix round because
+the review graded them Minor and Minors never reopen a task.
+
+- [ ] **Step 1: Three comments that no longer say what the code does**
+
+(a) `src/render/d2d/d2d_backend.cpp`, in `resize()`'s failure branch, replace:
+
+```
+    // A target whose device has left is not a resize failure: the next paint reports the loss and
+    // the caller recovers, which is the one place it is handled. Any other failure leaves the
+    // surface at the old size, and it is the next resize -- a size or a DPI change, not the next
+    // paint -- that tries again.
+```
+
+with:
+
+```
+    // A target whose device has left is not a resize failure: the next paint reports the loss and
+    // the caller recovers, which is the one place it is handled. Any other failure leaves the
+    // surface at the old size, and either the next resize or a frame asked for at that size --
+    // begin_frame() rebuilds a surface of another size -- repairs it.
+```
+
+(b) `src/render/gdiplus/gdiplus_backend.cpp`, in `begin_frame()`, replace:
+
+```
+  // The surface a frame paints into is the frame's size: one standing at another size is rebuilt
+  // rather than stretched into the new client rectangle by end_frame(). An empty buffer is a
+  // surface that was never made, so it is rebuilt too.
+```
+
+with:
+
+```
+  // The surface a frame paints into is the frame's size: one standing at another size is rebuilt
+  // rather than stretched into the new client rectangle by end_frame(). A surface that was never
+  // made is made here, so either arm of the condition below ends with a buffer of the frame's size.
+```
+
+(c) `tests/test_backend.cpp`, in `backend_begin_frame_rebuilds_a_surface_of_another_size`, the
+stanza whose comment promises "must not leave a smaller surface behind" does not check it. Replace:
+
+```
+  // An empty client area is not a frame, and it must not leave a smaller surface behind for the
+  // next one: a 0 x 0 client area answers null and the surface it left is still the last real one.
+  const Frame empty_host_frame{std::span<const PagePlacement>(), 0xFFFFFFFFu};
+  CHECK_EQ(paint_frame(backend, empty_host_frame, 0, 0), S_OK);
+```
+
+with:
+
+```
+  // An empty client area is not a frame: a 0 x 0 client area answers null, the surface it had is
+  // still there afterwards, and the next real frame is painted at its own size.
+  const Frame empty_host_frame{std::span<const PagePlacement>(), 0xFFFFFFFFu};
+  CHECK_EQ(paint_frame(backend, empty_host_frame, 0, 0), S_OK);
+  CHECK(backend.has_surface_for_testing());
+```
+
+Then `cmake --build build-x86 --config Debug --parallel`,
+`./build-x86/Debug/ofdview_tests.exe --filter begin_frame_rebuilds` (both cases, no new failures),
+and commit these three files alone:
+
+```bash
+git add src/render/d2d/d2d_backend.cpp src/render/gdiplus/gdiplus_backend.cpp tests/test_backend.cpp
+git commit -m "docs(render): three comments that stopped being true"
+```
+
+- [ ] **Step 2: Delete the four entries from `TODO.md`**
 
 Remove, whole and only, these sections:
 
@@ -576,7 +649,7 @@ Then reread the preamble: "None of them is a user-visible defect today: the two 
 still names exactly the two performance entries that remain, so it stands. If a sentence elsewhere
 in the file refers to a deleted entry, reword it rather than deleting it.
 
-- [ ] **Step 2: Correct the design doc's two stale facts**
+- [ ] **Step 3: Correct the design doc's two stale facts**
 
 `状态:` → `已实施（2026-12-09）`. In §2, `device.hpp` → `src/render/backend.hpp` (that is where
 `begin_frame`'s contract is written), and replace the sentence proposing a new
@@ -588,7 +661,7 @@ in the file refers to a deleted entry, reword it rather than deleting it.
 不加新钩子。
 ```
 
-- [ ] **Step 3: Commit**
+- [ ] **Step 4: Commit the record**
 
 ```bash
 git add TODO.md docs/superpowers/specs/2026-12-09-todo-batch-one-design.md
