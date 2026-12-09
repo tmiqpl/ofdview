@@ -51,6 +51,9 @@ ctest --test-dir build-x86 -C Debug --output-on-failure
   }
   ```
 
+**As built:** both canvases also lost their file-local `matrix_of`, which the seam's same-named
+declaration made ambiguous; the seam's definition answers the same six numbers.
+
 - [ ] **Step 1: Write the failing tests**
 
 Append to `tests/test_canvas_path.cpp` (it already has `near`, and `using ofd::render::Matrix;`):
@@ -164,6 +167,11 @@ git commit -m "refactor(render): the seam's own helpers, one definition each"
                         int height, Bitmap* out);
   }
   ```
+
+**As built:** both backends also lost their private `kBaseDpi`, for the same reason: the header
+declares it, and a second spelling of the same 96 is one too many. A follow-up commit also gave
+`page_pixels` the guard the code below lacks: a product too large for an `int` is answered 1 rather
+than handed to `std::lround` (spec §5.2).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -316,6 +324,9 @@ git commit -m "refactor(render): the backend entry points both sinks share"
 **Interfaces:**
 - Produces (header-only, `namespace ofd::render`): `throw_hresult`, `check`, `color_from_word`.
 - Consumed by Tasks 4 and 5.
+
+**As built:** the survey had missed two more copies, in `d2d_factory.cpp` and `d2d_fonts.cpp`, so a
+follow-up commit folded those in as well; all four Direct2D translation units include the header.
 
 - [ ] **Step 1: Create the header**
 
@@ -553,6 +564,11 @@ git commit -m "refactor(render): the font candidate order, one list"
 **Interfaces:**
 - Produces: `bool rasterise_ramp(const Shader& ramp, const RampBounds& bounds, float scale, int& width, int& height, std::vector<std::uint32_t>& pixels);` (the `to_page` parameter is gone).
 - Consumes: Task 5's `Matrix::length_scale`.
+
+**As built:** the test was strengthened after review -- the bounds are offset, `{10, 5, 40, 20}`,
+and the capped ramp's height is checked too (`CHECK_EQ(height, 6)`) -- because the original bounds
+sat at the page origin and its cap case pinned only the width, so a sampler that dropped the origin
+or the scale still passed.
 
 - [ ] **Step 1: Write the failing test**
 

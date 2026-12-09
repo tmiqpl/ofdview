@@ -2,7 +2,7 @@
 
 日期：2026-12-09
 状态：已实施（2026-12-09）
-提交范围：`639a9b0..c404762`（分支 `refactor/render-tidy`）
+提交范围：`a2f5e82..d9e32fb`（合并基到分支头，分支 `refactor/render-tidy`）
 上一份设计：`docs/superpowers/specs/2026-12-08-canvas-render-layer-design.md`（Canvas 接缝、两个
 sink 的形状、以及“渲染层只做原语”的规则不变；本文件只改 `src/render` 内部怎么组织）
 
@@ -27,7 +27,7 @@ sink 的形状、以及“渲染层只做原语”的规则不变；本文件只
 
 | 重复 | 位置 | 归属层 |
 | --- | --- | --- |
-| `throw_hresult` / `check` / `color_from_word` | `d2d_canvas.cpp`、`d2d_backend.cpp` | Direct2D 内部 |
+| `throw_hresult` / `check` / `color_from_word` | `src/render/d2d/` 的四个 `.cpp`：`d2d_canvas`、`d2d_backend`、`d2d_factory`、`d2d_fonts` | Direct2D 内部 |
 | `canvas_pixels` | 两个 `*_backend.cpp` | 后端共有 |
 | `status_of` | 两个 `*_backend.cpp` | 各自原生状态，保留 |
 | `matrix_of`、`dash_is_usable` | 两个 canvas | 接缝词汇 |
@@ -51,7 +51,8 @@ sink 的形状、以及“渲染层只做原语”的规则不变；本文件只
    - Direct2D 内部 → `render/d2d/d2d_support.hpp`（新，inline）；
    - 两个图片 store 共有 → `render/image_store.hpp`（新，模板）；
    - 字体候选策略 → `render/font_style.hpp` / `font_style.cpp`。
-2. 对外行为、像素输出、DLL 导出符号、C ABI 全部不变；**唯一例外**是 §5.6 的预乘修复。
+2. 对外行为、像素输出、DLL 导出符号、C ABI 全部不变；**例外只有两处**：§5.6 的预乘修复，以及
+   §5.2 的入参守卫——后者只是把交给 `std::lround` 的未定义输入答成 1 像素，对真实页面不可观察。
 3. 头文件风格统一（`#pragma once`），内部符号不外泄（`row_step` 进匿名命名空间）。
 4. 现有 751 个测试在 `direct2d` 与 `gdiplus` 两种 CTest 跑法下全绿，加上本设计新增的测试。
 
@@ -134,7 +135,7 @@ bool dash_is_usable(std::span<const float> dash) noexcept;
 // 一个 DIP 就是一个像素。
 inline constexpr unsigned kBaseDpi = 96;
 
-// 一页 `dip` 在 `scale` 像素每 DIP 下的像素尺寸：两边都不小于 1。
+// 一页 `dip` 在 `scale` 像素每 DIP 下的像素尺寸：两边都不小于 1；无法舍入的度量也答 1 像素。
 int page_pixels(float dip, float scale) noexcept;
 
 // render_page() 两个实现共有的入参检查：清空 *error、把 *out 归零，`scale` 不是正的有限数时
@@ -147,10 +148,14 @@ bool copy_bitmap_rows(const std::uint8_t* source, std::ptrdiff_t source_stride, 
                       int height, Bitmap* out);
 ```
 
+“无法舍入”指两种输入：乘积不是有限数（`std::lround` 对它无定义），以及乘积有限但大过 `int`
+（`std::lround` 有答案，转 `int` 仍无定义）。两种都答 1 像素，和舍入到 0 的页面同一个答案。
+
 ### 5.3 Direct2D 内部（`d2d/d2d_support.hpp`，新）
 
-`throw_hresult`、`check`、`color_from_word` 三个 inline 函数，逐字搬自今天两份定义中的一份。
-只被 `d2d_backend.cpp` 和 `d2d_canvas.cpp` 包含。`status_of`、`frame_status`、`to_d2d` 留在原处：
+`throw_hresult`、`check`、`color_from_word` 三个 inline 函数，逐字搬自调查时两份定义中的一份。
+只被四个翻译单元包含：`d2d_backend.cpp`、`d2d_canvas.cpp`、`d2d_factory.cpp`、`d2d_fonts.cpp`——
+调查漏掉的正是 factory 和 fonts 里那两份。`status_of`、`frame_status`、`to_d2d` 留在原处：
 它们本来就只属于一个翻译单元。
 
 ### 5.4 图片缓存的共享（`image_store.hpp`，新）
@@ -236,4 +241,4 @@ B≈177、G≈227、R≈255。
 - `ctest --test-dir build-x86 -C Debug` 两个跑法全绿（751 + 新增若干）。
 - `grep` 确认 `matrix_of`、`dash_is_usable`、`canvas_pixels`、`throw_hresult`、`color_from_word`、
   `image_cache_key`、`remember`、`evict_oldest`、`kBaseDpi` 在 `src/render` 下各只有一份定义。
-- `git log` 每个任务一次提交，消息 `refactor(render): ...` 或 `fix(render): ...`。
+- `git log` 每个任务一到数次聚焦提交，消息 `refactor(render): ...` 或 `fix(render): ...`。
