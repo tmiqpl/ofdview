@@ -392,18 +392,17 @@ bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
     return false;
   }
   // The path is in page DIP and the page's matrix is what carries it to pixels: its scale is how
-  // many device pixels one page DIP is, and the ramp is sampled at that.
+  // many device pixels one page DIP is, and the ramp -- written in page DIP itself -- is sampled at
+  // that.
   const float device_per_dip = matrix_.length_scale();
   if (!(device_per_dip > 0.0f)) {
     return false;
   }
-  // The samples are page DIP already, so the identity carries them to the page.
-  const float to_page[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
   const RampBounds bounds{extent.X, extent.Y, extent.Width, extent.Height};
   int width = 0;
   int height = 0;
   std::vector<std::uint32_t> pixels;
-  if (!rasterise_ramp(ramp, bounds, to_page, device_per_dip, width, height, pixels)) {
+  if (!rasterise_ramp(ramp, bounds, device_per_dip, width, height, pixels)) {
     return false;
   }
   Gdiplus::Bitmap bitmap(width, height, PixelFormat32bppPARGB);

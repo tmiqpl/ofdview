@@ -323,17 +323,16 @@ bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, ID2D1Geometry* geome
   }
   const RampBounds bounds{extent.left, extent.top, extent.right - extent.left,
                           extent.bottom - extent.top};
-  // The geometry is in page DIP, so the samples are already where the ramp is written: the identity
-  // carries them to the page. The raster is sized by how many device pixels a DIP is.
+  // The geometry is in page DIP, which is the space the ramp is written in, so the samples are the
+  // ramp's own. The raster is sized by how many device pixels a DIP is.
   const float device_per_dip = matrix_.length_scale();
   if (!(device_per_dip > 0.0f)) {
     return false;
   }
-  const float to_page[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
   int width = 0;
   int height = 0;
   std::vector<std::uint32_t> pixels;
-  if (!rasterise_ramp(ramp, bounds, to_page, device_per_dip, width, height, pixels)) {
+  if (!rasterise_ramp(ramp, bounds, device_per_dip, width, height, pixels)) {
     return false;
   }
   const D2D1_BITMAP_PROPERTIES bitmap_properties = D2D1::BitmapProperties(

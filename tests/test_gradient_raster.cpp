@@ -78,3 +78,36 @@ TEST(radial_ramp_colour_interpolates_its_stops) {
   CHECK_EQ(ramp_colour(ramp, -1.0f), 0xFF0000FFu);
   CHECK_EQ(ramp_colour(ramp, 2.0f), 0xFFFF0000u);
 }
+
+TEST(rasterise_ramp_samples_its_bounds_at_the_scale_it_is_given) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Radial;
+  ramp.x0 = 20.0f;
+  ramp.y0 = 20.0f;
+  ramp.x1 = 20.0f;
+  ramp.y1 = 20.0f;
+  ramp.r0 = 0.0f;
+  ramp.r1 = 10.0f;
+  ramp.stops.push_back(ofd::render::GradientStop{0.0f, 0xFF000000u});
+  ramp.stops.push_back(ofd::render::GradientStop{1.0f, 0xFFFFFFFFu});
+
+  const ofd::render::RampBounds bounds{0.0f, 0.0f, 40.0f, 20.0f};
+  int width = 0;
+  int height = 0;
+  std::vector<std::uint32_t> pixels;
+  REQUIRE(ofd::render::rasterise_ramp(ramp, bounds, 2.0f, width, height, pixels));
+  CHECK_EQ(width, 80);
+  CHECK_EQ(height, 40);
+  REQUIRE(pixels.size() == 3200u);
+  // The first sample is the ramp at the centre of the first source pixel.
+  CHECK_EQ(pixels.front(), ofd::render::ramp_colour(ramp, ofd::render::radial_position(ramp, 0.25f, 0.25f)));
+
+  // A ramp wider than the cap is sampled at the cap, so a wrongly written boundary cannot cost a
+  // gigabyte of pixels.
+  const ofd::render::RampBounds wide{0.0f, 0.0f, 4000.0f, 10.0f};
+  REQUIRE(ofd::render::rasterise_ramp(ramp, wide, 8.0f, width, height, pixels));
+  CHECK_EQ(width, ofd::render::kMaxSideRamp);
+
+  const ofd::render::RampBounds empty{0.0f, 0.0f, 0.0f, 20.0f};
+  CHECK(!ofd::render::rasterise_ramp(ramp, empty, 2.0f, width, height, pixels));
+}
