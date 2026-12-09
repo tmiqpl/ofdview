@@ -456,3 +456,73 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_canvas_paints_a_radial_shader) {
   CHECK(grey_of(bitmap, 138, 60) > 200);
   CHECK(grey_of(bitmap, 160, 60) > 240);
 }
+
+// An axial ramp is continued past its ends the way the document asked. `Pad` is what an absent
+// `Extend` means: hold the end colours. GDI+'s linear brush is built in WrapModeTile, though, so
+// it repeated the whole ramp -- a second copy of the gradient where the last colour belongs.
+TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_linear_ramp_is_continued_the_way_the_document_asked) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Axial;
+  ramp.x0 = 0.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.stops.push_back(GradientStop{0.0f, 0xFF000000u});  // black
+  ramp.stops.push_back(GradientStop{1.0f, 0xFFFFFFFFu});  // white
+  ramp.spread = ofd::render::Spread::Pad;
+  Paint fill;
+  fill.shader = ramp;
+  const Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.draw_path(rect_path(0.0f, 0.0f, 200.0f, 120.0f), &fill, nullptr);
+  });
+  // Left of the axis is the first stop, the axis itself runs between the two, and everything past
+  // the last stop is the last stop -- one ramp, not two.
+  CHECK(grey_of(bitmap, 10, 60) < 40);
+  CHECK(grey_of(bitmap, 50, 60) > 100);
+  CHECK(grey_of(bitmap, 50, 60) < 200);
+  CHECK(grey_of(bitmap, 150, 60) > 240);
+  CHECK(grey_of(bitmap, 190, 60) > 240);
+}
+
+TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_linear_ramp_repeats_when_the_document_asked) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Axial;
+  ramp.x0 = 0.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.stops.push_back(GradientStop{0.0f, 0xFF000000u});
+  ramp.stops.push_back(GradientStop{1.0f, 0xFFFFFFFFu});
+  ramp.spread = ofd::render::Spread::Repeat;
+  Paint fill;
+  fill.shader = ramp;
+  const Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.draw_path(rect_path(0.0f, 0.0f, 200.0f, 120.0f), &fill, nullptr);
+  });
+  // The ramp starts again: x=150 is the middle of the second copy, x=190 near its end.
+  CHECK(grey_of(bitmap, 150, 60) > 90);
+  CHECK(grey_of(bitmap, 150, 60) < 170);
+  CHECK(grey_of(bitmap, 190, 60) > 200);
+}
+
+TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_linear_ramp_reflects_when_the_document_asked) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Axial;
+  ramp.x0 = 0.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.stops.push_back(GradientStop{0.0f, 0xFF000000u});
+  ramp.stops.push_back(GradientStop{1.0f, 0xFFFFFFFFu});
+  ramp.spread = ofd::render::Spread::Reflect;
+  Paint fill;
+  fill.shader = ramp;
+  const Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.draw_path(rect_path(0.0f, 0.0f, 200.0f, 120.0f), &fill, nullptr);
+  });
+  // The ramp runs backwards past its end: x=150 is the middle of the mirrored copy, x=190 is near
+  // the black end -- the case that tells a reflect from a repeat.
+  CHECK(grey_of(bitmap, 150, 60) > 90);
+  CHECK(grey_of(bitmap, 150, 60) < 170);
+  CHECK(grey_of(bitmap, 190, 60) < 60);
+}

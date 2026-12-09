@@ -179,6 +179,20 @@ bool apply_stroke_style(Gdiplus::Pen& pen, const Paint& paint) {
 // whenever the document wrote a ramp that does not reach the object's corners. Only a ramp that pads
 // carries a colour outward; a repeat or a reflect is not something a single fill underneath can
 // stand in for, so those are left to the ramp's own edges.
+// How a linear brush continues its ramp past its ends: GDI+'s own mode for each spread. The
+// constructor starts the brush in WrapModeTile, so a ramp that pads has to say so or it repeats.
+Gdiplus::WrapMode wrap_mode(Spread spread) noexcept {
+  switch (spread) {
+    case Spread::Repeat:
+      return Gdiplus::WrapModeTile;
+    case Spread::Reflect:
+      return Gdiplus::WrapModeTileFlipX;
+    case Spread::Pad:
+      break;
+  }
+  return Gdiplus::WrapModeClamp;
+}
+
 bool pad_colour(const Shader& ramp, std::uint32_t& colour) noexcept {
   if (ramp.kind != Shader::Kind::Radial || ramp.spread != Spread::Pad || ramp.stops.size() < 2) {
     return false;
@@ -320,6 +334,54 @@ void GdiPlusCanvas::clip_path(const Path& region) {
   static_cast<void>(current()->SetClip(empty_region, Gdiplus::CombineModeIntersect));
 }
 
+std::unique_ptr<Gdiplus::Brush> GdiPlusCanvas::axial_texture(const Shader& shader, float opacity,
+                                                            float length, float cosine,
+                                                            float sine) const {
+  // GDI+'s linear brushes tile or mirror and cannot pad, and its two-point constructor leaves the
+  // brush tiling even where a clamp is asked for. So a pad is a texture of the ramp, one row
+  // sampled along the axis, wrapped with the one mode that holds its ends still.
+  constexpr int kSamples = 512;
+  auto pixels = std::make_unique<Gdiplus::Bitmap>(kSamples, 1, PixelFormat32bppPARGB);
+  if (pixels->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  Gdiplus::Rect box(0, 0, kSamples, 1);
+  Gdiplus::BitmapData data{};
+  if (pixels->LockBits(&box, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB, &data) !=
+      Gdiplus::Ok) {
+    return nullptr;
+  }
+  auto* const row = static_cast<std::uint8_t*>(data.Scan0);
+  for (int column = 0; column < kSamples; ++column) {
+    const float position = (static_cast<float>(column) + 0.5f) / static_cast<float>(kSamples);
+    const std::uint32_t laid_down = premultiplied(ramp_colour(shader, position), opacity);
+    std::uint8_t* const pixel = row + static_cast<std::ptrdiff_t>(column) * 4;
+    pixel[0] = static_cast<std::uint8_t>(laid_down & 0xFFu);
+    pixel[1] = static_cast<std::uint8_t>((laid_down >> 8) & 0xFFu);
+    pixel[2] = static_cast<std::uint8_t>((laid_down >> 16) & 0xFFu);
+    pixel[3] = static_cast<std::uint8_t>((laid_down >> 24) & 0xFFu);
+  }
+  static_cast<void>(pixels->UnlockBits(&data));
+
+  // The bitmap a texture brush samples is its caller's, and this one belongs to the canvas until
+  // the next brush replaces it: every caller draws with its brush before asking for another.
+  texture_pixels_ = std::move(pixels);
+  auto brush = std::make_unique<Gdiplus::TextureBrush>(texture_pixels_.get(),
+                                                       Gdiplus::WrapModeClamp);
+  if (brush->GetLastStatus() != Gdiplus::Ok) {
+    return nullptr;
+  }
+  // Texture space is one column per sample along the axis and one unit across it; the same
+  // placement the native strips use, so a ramp lands where its axis says.
+  const float along = length / static_cast<float>(kSamples);
+  const Gdiplus::Matrix placement(cosine * along, sine * along, -sine, cosine, shader.x0,
+                                  shader.y0);
+  if (brush->SetTransform(&placement) != Gdiplus::Ok) {
+    return nullptr;
+  }
+  return brush;
+}
+
 std::unique_ptr<Gdiplus::Brush> GdiPlusCanvas::brush_for(const Paint& paint) const {
   const Shader& shader = paint.shader;
   const float opacity = std::isfinite(paint.opacity) ? std::clamp(paint.opacity, 0.0f, 1.0f) : 1.0f;
@@ -337,13 +399,38 @@ std::unique_ptr<Gdiplus::Brush> GdiPlusCanvas::brush_for(const Paint& paint) con
     positions.push_back(std::clamp(stop.position, 0.0f, 1.0f));
   }
   if (shader.kind == Shader::Kind::Axial) {
-    const Gdiplus::PointF start(shader.x0, shader.y0);
-    const Gdiplus::PointF end(shader.x1, shader.y1);
-    auto brush = std::make_unique<Gdiplus::LinearGradientBrush>(start, end, colors.front(),
-                                                               colors.back());
+    // The ramp is built in its own space -- a strip one unit tall from the first axis point to the
+    // second -- and placed by a matrix that turns the strip onto the axis. The two-point
+    // constructor cannot do this: it leaves the brush in WrapModeTile, and a clamp on it paints the
+    // first stop everywhere because its gradient area has no height.
+    const float dx = shader.x1 - shader.x0;
+    const float dy = shader.y1 - shader.y0;
+    const float length = std::sqrt(dx * dx + dy * dy);
+    if (!(length > 0.0f) || !std::isfinite(length)) {
+      return std::make_unique<Gdiplus::SolidBrush>(color_from_word(shader.color, opacity));
+    }
+    const float cosine = dx / length;
+    const float sine = dy / length;
+    if (shader.spread == Spread::Pad) {
+      // The one spread GDI+'s linear brushes cannot express: they tile or mirror, and a clamp on
+      // one is refused outright. `axial_texture` samples the pad into a clamped texture instead.
+      if (auto texture = axial_texture(shader, opacity, length, cosine, sine)) {
+        return texture;
+      }
+      return std::make_unique<Gdiplus::SolidBrush>(color_from_word(shader.color, opacity));
+    }
+    const Gdiplus::RectF strip(0.0f, -4096.0f, length, 8192.0f);
+    auto brush = std::make_unique<Gdiplus::LinearGradientBrush>(strip, colors.front(),
+                                                               colors.back(), 0.0f);
     if (brush->GetLastStatus() != Gdiplus::Ok ||
+        brush->SetWrapMode(wrap_mode(shader.spread)) != Gdiplus::Ok ||
         brush->SetInterpolationColors(colors.data(), positions.data(),
                                       static_cast<INT>(colors.size())) != Gdiplus::Ok) {
+      return std::make_unique<Gdiplus::SolidBrush>(color_from_word(shader.color, opacity));
+    }
+    // Brush space -> page space: x' = x cos - y sin + x0, y' = x sin + y cos + y0.
+    const Gdiplus::Matrix placement(cosine, sine, -sine, cosine, shader.x0, shader.y0);
+    if (brush->SetTransform(&placement) != Gdiplus::Ok) {
       return std::make_unique<Gdiplus::SolidBrush>(color_from_word(shader.color, opacity));
     }
     return brush;
