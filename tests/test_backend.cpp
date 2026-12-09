@@ -10,6 +10,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -1722,6 +1723,13 @@ TEST(page_pixels_never_answers_a_page_of_no_pixels) {
   CHECK_EQ(ofd::render::page_pixels(100.0f, 0.0f), 1);
   CHECK_EQ(ofd::render::page_pixels(0.4f, 1.0f), 1);   // rounds to 0, and a page needs a pixel
   CHECK_EQ(ofd::render::page_pixels(2.5f, 1.0f), 3);   // lround rounds half away from zero
+}
+
+TEST(page_pixels_answers_a_pixel_for_a_measure_it_cannot_round) {
+  // lround is undefined for a value that is not finite, so the answer must not be whatever the
+  // conversion happens to leave behind: a page nobody can measure is still a page of one pixel.
+  CHECK_EQ(ofd::render::page_pixels(std::nanf(""), 1.0f), 1);
+  CHECK_EQ(ofd::render::page_pixels(1.0f, std::numeric_limits<float>::infinity()), 1);
 }
 
 TEST(prepare_page_export_checks_the_request_both_backends_share) {
