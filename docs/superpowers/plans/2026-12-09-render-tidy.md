@@ -330,7 +330,7 @@ follow-up commit folded those in as well; all four Direct2D translation units in
 
 - [ ] **Step 1: Create the header**
 
-Move the three definitions verbatim out of `d2d_canvas.cpp` (they are identical in `d2d_backend.cpp`), mark them `inline`/`[[noreturn]] inline`, and keep the existing comments. The header's own comment: it is the two Direct2D translation units' shared spelling of a failed HRESULT and a packed 0xAARRGGBB colour, and nothing GDI+ may include.
+Move the three definitions verbatim out of `d2d_canvas.cpp` (they are identical in `d2d_backend.cpp`), mark them `inline`/`[[noreturn]] inline`, and keep the existing comments. The header's own comment: it is the Direct2D translation units' shared spelling of a failed HRESULT and a packed 0xAARRGGBB colour, and nothing GDI+ may include.
 
 - [ ] **Step 2: Delete the duplicates and include the header**
 

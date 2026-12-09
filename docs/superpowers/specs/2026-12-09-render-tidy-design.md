@@ -2,7 +2,7 @@
 
 日期：2026-12-09
 状态：已实施（2026-12-09）
-提交范围：`a2f5e82..d9e32fb`（合并基到分支头，分支 `refactor/render-tidy`）
+提交范围：`a2f5e82..d9e32fb`（合并基到评审时的分支头，分支 `refactor/render-tidy`；之后的修复另计）
 上一份设计：`docs/superpowers/specs/2026-12-08-canvas-render-layer-design.md`（Canvas 接缝、两个
 sink 的形状、以及“渲染层只做原语”的规则不变；本文件只改 `src/render` 内部怎么组织）
 
@@ -94,7 +94,8 @@ ctest --test-dir build-x86 -C Debug --output-on-failure
   `dash_is_usable(span)`、以及把 `rasterise_ramp` 里两个调用点都传单位矩阵的 `to_page` 参数删掉。
 - `backend.hpp/.cpp` 收两个后端共有的入口与回读：`kBaseDpi`、`page_pixels()`、
   `prepare_page_export()`、`copy_bitmap_rows()`。
-- `d2d/d2d_support.hpp` 收 Direct2D 的两个翻译单元都要的东西。
+- `d2d/d2d_support.hpp` 收 Direct2D 四个翻译单元（`d2d_canvas`、`d2d_backend`、`d2d_factory`、
+  `d2d_fonts`）都要的东西。
 - `image_store.hpp` 收两个图片 store 的缓存策略（LRU、pin、预算）。
 - `font_style.hpp/.cpp` 增收 `style_candidates()`：候选顺序只有一份，怎么问系统各自保留。
 
@@ -203,7 +204,7 @@ std::vector<std::string> style_candidates(std::string_view requested, bool fixed
   `installed_face`，第一个能建面的返回。
 - `GdiPlusFontLibrary::fallback_for`：候选列表之后接 `kFallbackFamilies`（保留在 GDI+ 文件里）。
 
-### 5.6 软件径向渐变：预乘修复（唯一的行为变化）
+### 5.6 软件径向渐变：预乘修复（唯一可观察的行为变化）
 
 `rasterise_ramp` 产出的是**非预乘** 0xAARRGGBB（头文件里写明“由调用方按自己的栅格器预乘”）。
 GDI+ 调用点已经预乘；Direct2D 调用点没有，却把位图标成 `PREMULTIPLIED`。修法是在
