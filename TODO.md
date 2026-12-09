@@ -156,6 +156,30 @@ would settle it is the failure's own numbers (which ascent, from which face) rec
 it happens -- and the check has to change first, because `CHECK` prints the expression it failed on,
 not the value it measured or the face that answered, and the log of that red run was not kept.
 
+## A software ramp's paint opacity belongs to one backend (2026-12-09) -- open
+
+`GdiPlusCanvas::fill_with_software_ramp` folds the paint's opacity into the bitmap it builds --
+every channel premultiplied by `(A / 255) * scale` (`src/render/gdiplus/gdiplus_canvas.cpp`) --
+while `D2dCanvas::fill_with_software_ramp` has no opacity to spend and premultiplies by the ramp's
+own alpha alone (`src/render/d2d/d2d_canvas.cpp`), so a focal (eccentric) radial ramp drawn at
+`Paint::opacity != 1` is one picture on GDI+ and a brighter one on Direct2D.
+
+Unreachable today: nothing in `src/ofd` sets `Paint::opacity`, so it is always the default 1. An
+object's `Alpha` is already folded into the ramp's stops (`object_opacity` in
+`src/ofd/layout_paint.cpp`), an image carries its opacity on the item (`ImageItem::opacity`), and a
+translucent group becomes a layer. The smallest fix is one premultiply-with-opacity helper in
+`src/render/gradient_raster.hpp` -- the loop both canvases write out by hand today -- called from
+each `fill_with_software_ramp`, so the two bitmaps are the same bytes for every opacity.
+
+## A Direct2D test run that failed once after a rebuild (2026-12-09) -- open
+
+During the 2026-12-09 tidy-up, `ctest`'s `ofdview_tests_direct2d` entry failed once immediately
+after a rebuild and never reproduced in nineteen later runs over the same work. The failing detail
+was lost with `LastTest.log`, so there is nothing yet to diagnose: it may be a flake in the suite,
+a machine-level one, or a stale artefact of the rebuild itself. If it recurs, capture
+`build-x86/Testing/Temporary/LastTest.log` before re-running -- the same ask as the entry above
+about the text case that went red once.
+
 ## The schema-model review (2026-12-05) -- paid
 
 All thirteen findings from the independent review of the schema layer are fixed, and the rulings

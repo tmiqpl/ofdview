@@ -1,11 +1,10 @@
 #include "render/d2d/d2d_canvas.hpp"
+#include "render/d2d/d2d_support.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <string>
 #include <vector>
 
 #include "render/d2d/d2d_fonts.hpp"
@@ -18,37 +17,10 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-[[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
-  char code[16];
-  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
-  throw RenderError(std::string(what) + " failed (HRESULT " + code + ')');
-}
-
-void check(HRESULT hr, const char* what) {
-  if (FAILED(hr)) {
-    throw_hresult(what, hr);
-  }
-}
-
-// The colours the canvas is handed are 0xAARRGGBB: alpha in the top byte, then red, green and blue.
-// Direct2D wants the four components separately, so the word is taken apart rather than
-// reinterpreted as a byte sequence.
-D2D1_COLOR_F color_from_word(std::uint32_t word) noexcept {
-  return D2D1_COLOR_F{static_cast<float>((word >> 16) & 0xFFu) / 255.0f,
-                      static_cast<float>((word >> 8) & 0xFFu) / 255.0f,
-                      static_cast<float>(word & 0xFFu) / 255.0f,
-                      static_cast<float>((word >> 24) & 0xFFu) / 255.0f};
-}
-
 // The seam's six numbers and Direct2D's six numbers are the same transform: a point is
 // (a*x + c*y + e, b*x + d*y + f) either way, so the values are handed on and never rearranged.
 D2D1::Matrix3x2F to_d2d(const Matrix& matrix) noexcept {
   return D2D1::Matrix3x2F(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
-}
-
-// A glyph's place in the seam's terms, as the Matrix every other transform is composed in.
-Matrix matrix_of(const GlyphPlacement& placement) noexcept {
-  return Matrix{placement.a, placement.b, placement.c, placement.d, placement.e, placement.f};
 }
 
 // Appends the path's segments to `sink`. The points are page DIP already -- the translator folded
@@ -126,17 +98,6 @@ D2D1_EXTEND_MODE extend_mode(Spread spread) noexcept {
       break;
   }
   return D2D1_EXTEND_MODE_CLAMP;
-}
-
-// A dash pattern the stroke style accepts: Direct2D rejects zero and non-finite lengths, and a
-// damaged document can write either.
-bool dash_is_usable(const std::vector<float>& dash) {
-  for (const float length : dash) {
-    if (!std::isfinite(length) || length <= 0.0f) {
-      return false;
-    }
-  }
-  return true;
 }
 
 // One dash offset in the unit Direct2D measures it in -- multiples of the stroke width -- folded
@@ -362,19 +323,33 @@ bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, ID2D1Geometry* geome
   }
   const RampBounds bounds{extent.left, extent.top, extent.right - extent.left,
                           extent.bottom - extent.top};
-  // The geometry is in page DIP, so the samples are already where the ramp is written: the identity
-  // carries them to the page. The raster is sized by how many device pixels a DIP is.
-  const float device_per_dip =
-      std::isfinite(matrix_.determinant()) ? std::sqrt(std::fabs(matrix_.determinant())) : 0.0f;
+  // The geometry is in page DIP, which is the space the ramp is written in, so the samples are the
+  // ramp's own. The raster is sized by how many device pixels a DIP is.
+  const float device_per_dip = matrix_.length_scale();
   if (!(device_per_dip > 0.0f)) {
     return false;
   }
-  const float to_page[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
   int width = 0;
   int height = 0;
   std::vector<std::uint32_t> pixels;
-  if (!rasterise_ramp(ramp, bounds, to_page, device_per_dip, width, height, pixels)) {
+  if (!rasterise_ramp(ramp, bounds, device_per_dip, width, height, pixels)) {
     return false;
+  }
+  // The samples are 0xAARRGGBB with straight alpha -- the seam's own order -- and the bitmap is
+  // declared premultiplied because that is the one Direct2D blends. Premultiply them here, as the
+  // GDI+ canvas does, so at full paint opacity a ramp is the same picture on both backends. The
+  // paint's own alpha is not folded in here, though the GDI+ canvas folds it into its own ramp:
+  // this fill has no opacity to spend, and closing that gap is left for another day.
+  for (std::uint32_t& word : pixels) {
+    const std::uint32_t alpha = word >> 24;
+    if (alpha == 0xFFu) {
+      continue;
+    }
+    const auto blend = [alpha](std::uint32_t channel) {
+      return (channel * alpha + 127u) / 255u;
+    };
+    word = (alpha << 24) | (blend((word >> 16) & 0xFFu) << 16) |
+           (blend((word >> 8) & 0xFFu) << 8) | blend(word & 0xFFu);
   }
   const D2D1_BITMAP_PROPERTIES bitmap_properties = D2D1::BitmapProperties(
       D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));

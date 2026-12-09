@@ -20,6 +20,7 @@
 #endif
 #include <windows.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -47,6 +48,30 @@ struct Bitmap {
   int stride{0};
   std::vector<std::uint8_t> pixels;
 };
+
+// What a window without a usable DPI is measured at, and the DPI every render target works in: the
+// control scales DPI itself -- every page is asked for at zoom times dpi / 96 -- so one DIP on a
+// target is one pixel, whatever the monitor says.
+inline constexpr unsigned kBaseDpi = 96;
+
+// One side of a page `dip` long, at `scale` pixels per DIP, in pixels: rounded to the nearest pixel
+// and never less than one, because a page of no pixels is a surface no rasteriser can make. A
+// measure that cannot be rounded -- not finite, or too large for an int -- is answered one pixel
+// too.
+int page_pixels(float dip, float scale) noexcept;
+
+// The argument check both render_page() implementations open with: clears `*error` and zeroes
+// `*out`, and answers false when there is no bitmap to fill or `scale` is not positive and finite,
+// writing the message the caller is told. Either pointer may be null, and `*out` is zeroed only
+// once there is one.
+bool prepare_page_export(float scale, Bitmap* out, std::string* error);
+
+// Copies a decoded surface's pixels into `*out`: `height` rows of `width` four-byte pixels whose
+// rows are `source_stride` bytes apart, packed to width * 4. Answers false -- leaving `*out` zeroed
+// -- when there is no surface to walk or the request does not describe one: no source, no pixels, or
+// a stride shorter than a row.
+bool copy_bitmap_rows(const std::uint8_t* source, std::ptrdiff_t source_stride, int width,
+                      int height, Bitmap* out);
 
 // Test seam: return false to make create() treat `kind` as unavailable, which is the only way
 // to see the fallback on a machine that can create both backends. Null clears it; unset is the

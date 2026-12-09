@@ -7,6 +7,8 @@
 // the two mistakes apart as directly as these numbers can.
 
 #include <cmath>
+#include <limits>
+#include <vector>
 
 #include "render/canvas.hpp"
 #include "test_framework.hpp"
@@ -86,4 +88,35 @@ TEST(close_leaves_its_coordinates_empty) {
   const Path::Segment& close = path.segments()[1];
   CHECK(close.kind == Path::Segment::Kind::Close);
   for (float coordinate : close.x) CHECK(coordinate == 0.0f);
+}
+
+TEST(matrix_length_scale_is_the_lengths_scale_and_zero_when_it_has_none) {
+  CHECK(near((Matrix{2, 0, 0, 3, 0, 0}).length_scale(), std::sqrt(6.0f), 1e-5f));
+  CHECK(near((Matrix{0, 1, -1, 0, 0, 0}).length_scale(), 1.0f, 1e-5f));   // a quarter turn
+  CHECK(near((Matrix{-1, 0, 0, 1, 0, 0}).length_scale(), 1.0f, 1e-5f));  // a mirror
+  CHECK(near((Matrix{0, 0, 0, 0, 0, 0}).length_scale(), 0.0f, 1e-6f));
+  CHECK(near((Matrix{std::nanf(""), 0, 0, 1, 0, 0}).length_scale(), 0.0f, 1e-6f));
+  CHECK(near((Matrix{std::numeric_limits<float>::infinity(), 0, 0, 1, 0, 0}).length_scale(),
+             0.0f, 1e-6f));
+}
+
+TEST(matrix_of_copies_a_glyph_placement_into_a_matrix) {
+  const ofd::render::GlyphPlacement placement{2, 3, 5, 7, 11, 13};
+  const Matrix m = ofd::render::matrix_of(placement);
+  CHECK(near(m.a, 2.0f, 1e-6f));
+  CHECK(near(m.b, 3.0f, 1e-6f));
+  CHECK(near(m.c, 5.0f, 1e-6f));
+  CHECK(near(m.d, 7.0f, 1e-6f));
+  CHECK(near(m.e, 11.0f, 1e-6f));
+  CHECK(near(m.f, 13.0f, 1e-6f));
+}
+
+TEST(dash_is_usable_refuses_a_pattern_no_rasteriser_can_lay_down) {
+  CHECK(ofd::render::dash_is_usable(std::vector<float>{}));
+  CHECK(ofd::render::dash_is_usable(std::vector<float>{4.0f, 2.0f}));
+  CHECK(!ofd::render::dash_is_usable(std::vector<float>{4.0f, 0.0f}));
+  CHECK(!ofd::render::dash_is_usable(std::vector<float>{-1.0f}));
+  CHECK(!ofd::render::dash_is_usable(std::vector<float>{std::nanf("")}));
+  CHECK(!ofd::render::dash_is_usable(
+      std::vector<float>{std::numeric_limits<float>::infinity()}));
 }

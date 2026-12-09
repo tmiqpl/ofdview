@@ -721,20 +721,11 @@ const Typeface* GdiPlusFontLibrary::match(const FontRequest& request) {
   if (const EmbeddedFont* const embedded_file = embedded_named(request.family)) {
     return wrap(embedded_file, embedded_file->resolved, style);
   }
-  // The installed family the document named, then the one that stands in for the style its name
-  // declares, then the shape 表 44's `FixedWidth`/`Serif` describe.
-  if (const Typeface* const face = installed_face(widen(request.family), style)) {
-    return face;
-  }
-  const std::string stand_in = ofd::render::style_stand_in(request.family);
-  if (!stand_in.empty()) {
-    if (const Typeface* const face = installed_face(widen(stand_in), style)) {
-      return face;
-    }
-  }
-  for (const std::string& substitute :
-       ofd::render::style_substitutes(request.fixed_width, request.serif)) {
-    if (const Typeface* const face = installed_face(widen(substitute), style)) {
+  // The installed families in the order they are tried: the one the document named, the one that
+  // stands in for the style its name declares, then the shape 表 44's `FixedWidth`/`Serif` describe.
+  for (const std::string& candidate :
+       ofd::render::style_candidates(request.family, request.fixed_width, request.serif)) {
+    if (const Typeface* const face = installed_face(widen(candidate), style)) {
       return face;
     }
   }
@@ -746,18 +737,12 @@ const Typeface* GdiPlusFontLibrary::match(const FontRequest& request) {
 const Typeface* GdiPlusFontLibrary::fallback_for(std::uint32_t codepoint,
                                                  const FontRequest& request) {
   const int style = style_of(request);
-  // The chain the old store walked per run, walked now per character: the document's own family,
-  // the stand-in its name declares, the shape its resource asks for, and then the fixed list that
-  // ends where something always answers.
+  // The chain the old store walked per run, walked now per character: the candidates the style and
+  // shape name, and then the fixed list that ends where something always answers.
   std::vector<std::wstring> candidates;
-  candidates.push_back(widen(request.family));
-  const std::string stand_in = ofd::render::style_stand_in(request.family);
-  if (!stand_in.empty()) {
-    candidates.push_back(widen(stand_in));
-  }
-  for (const std::string& substitute :
-       ofd::render::style_substitutes(request.fixed_width, request.serif)) {
-    candidates.push_back(widen(substitute));
+  for (const std::string& candidate :
+       ofd::render::style_candidates(request.family, request.fixed_width, request.serif)) {
+    candidates.push_back(widen(candidate));
   }
   for (const wchar_t* fallback : kFallbackFamilies) {
     candidates.emplace_back(fallback);

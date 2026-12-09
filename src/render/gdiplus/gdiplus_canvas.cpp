@@ -31,11 +31,6 @@ Gdiplus::Matrix to_gdi(const Matrix& matrix) noexcept {
   return Gdiplus::Matrix(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
 }
 
-// A glyph's place in the seam's terms, as the Matrix every other transform is composed in.
-Matrix matrix_of(const GlyphPlacement& placement) noexcept {
-  return Matrix{placement.a, placement.b, placement.c, placement.d, placement.e, placement.f};
-}
-
 // The quality settings every surface this canvas draws on is given: one DIP is one pixel, so the
 // page's matrix is what scales it, and a page reads back the same whatever the monitor or the file
 // says. The text hint is grayscale antialiasing for the same reason: a glyph's coverage must not
@@ -104,17 +99,6 @@ bool build_path(const Path& path, Gdiplus::GraphicsPath* out) {
     }
   }
   return out->GetLastStatus() == Gdiplus::Ok;
-}
-
-// A dash pattern GDI+ accepts: it refuses zero, negative and non-finite lengths, and a damaged
-// document can write any of them. An unusable pattern leaves the stroke solid.
-bool dash_is_usable(const std::vector<float>& dash) {
-  for (const float length : dash) {
-    if (!std::isfinite(length) || length <= 0.0f) {
-      return false;
-    }
-  }
-  return true;
 }
 
 // One dash offset in the unit a rasteriser measures it in -- multiples of the stroke width --
@@ -408,19 +392,17 @@ bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
     return false;
   }
   // The path is in page DIP and the page's matrix is what carries it to pixels: its scale is how
-  // many device pixels one page DIP is, and the ramp is sampled at that.
-  const float device_per_dip =
-      std::isfinite(matrix_.determinant()) ? std::sqrt(std::fabs(matrix_.determinant())) : 0.0f;
+  // many device pixels one page DIP is, and the ramp -- written in page DIP itself -- is sampled at
+  // that.
+  const float device_per_dip = matrix_.length_scale();
   if (!(device_per_dip > 0.0f)) {
     return false;
   }
-  // The samples are page DIP already, so the identity carries them to the page.
-  const float to_page[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
   const RampBounds bounds{extent.X, extent.Y, extent.Width, extent.Height};
   int width = 0;
   int height = 0;
   std::vector<std::uint32_t> pixels;
-  if (!rasterise_ramp(ramp, bounds, to_page, device_per_dip, width, height, pixels)) {
+  if (!rasterise_ramp(ramp, bounds, device_per_dip, width, height, pixels)) {
     return false;
   }
   Gdiplus::Bitmap bitmap(width, height, PixelFormat32bppPARGB);

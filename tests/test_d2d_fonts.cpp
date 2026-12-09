@@ -577,6 +577,29 @@ TEST(font_style_stand_in_reads_the_style_a_name_declares) {
   CHECK_EQ(ofd::render::style_stand_in(""), std::string());
 }
 
+TEST(style_candidates_names_the_family_then_the_stand_in_then_the_shape) {
+  using ofd::render::style_candidates;
+  CHECK(style_candidates("", false, false).empty());
+
+  const std::vector<std::string> song =
+      style_candidates("\xE5\xAE\x8B\xE4\xBD\x93", false, false);  // 宋体
+  REQUIRE(song.size() == 2);
+  CHECK_EQ(song[0], std::string("\xE5\xAE\x8B\xE4\xBD\x93"));
+  CHECK_EQ(song[1], std::string("SimSun"));
+
+  // Fixed width wins over serif.
+  const std::vector<std::string> fixed = style_candidates("Arial", true, true);
+  REQUIRE(fixed.size() == 4);
+  CHECK_EQ(fixed[0], std::string("Arial"));
+  CHECK_EQ(fixed[1], std::string("Consolas"));
+  CHECK_EQ(fixed[2], std::string("Courier New"));
+  CHECK_EQ(fixed[3], std::string("Lucida Console"));
+
+  // A substitute that names the family itself is not repeated.
+  CHECK(style_candidates("Consolas", true, false) ==
+        (std::vector<std::string>{"Consolas", "Courier New", "Lucida Console"}));
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_prefers_the_style_a_missing_name_declares) {
   // "方正小标宋体" is not installed on a stock Windows; the run has to come out in a Song face
   // rather than whichever sans the system chain happens to open with.

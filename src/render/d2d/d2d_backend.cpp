@@ -1,14 +1,12 @@
 #include "render/d2d/d2d_backend.hpp"
+#include "render/d2d/d2d_support.hpp"
 
 #include <d2d1.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
-#include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <exception>
 #include <utility>
 
@@ -22,23 +20,6 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// What a window without a usable DPI is measured at, and the DPI every render target works in:
-// the control scales DPI itself -- every page is asked for at zoom times dpi / 96 -- so one DIP on
-// a target is one pixel, whatever the monitor says.
-constexpr unsigned kBaseDpi = 96;
-
-[[noreturn]] void throw_hresult(const char* what, HRESULT hr) {
-  char code[16];
-  std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr));
-  throw RenderError(std::string(what) + " failed (HRESULT " + code + ')');
-}
-
-void check(HRESULT hr, const char* what) {
-  if (FAILED(hr)) {
-    throw_hresult(what, hr);
-  }
-}
-
 // A backend status is an HRESULT for this backend; the interface only promises the backend's own
 // code, so it is widened and narrowed here rather than spelled out at every return.
 std::int32_t status_of(HRESULT hr) noexcept { return static_cast<std::int32_t>(hr); }
@@ -48,22 +29,6 @@ std::int32_t status_of(HRESULT hr) noexcept { return static_cast<std::int32_t>(h
 // reports the first failure in it, so a failure here is a frame that did not reach the window.
 std::int32_t frame_status(HRESULT hr) noexcept {
   return SUCCEEDED(hr) ? 0 : static_cast<std::int32_t>(hr);
-}
-
-// The frame carries 0xAARRGGBB -- alpha in the top byte, then red, green and blue -- and
-// Direct2D wants the four components separately.
-D2D1_COLOR_F color_from_word(std::uint32_t word) noexcept {
-  return D2D1_COLOR_F{static_cast<float>((word >> 16) & 0xFFu) / 255.0f,
-                      static_cast<float>((word >> 8) & 0xFFu) / 255.0f,
-                      static_cast<float>(word & 0xFFu) / 255.0f,
-                      static_cast<float>((word >> 24) & 0xFFu) / 255.0f};
-}
-
-// A canvas smaller than one pixel still needs a pixel, and the pixel count is what a target
-// bitmap has to be.
-int canvas_pixels(float dip, float scale) noexcept {
-  const int pixels = static_cast<int>(std::lround(dip * scale));
-  return pixels > 0 ? pixels : 1;
 }
 
 }  // namespace
@@ -292,26 +257,12 @@ void D2dBackend::reset_document() {
   create_render_objects();
 }
 
-bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned dpi, Bitmap* out,
-                             std::string* error) {
+bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned /*dpi*/,
+                             Bitmap* out, std::string* error) {
   // Direct2D takes the pixel size straight from `scale`: the target works at 96 DPI, so `dpi` --
   // what the caller measured that scale at, which a backend rasterising in DIP would need to be
   // told -- is already folded into it.
-  static_cast<void>(dpi);
-  if (error != nullptr) {
-    error->clear();
-  }
-  if (out == nullptr) {
-    if (error != nullptr) {
-      *error = "render_page: no bitmap to fill";
-    }
-    return false;
-  }
-  *out = Bitmap{};
-  if (!(scale > 0.0f) || !std::isfinite(scale)) {
-    if (error != nullptr) {
-      *error = "render_page: scale must be positive and finite";
-    }
+  if (!prepare_page_export(scale, out, error)) {
     return false;
   }
   if (!factory_ || fonts_ == nullptr || images_ == nullptr) {
@@ -337,8 +288,8 @@ bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned
   } clear_images(images_.get());
 
   try {
-    const int width = canvas_pixels(list.width_dip, scale);
-    const int height = canvas_pixels(list.height_dip, scale);
+    const int width = page_pixels(list.width_dip, scale);
+    const int height = page_pixels(list.height_dip, scale);
 
     // The page is rasterised into a WIC bitmap: software rendering, no graphics device, and the
     // pixels are readable by the CPU without a second copy through a staging bitmap.
@@ -383,19 +334,9 @@ bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned
     check(lock->GetDataPointer(&available, &data), "IWICBitmapLock::GetDataPointer");
     // The bitmap's stride need not be the tightly packed row the export hands its caller, so the
     // rows are copied one at a time.
-    const std::size_t row_bytes = static_cast<std::size_t>(width) * 4;
-    if (data == nullptr || stride < row_bytes) {
+    if (!copy_bitmap_rows(data, stride, width, height, out)) {
       throw RenderError("the locked bitmap has a stride smaller than its width");
     }
-    out->pixels.resize(row_bytes * static_cast<std::size_t>(height));
-    for (int row = 0; row < height; ++row) {
-      std::memcpy(out->pixels.data() + static_cast<std::size_t>(row) * row_bytes,
-                  data + static_cast<std::size_t>(row) * stride, row_bytes);
-    }
-
-    out->width = width;
-    out->height = height;
-    out->stride = static_cast<int>(row_bytes);
     return true;
   } catch (const std::exception& failure) {
     *out = Bitmap{};

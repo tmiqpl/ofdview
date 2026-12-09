@@ -10,6 +10,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -1707,4 +1708,108 @@ TEST(view_semantics_hold_on_gdiplus) {
   CHECK_EQ(static_cast<int>(bitmap.stride), static_cast<int>(bitmap.width) * 4);
   CHECK_EQ(static_cast<int>(bitmap.dpi), 192);
   ofd_view_free_bitmap(&bitmap);
+}
+
+// ---------------------------------------------------------------------------------------------
+// What both backends share. The base DPI, the pixel size a page is exported at, the argument check
+// render_page() opens with, and the row copy that packs a decoded surface into a Bitmap are the
+// same on either side, so they are asked of the seam rather than of a backend.
+// ---------------------------------------------------------------------------------------------
+
+TEST(page_pixels_never_answers_a_page_of_no_pixels) {
+  CHECK_EQ(ofd::render::page_pixels(100.0f, 1.0f), 100);
+  CHECK_EQ(ofd::render::page_pixels(100.0f, 2.0f), 200);
+  CHECK_EQ(ofd::render::page_pixels(0.0f, 1.0f), 1);
+  CHECK_EQ(ofd::render::page_pixels(100.0f, 0.0f), 1);
+  CHECK_EQ(ofd::render::page_pixels(0.4f, 1.0f), 1);   // rounds to 0, and a page needs a pixel
+  CHECK_EQ(ofd::render::page_pixels(2.5f, 1.0f), 3);   // lround rounds half away from zero
+}
+
+TEST(page_pixels_answers_a_pixel_for_a_measure_it_cannot_round) {
+  // lround is undefined for a value that is not finite, so the answer must not be whatever the
+  // conversion happens to leave behind: a page nobody can measure is still a page of one pixel.
+  CHECK_EQ(ofd::render::page_pixels(std::nanf(""), 1.0f), 1);
+  CHECK_EQ(ofd::render::page_pixels(1.0f, std::numeric_limits<float>::infinity()), 1);
+  CHECK_EQ(ofd::render::page_pixels(1.0e30f, 1.0e30f), 1);
+  // That product is infinite; this one is finite and still no page, so the guard has to cover a
+  // value lround can take but an int cannot hold.
+  CHECK_EQ(ofd::render::page_pixels(1.0e30f, 2.0f), 1);
+}
+
+TEST(prepare_page_export_checks_the_request_both_backends_share) {
+  Bitmap out;
+  out.width = 7;
+  std::string error = "stale";
+  CHECK(ofd::render::prepare_page_export(1.0f, &out, &error));
+  CHECK_EQ(out.width, 0);
+  CHECK(error.empty());
+
+  out.width = 7;
+  error = "stale";
+  CHECK(!ofd::render::prepare_page_export(0.0f, &out, &error));
+  CHECK_EQ(error, std::string("render_page: scale must be positive and finite"));
+  CHECK_EQ(out.width, 0);
+
+  out.width = 7;
+  error.clear();
+  CHECK(!ofd::render::prepare_page_export(std::nanf(""), &out, &error));
+  CHECK_EQ(error, std::string("render_page: scale must be positive and finite"));
+
+  CHECK(!ofd::render::prepare_page_export(1.0f, nullptr, nullptr));
+}
+
+TEST(prepare_page_export_refuses_a_scale_that_is_not_finite) {
+  // An infinite scale is refused with the message the NaN case carries, and the bitmap is zeroed
+  // the way every other refused export leaves it.
+  Bitmap out;
+  out.width = 7;
+  std::string error;
+  CHECK(!ofd::render::prepare_page_export(std::numeric_limits<float>::infinity(), &out, &error));
+  CHECK_EQ(error, std::string("render_page: scale must be positive and finite"));
+  CHECK_EQ(out.width, 0);
+}
+
+TEST(copy_bitmap_rows_packs_rows_into_a_bitmap) {
+  // Two rows of two BGRA pixels, with four bytes of padding after each row.
+  const std::uint8_t source[] = {
+      1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0,
+      9, 10, 11, 12, 13, 14, 15, 16, 0, 0, 0, 0,
+  };
+  Bitmap out;
+  REQUIRE(ofd::render::copy_bitmap_rows(source, 12, 2, 2, &out));
+  CHECK_EQ(out.width, 2);
+  CHECK_EQ(out.height, 2);
+  CHECK_EQ(out.stride, 8);
+  REQUIRE(out.pixels.size() == 16u);
+  CHECK_EQ(out.pixels[0], 1);
+  CHECK_EQ(out.pixels[8], 9);  // the second row starts at its own row, not after the padding
+
+  Bitmap failed;
+  CHECK(!ofd::render::copy_bitmap_rows(source, 4, 2, 2, &failed));  // stride shorter than a row
+  CHECK(failed.pixels.empty());
+}
+
+TEST(copy_bitmap_rows_needs_a_bitmap_to_fill) {
+  const std::uint8_t source[] = {1, 2, 3, 4, 5, 6, 7, 8};
+  CHECK(!ofd::render::copy_bitmap_rows(source, 8, 2, 1, nullptr));
+}
+
+TEST(copy_bitmap_rows_refuses_a_negative_stride) {
+  // A surface whose rows run backwards cannot be walked row by row from its first pixel, and the
+  // bitmap it was to fill is left empty rather than holding what a walk past its start read.
+  const std::uint8_t source[] = {1, 2, 3, 4, 5, 6, 7, 8};
+  Bitmap out;
+  out.width = 7;
+  CHECK(!ofd::render::copy_bitmap_rows(source, -8, 2, 1, &out));
+  CHECK(out.pixels.empty());
+  CHECK_EQ(out.width, 0);
+}
+
+TEST(the_export_error_messages_are_the_ones_the_backends_answer) {
+  Bitmap out;
+  std::string error;
+  CHECK(!ofd::render::prepare_page_export(1.0f, nullptr, &error));
+  CHECK_EQ(error, std::string("render_page: no bitmap to fill"));
+  CHECK(!ofd::render::copy_bitmap_rows(nullptr, 8, 2, 2, &out));
+  CHECK(out.pixels.empty());
 }

@@ -13,12 +13,10 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <list>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -35,6 +33,7 @@
 
 #include <gdiplus.h>
 
+#include "render/image_store.hpp"
 #include "render/images.hpp"
 
 namespace ofd::render {
@@ -65,11 +64,9 @@ class GdiPlusImage final : public Image {
   std::string key_;
 };
 
-// The pictures one GDI+ device has decoded. Like the font library it outlives a frame and a rebuilt
-// surface, and is reset between documents. The entry the preceding decode answered is held until
-// the next one, so a mask can be decoded after the picture it cuts without the budget taking that
-// picture away.
-class GdiPlusImages final : public Images {
+// The pictures one GDI+ device has decoded, kept by the shared cache policy (render/image_store.hpp).
+// Like the font library it outlives a frame and a rebuilt surface, and is reset between documents.
+class GdiPlusImages final : public Images, public ImageStore<GdiPlusImage> {
  public:
   // `budget_bytes` is a soft cap on the decoded pictures kept resident, counted as four bytes per
   // decoded pixel. GDI+ must already be running, which the backend that owns the store sees to.
@@ -83,32 +80,11 @@ class GdiPlusImages final : public Images {
   const Image* masked(const Image& base, const Image& mask) override;
   void reset() override;
 
-  // Decoded bytes currently resident. The picture just handed out is included even when it alone
-  // exceeds the budget: the cap is soft, and a picture that does not fit is still a picture the
-  // caller asked for.
-  std::size_t used_bytes() const noexcept { return used_bytes_; }
-
  private:
-  struct Entry {
-    std::unique_ptr<GdiPlusImage> picture;
-    std::list<std::string>::iterator order;  // this entry's place in lru_, newest first
-  };
-
   // The picture `encoded` holds, or null when it is not one GDI+ can read. `key_near_white` asks
   // for a seal impression's paper to be dropped as the pixels are read.
   std::unique_ptr<Gdiplus::Image> decode_picture(std::span<const std::byte> encoded,
                                                  bool key_near_white) const;
-  // The entry `key` names, remembered with `picture`; null when the picture is unusable.
-  const GdiPlusImage* remember(std::string key, std::unique_ptr<Gdiplus::Image> picture);
-  void evict_oldest();
-
-  std::size_t budget_bytes_;
-  std::size_t used_bytes_{0};
-  std::list<std::string> lru_;
-  std::unordered_map<std::string, Entry> entries_;
-  // The key the preceding decode answered, held so the next decode cannot evict it: the translator
-  // decodes a picture, then its mask, and only then asks for the cut. Empty when nothing is held.
-  std::string pinned_key_;
 };
 
 }  // namespace ofd::render

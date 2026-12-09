@@ -278,3 +278,31 @@ TEST_REQUIRES_BACKEND(Direct2D, a_gradient_shader_paints_between_its_stops) {
   CHECK(grey_of(bitmap, 5, 60) < 32);
   CHECK(grey_of(bitmap, 195, 60) > 224);
 }
+
+TEST_REQUIRES_BACKEND(Direct2D, a_software_ramp_lays_its_colour_down_at_its_alpha) {
+  // A focal (eccentric) radial ramp is the one both backends compute in software. Every stop here is
+  // the same half-transparent colour, so whatever the sampler answers the pixel must be that colour
+  // at 0x80 over white. 0x80C86432 is A=128, R=200, G=100, B=50: at half alpha over white the blue
+  // channel is 50*0.502 + 127 = 152. An unmultiplied upload -- which Direct2D reads as already
+  // premultiplied -- lays the plain colour down and answers 50 + 127 = 177.
+  Shader ramp;
+  ramp.kind = Shader::Kind::Radial;
+  ramp.x0 = 40.0f;
+  ramp.y0 = 60.0f;
+  ramp.x1 = 100.0f;
+  ramp.y1 = 60.0f;
+  ramp.r0 = 10.0f;
+  ramp.r1 = 40.0f;
+  ramp.stops.push_back(ofd::render::GradientStop{0.0f, 0x80C86432u});
+  ramp.stops.push_back(ofd::render::GradientStop{1.0f, 0x80C86432u});
+  Paint fill;
+  fill.shader = ramp;
+  const ofd::test::Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.draw_path(rect_path(30, 30, 130, 90), &fill, nullptr);
+  });
+  const std::uint8_t* const pixel = bitmap.at(80, 60);
+  REQUIRE(pixel != nullptr);
+  CHECK(close_to(pixel[0], 152, 2));  // blue
+  CHECK(close_to(pixel[1], 177, 2));  // green
+  CHECK(close_to(pixel[2], 227, 2));  // red
+}

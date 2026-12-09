@@ -1,5 +1,4 @@
-#ifndef OFDVIEW_RENDER_GRADIENT_RASTER_HPP
-#define OFDVIEW_RENDER_GRADIENT_RASTER_HPP
+#pragma once
 
 // Computing a radial ramp's colour in software, for the rasteriser that cannot ask for one.
 //
@@ -46,14 +45,12 @@ struct RampBounds {
   float height{0};
 };
 
-// Fills `pixels` with `ramp` as it appears over `bounds`, sampled at `scale` pixels per unit: every
-// sample is carried back to the page by `to_page` (the same a b c d e f a Matrix has) and asked for
-// its colour there. 0xAARRGGBB, one per sample, premultiplied by the caller where its rasteriser
-// wants it. `width` and `height` are the raster's own size, at most `kMaxSideRamp`.
+// Fills `pixels` with `ramp` as it appears over `bounds`, sampled at `scale` pixels per unit: a
+// sample is page DIP because the ramp's geometry is page DIP, so it is asked for its colour where it
+// falls. 0xAARRGGBB, one per sample, premultiplied by the caller where its rasteriser wants it.
+// `width` and `height` are the raster's own size, at most `kMaxSideRamp`.
 constexpr int kMaxSideRamp = 2048;
-bool rasterise_ramp(const Shader& ramp, const RampBounds& bounds, const float to_page[6],
-                    float scale, int& width, int& height, std::vector<std::uint32_t>& pixels);
+bool rasterise_ramp(const Shader& ramp, const RampBounds& bounds, float scale, int& width,
+                    int& height, std::vector<std::uint32_t>& pixels);
 
 }  // namespace ofd::render
-
-#endif  // OFDVIEW_RENDER_GRADIENT_RASTER_HPP

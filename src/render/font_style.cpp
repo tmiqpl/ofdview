@@ -53,4 +53,25 @@ std::vector<std::string> style_substitutes(bool fixed_width, bool serif) {
   return {};
 }
 
+std::vector<std::string> style_candidates(std::string_view requested, bool fixed_width,
+                                          bool serif) {
+  std::vector<std::string> candidates;
+  const auto append = [&candidates](const std::string& name) {
+    if (name.empty() ||
+        std::any_of(candidates.begin(), candidates.end(),
+                    [&name](const std::string& candidate) {
+                      return candidate == name;
+                    })) {
+      return;
+    }
+    candidates.push_back(name);
+  };
+  append(std::string(requested));
+  append(style_stand_in(requested));
+  for (const std::string& substitute : style_substitutes(fixed_width, serif)) {
+    append(substitute);
+  }
+  return candidates;
+}
+
 }  // namespace ofd::render

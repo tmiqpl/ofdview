@@ -1,6 +1,8 @@
 #include "render/d2d/d2d_images.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -11,26 +13,6 @@ namespace ofd::render {
 namespace {
 
 using Microsoft::WRL::ComPtr;
-
-// How near white a pixel has to be before a seal impression's paper is keyed out. A scanned paper
-// is not exactly 255 after JPEG compression, and a colour the eye reads as paper is well above
-// this; a stamp's own pale ink is below it.
-constexpr unsigned kPaperThreshold = 245u;
-
-// The cache key: two decodes of the same file -- keyed and not, cut out by one mask or another --
-// are two different pictures, so they cannot share an entry. A mask is part of the key because the
-// same picture under two masks is two pictures, and the cost is the picture's, not the mask's.
-std::string cache_key(std::string_view resource_id, bool key_near_white, std::string_view mask_key) {
-  std::string key(resource_id);
-  if (key_near_white) {
-    key.push_back('\x01');
-  }
-  if (!mask_key.empty()) {
-    key.push_back('\x02');
-    key.append(mask_key);
-  }
-  return key;
-}
 
 // Whether the picture stores transparency of its own. A file that does says which pixels are paper
 // and must be drawn as stored -- redrawing it to key its white would round every edge -- so keying
@@ -71,7 +53,7 @@ WICRect whole_of(UINT width, UINT height) noexcept {
 }  // namespace
 
 D2dImages::D2dImages(D2dFactory& factory, std::size_t budget_bytes)
-    : factory_(factory), budget_bytes_(budget_bytes) {}
+    : ImageStore<D2dImage>(budget_bytes), factory_(factory) {}
 
 D2dImage::D2dImage(ComPtr<IWICBitmap> pixels, int width, int height, std::size_t bytes,
                    std::string key)
@@ -102,21 +84,29 @@ void D2dImage::drop_bitmap() const noexcept {
 
 const Image* D2dImages::decode(std::string_view id, std::span<const std::byte> bytes,
                                DecodeOptions options) {
-  const std::string key = cache_key(id, options.key_near_white, {});
-  const auto found = entries_.find(key);
-  if (found != entries_.end()) {
-    // A hit is the whole point of the cache: the file is not looked at, and the picture becomes the
-    // newest so the next eviction takes something else.
-    lru_.splice(lru_.begin(), lru_, found->second.order);
-    pinned_key_ = key;
-    return found->second.picture.get();
+  const std::string key = image_cache_key(id, options.key_near_white, {});
+  if (const D2dImage* const resident = find(key); resident != nullptr) {
+    // A hit is the whole point of the cache: the file is not looked at.
+    return resident;
   }
   // Nothing to decode: the layout pass could not read the file the document names, and the page
   // draws around the hole. It is not cached, because a later load may ship the file.
   if (bytes.empty()) {
     return nullptr;
   }
-  return remember(key, decode_pixels(bytes, options.key_near_white));
+  ComPtr<IWICBitmap> pixels = decode_pixels(bytes, options.key_near_white);
+  if (pixels == nullptr) {
+    return nullptr;
+  }
+  UINT width = 0;
+  UINT height = 0;
+  if (FAILED(pixels->GetSize(&width, &height))) {
+    return nullptr;
+  }
+  const std::size_t decoded =
+      static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u;
+  return add(key, std::make_unique<D2dImage>(std::move(pixels), static_cast<int>(width),
+                                             static_cast<int>(height), decoded, key));
 }
 
 const Image* D2dImages::masked(const Image& base, const Image& mask) {
@@ -127,11 +117,9 @@ const Image* D2dImages::masked(const Image& base, const Image& mask) {
     // A picture this sink did not decode is one it cannot cut, and the caller draws `base` whole.
     return nullptr;
   }
-  const std::string key = cache_key(picture->key(), false, cut_by->key());
-  if (const auto found = entries_.find(key); found != entries_.end()) {
-    lru_.splice(lru_.begin(), lru_, found->second.order);
-    pinned_key_ = key;
-    return found->second.picture.get();
+  const std::string key = image_cache_key(picture->key(), false, cut_by->key());
+  if (const D2dImage* const resident = find(key); resident != nullptr) {
+    return resident;
   }
 
   // The cut is a picture of its own: the base's pixels are copied, so the mask never touches the
@@ -190,48 +178,10 @@ const Image* D2dImages::masked(const Image& base, const Image& mask) {
     return nullptr;
   }
   mask_lock.Reset();
-  return remember(key, pixels);
-}
-
-const D2dImage* D2dImages::remember(std::string key, ComPtr<IWICBitmap> pixels) {
-  if (pixels == nullptr) {
-    return nullptr;
-  }
-  UINT width = 0;
-  UINT height = 0;
-  if (FAILED(pixels->GetSize(&width, &height))) {
-    return nullptr;
-  }
-  const std::size_t bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u;
-  lru_.push_front(key);
-  Entry& entry = entries_[lru_.front()];
-  entry.picture = std::make_unique<D2dImage>(std::move(pixels), static_cast<int>(width),
-                                             static_cast<int>(height), bytes, lru_.front());
-  entry.order = lru_.begin();
-  used_bytes_ += bytes;
-
-  // The cap is soft. The picture just decoded is already answered below, so it is never the one
-  // evicted; only the older entries go, oldest first, until what is left fits. The entry the
-  // preceding decode answered stays too: the translator decodes a picture and then its mask before
-  // asking for the cut, and the base picture must still be there when it does.
-  while (used_bytes_ > budget_bytes_ && entries_.size() > 1) {
-    if (!pinned_key_.empty() && lru_.back() == pinned_key_) {
-      break;
-    }
-    evict_oldest();
-  }
-  pinned_key_ = key;
-  return entries_.find(lru_.front())->second.picture.get();
-}
-
-void D2dImages::evict_oldest() {
-  const auto oldest = entries_.find(lru_.back());
-  if (oldest == entries_.end()) {
-    return;
-  }
-  used_bytes_ -= oldest->second.picture->bytes();
-  entries_.erase(oldest);
-  lru_.pop_back();
+  const std::size_t decoded =
+      static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u;
+  return add(key, std::make_unique<D2dImage>(std::move(pixels), static_cast<int>(width),
+                                             static_cast<int>(height), decoded, key));
 }
 
 void D2dImages::set_target(ID2D1RenderTarget* target) {
@@ -247,26 +197,19 @@ void D2dImages::clear_target() noexcept {
 }
 
 void D2dImages::reset() {
-  entries_.clear();
-  lru_.clear();
-  used_bytes_ = 0;
+  ImageStore<D2dImage>::reset();
   current_target_ = nullptr;
-  pinned_key_.clear();
 }
 
 void D2dImages::drop_bitmaps() noexcept {
   // The pixels stay: they are the expensive part, and the next target draws from them.
-  for (auto& [key, entry] : entries_) {
-    entry.picture->drop_bitmap();
-  }
+  for_each_picture([](const D2dImage& picture) { picture.drop_bitmap(); });
 }
 
 ComPtr<IWICBitmap> D2dImages::decode_pixels(std::span<const std::byte> encoded,
                                             bool key_near_white) {
   ComPtr<IWICBitmap> pixels;
-  // IWICStream::InitializeFromMemory takes the length as a DWORD.
-  constexpr std::size_t kMaxStreamBytes = 0xFFFFFFFFu;
-  if (encoded.empty() || encoded.size() > kMaxStreamBytes) {
+  if (encoded.empty() || encoded.size() > kMaxEncodedBytes) {
     return pixels;
   }
 
@@ -353,9 +296,9 @@ ComPtr<IWICBitmap> D2dImages::decode_pixels(std::span<const std::byte> encoded,
       BYTE* const pixels_in_row = data + static_cast<std::size_t>(row) * stride;
       for (std::size_t at = 0; at + 4 <= row_bytes; at += 4) {
         BYTE* const pixel = pixels_in_row + at;
-        const unsigned red = pixel[2];
-        const unsigned green = pixel[1];
-        const unsigned blue = pixel[0];
+        const std::uint8_t red = pixel[2];
+        const std::uint8_t green = pixel[1];
+        const std::uint8_t blue = pixel[0];
         if (red >= kPaperThreshold && green >= kPaperThreshold && blue >= kPaperThreshold) {
           pixel[0] = 0;
           pixel[1] = 0;

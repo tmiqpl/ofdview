@@ -75,8 +75,8 @@ bool needs_software_ramp(const Shader& ramp) noexcept {
          static_cast<double>(ramp.r1);
 }
 
-bool rasterise_ramp(const Shader& ramp, const RampBounds& bounds, const float to_page[6],
-                    float scale, int& width, int& height, std::vector<std::uint32_t>& pixels) {
+bool rasterise_ramp(const Shader& ramp, const RampBounds& bounds, float scale, int& width,
+                    int& height, std::vector<std::uint32_t>& pixels) {
   width = 0;
   height = 0;
   pixels.clear();
@@ -94,14 +94,14 @@ bool rasterise_ramp(const Shader& ramp, const RampBounds& bounds, const float to
   const int columns = std::clamp(static_cast<int>(std::ceil(bounds.width * usable)), 1, kMaxSideRamp);
   const int rows = std::clamp(static_cast<int>(std::ceil(bounds.height * usable)), 1, kMaxSideRamp);
   pixels.resize(static_cast<std::size_t>(columns) * static_cast<std::size_t>(rows));
+  // The ramp's geometry is page DIP, so a sample is already in the space the shader is written in.
   for (int row = 0; row < rows; ++row) {
     for (int column = 0; column < columns; ++column) {
-      const float object_x = bounds.x + (static_cast<float>(column) + 0.5f) / usable;
-      const float object_y = bounds.y + (static_cast<float>(row) + 0.5f) / usable;
-      const float page_x = to_page[0] * object_x + to_page[2] * object_y + to_page[4];
-      const float page_y = to_page[1] * object_x + to_page[3] * object_y + to_page[5];
+      const float sample_x = bounds.x + (static_cast<float>(column) + 0.5f) / usable;
+      const float sample_y = bounds.y + (static_cast<float>(row) + 0.5f) / usable;
       pixels[static_cast<std::size_t>(row) * static_cast<std::size_t>(columns) +
-             static_cast<std::size_t>(column)] = ramp_colour(ramp, radial_position(ramp, page_x, page_y));
+             static_cast<std::size_t>(column)] =
+          ramp_colour(ramp, radial_position(ramp, sample_x, sample_y));
     }
   }
   width = columns;

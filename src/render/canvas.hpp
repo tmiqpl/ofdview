@@ -47,6 +47,12 @@ struct Matrix {
   // one, and a caller that only wants how much lengths grow asks for the magnitude.
   float determinant() const noexcept;
 
+  // How much lengths grow under this matrix: sqrt(|det|), which is the scale of a similarity and
+  // a sane answer for a skew, where no single width is right anyway. It stays positive for a
+  // mirror, whose negative determinant is a side of the area and not a length. 0 when the
+  // determinant is not a finite number, which is a matrix with no length scale at all.
+  float length_scale() const noexcept;
+
   // (x, y) through this matrix, written to the two references.
   void transform_point(float x, float y, float& out_x, float& out_y) const noexcept;
 };
@@ -62,6 +68,10 @@ struct GlyphPlacement {
   float e{0};
   float f{0};
 };
+
+// A placement as the Matrix it already is: the same six numbers in the same order, so a backend
+// composes it with its own transforms without translating anything.
+Matrix matrix_of(const GlyphPlacement& placement) noexcept;
 
 // An axis-aligned rectangle in the space the call is made in: the destination an image is drawn
 // into. `w` and `h` are width and height, which is how the display list writes a box too.
@@ -122,6 +132,10 @@ struct Paint {
   // GB/T 33190's default for a pen that names none (表 34).
   float miter_limit{4.234f};
 };
+
+// Whether a dash pattern is one a rasteriser can lay down: every length finite and positive. An
+// empty pattern is a solid stroke, which is usable.
+bool dash_is_usable(std::span<const float> dash) noexcept;
 
 // One outline, built segment by segment as the translator walks an item, and discarded once it has
 // been drawn. It keeps its segments rather than any rasteriser's geometry object so that each sink

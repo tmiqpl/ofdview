@@ -18,15 +18,15 @@ int sample_index(int index, int picture_size, int mask_size) noexcept {
   return sampled < mask_size ? sampled : mask_size - 1;
 }
 
-}  // namespace
-
-namespace ofd::render {
-
 // The first row's address and the step to the next one, for a stride a decoder may have written
 // negative: rows run top-down in the picture's own order either way.
 std::ptrdiff_t row_step(std::ptrdiff_t stride) noexcept {
   return stride < 0 ? -stride : stride;
 }
+
+}  // namespace
+
+namespace ofd::render {
 
 bool apply_binary_mask(const PixelView& picture, const MaskView& mask) noexcept {
   if (picture.pixels == nullptr || mask.pixels == nullptr || picture.width <= 0 ||
