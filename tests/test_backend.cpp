@@ -492,6 +492,44 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_attach_with_empty_client_is_not_a_failur
   CHECK(backend.has_surface_for_testing());
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, backend_begin_frame_rebuilds_a_surface_of_another_size) {
+  // The control resizes on WM_SIZE, but begin_frame is the call that owns the frame's surface, and
+  // a surface at the old size presents a clipped picture as a success. Each frame is asked for at
+  // the size it will present.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  D2dBackend backend;
+  REQUIRE(backend.attach(host.get(), 320, 240, 96));
+
+  const DisplayList list = ink_page();
+  PagePlacement placement;
+  const Frame frame = one_page_frame(list, &placement);
+  CHECK_EQ(paint_frame(backend, frame, 320, 240), S_OK);
+  REQUIRE(backend.target_for_testing() != nullptr);
+  CHECK_EQ(backend.target_for_testing()->GetPixelSize().width, 320u);
+
+  // A frame that grows, asked for without resize(): the surface follows the frame.
+  CHECK_EQ(paint_frame(backend, frame, 400, 300), S_OK);
+  REQUIRE(backend.target_for_testing() != nullptr);
+  CHECK_EQ(backend.target_for_testing()->GetPixelSize().width, 400u);
+  CHECK_EQ(backend.target_for_testing()->GetPixelSize().height, 300u);
+
+  // And one that shrinks: a comparison written only as "bigger" would pass the check above.
+  CHECK_EQ(paint_frame(backend, frame, 200, 150), S_OK);
+  REQUIRE(backend.target_for_testing() != nullptr);
+  CHECK_EQ(backend.target_for_testing()->GetPixelSize().width, 200u);
+  CHECK_EQ(backend.target_for_testing()->GetPixelSize().height, 150u);
+
+  // An empty client area is not a frame, and it must not leave a smaller surface behind for the
+  // next one: a 0 x 0 client area answers null and the surface it left is still the last real one.
+  const Frame empty_host_frame{std::span<const PagePlacement>(), 0xFFFFFFFFu};
+  CHECK_EQ(paint_frame(backend, empty_host_frame, 0, 0), S_OK);
+  CHECK_EQ(paint_frame(backend, frame, 640, 480), S_OK);
+  REQUIRE(backend.target_for_testing() != nullptr);
+  CHECK_EQ(backend.target_for_testing()->GetPixelSize().width, 640u);
+  CHECK_EQ(backend.target_for_testing()->GetPixelSize().height, 480u);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The frame seam. begin_frame() answers the surface to paint through, or nothing when there is
 // nowhere to present to; end_frame() presents the frame and answers its status; and a caller that

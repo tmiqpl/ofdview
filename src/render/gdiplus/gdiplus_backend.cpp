@@ -177,7 +177,14 @@ Device* GdiPlusBackend::begin_frame(int width_px, int height_px, unsigned dpi,
   width_ = width_px;
   height_ = height_px;
   dpi_ = dpi != 0 ? dpi : kBaseDpi;
-  if (surface_ == nullptr) {
+  // The surface a frame paints into is the frame's size: one standing at another size is rebuilt
+  // rather than stretched into the new client rectangle by end_frame(). An empty buffer is a
+  // surface that was never made, so it is rebuilt too.
+  const bool wrong_size =
+      surface_ != nullptr && surface_->backbuffer != nullptr &&
+      (surface_->backbuffer->GetWidth() != static_cast<UINT>(width_) ||
+       surface_->backbuffer->GetHeight() != static_cast<UINT>(height_));
+  if (surface_ == nullptr || wrong_size) {
     // A surface GDI+ would not make on the way in is tried again here, the way any other failed
     // build is: a failed frame, never a blank one presented as success.
     rebuild_surface();

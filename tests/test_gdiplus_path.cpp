@@ -263,6 +263,33 @@ TEST(gdiplus_paint_scales_the_page_by_the_window_dpi) {
   CHECK(pixel_is(surface_at(surface, 30, 14), 0, 255, 0));
 }
 
+TEST(gdiplus_begin_frame_rebuilds_a_surface_of_another_size) {
+  // The same contract on the other backend: the surface a frame paints into is the frame's size,
+  // however the caller got there. GDI+ stretches the old surface into the new client rectangle at
+  // end_frame(), so a stale one is a page drawn at the wrong scale rather than a clipped one.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  DisplayList page = canvas();
+  page.items.push_back(filled_rect(0, 0, 10, 10, kRed));
+  const PagePlacement placed{&page, 0.0f, 0.0f, 1.0f};
+  const Frame frame{std::span<const PagePlacement>(&placed, 1), kGreen};
+
+  GdiPlusBackend backend;
+  REQUIRE(backend.attach(host.get(), 200, 150, 96));
+  CHECK_EQ(paint_frame(backend, frame, 200, 150, 96), 0);
+
+  CHECK_EQ(paint_frame(backend, frame, 320, 240, 96), 0);
+  ofd::render::Bitmap surface;
+  REQUIRE(backend.surface_bitmap_for_testing(&surface));
+  CHECK_EQ(surface.width, 320);
+  CHECK_EQ(surface.height, 240);
+
+  CHECK_EQ(paint_frame(backend, frame, 96, 80, 96), 0);
+  REQUIRE(backend.surface_bitmap_for_testing(&surface));
+  CHECK_EQ(surface.width, 96);
+  CHECK_EQ(surface.height, 80);
+}
+
 TEST(gdiplus_even_odd_fill_leaves_a_hole) {
   // One path with two clockwise subpaths: nonzero winds up solid, alternate leaves the middle of
   // the inner rectangle empty.
