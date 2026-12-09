@@ -21,7 +21,7 @@
 #include "ofd/package.hpp"
 #include "ofd/schema/read.hpp"
 #include "render/backend.hpp"
-#include "render/d2d_renderer.hpp"  // RenderError
+#include "render/render_error.hpp"
 #include "view/view_internal.hpp"
 
 namespace {

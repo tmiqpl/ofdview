@@ -18,14 +18,15 @@
 #include <vector>
 
 #include "ofd/display_list.hpp"
+#include "ofd/paint_page.hpp"
 #include "ofd/path_data.hpp"
 #include "ofd_fixture.hpp"
 #include "ofdview/ofdview.h"
 #include "pixel.hpp"
 #include "render/backend.hpp"
 #include "render/system_module.hpp"
-#include "render/d2d_backend.hpp"
-#include "render/font_provider.hpp"
+#include "render/d2d/d2d_backend.hpp"
+#include "render/d2d/d2d_fonts.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
 #include "test_framework.hpp"
 #include "view/view_internal.hpp"
@@ -34,18 +35,18 @@
 namespace {
 
 using ofd::DisplayList;
+using ofd::Frame;
 using ofd::GlyphRunItem;
 using ofd::ImageItem;
 using ofd::ImageRequest;
+using ofd::PagePlacement;
 using ofd::PathItem;
 using ofd::PathSeg;
 using ofd::render::Backend;
 using ofd::render::BackendKind;
 using ofd::render::Bitmap;
 using ofd::render::D2dBackend;
-using ofd::render::Frame;
 using ofd::render::GdiPlusBackend;
-using ofd::render::PagePlacement;
 using ofd::render::create;
 using ofd::render::set_backend_probe_for_testing;
 using ofd::render::set_missing_module_probe_for_testing;
@@ -114,11 +115,11 @@ struct GdiPlusRefusal {
   ~GdiPlusRefusal() { set_backend_probe_for_testing(nullptr); }
 };
 
-// The harness's font provider: the backend brings its own, so a text run compared across the two is
-// two providers drawing the same glyphs with the same DirectWrite factory type.
-ofd::render::FontProvider& harness_fonts() {
-  static ofd::render::FontProvider provider;
-  return provider;
+// The harness's font library: the backend brings its own, so a text run compared across the two is
+// two libraries drawing the same glyphs with the same DirectWrite factory type.
+ofd::render::D2dFontLibrary& harness_fonts() {
+  static ofd::render::D2dFontLibrary library;
+  return library;
 }
 
 // An axis-aligned rectangle as one closed subpath: move, three lines, close.
@@ -280,6 +281,32 @@ Frame one_page_frame(const DisplayList& list, PagePlacement* placement) {
   return Frame{std::span<const PagePlacement>(placement, 1), 0xFFFFFFFFu};
 }
 
+// One frame the way a caller makes one: begin_frame() at the client area the backend was attached
+// at, a paint_page() per placement, then end_frame() -- the same three steps the control runs. The
+// status is end_frame()'s, with a page the translator threw on reported as the generic failure a
+// canvas that threw inside a frame used to be. `dpi` is 96 in every case here, which is what the
+// attach calls in this file use.
+std::int32_t paint_frame(Backend& backend, const Frame& frame, int width_px, int height_px,
+                         unsigned dpi = 96) {
+  ofd::render::Device* const device =
+      backend.begin_frame(width_px, height_px, dpi, frame.background_bgra);
+  bool page_failed = false;
+  if (device != nullptr) {
+    for (const PagePlacement& page : frame.pages) {
+      if (page.list == nullptr) {
+        continue;
+      }
+      try {
+        ofd::paint_page(*page.list, *device, page);
+      } catch (const std::exception&) {
+        page_failed = true;
+      }
+    }
+  }
+  const std::int32_t status = backend.end_frame();
+  return page_failed && status == 0 ? E_FAIL : status;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -364,7 +391,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_then_export_then_paint_draws_the_i
   const DisplayList list = mixed_page();
   PagePlacement placement;
   const Frame frame = one_page_frame(list, &placement);
-  CHECK_EQ(backend->paint(frame), S_OK);
+  CHECK_EQ(paint_frame(*backend, frame, 200, 200), S_OK);
 
   Bitmap exported;
   REQUIRE(backend->render_page(list, 1.0f, 96, &exported, &error));
@@ -375,7 +402,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_then_export_then_paint_draws_the_i
   CHECK(inside[0] < 60);
 
   // The window paints again on bitmaps of its own, not on the exporter's.
-  CHECK_EQ(backend->paint(frame), S_OK);
+  CHECK_EQ(paint_frame(*backend, frame, 200, 200), S_OK);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_reports_size_stride_and_dpi) {
@@ -425,20 +452,20 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_attach_paint_resize_and_detach) {
   const Frame frame = one_page_frame(list, &placement);
 
   REQUIRE(backend->attach(host.get(), 320, 240, 96));
-  const std::int32_t painted = backend->paint(frame);
+  const std::int32_t painted = paint_frame(*backend, frame, 320, 240);
   CHECK_EQ(painted, S_OK);
   CHECK(!backend->lost(painted));
 
   // A resize takes the surface with it, and the frame after it presents again.
   REQUIRE(backend->resize(400, 300, 96));
-  const std::int32_t resized = backend->paint(frame);
+  const std::int32_t resized = paint_frame(*backend, frame, 400, 300);
   CHECK_EQ(resized, S_OK);
   CHECK(!backend->lost(resized));
 
   backend->detach();
   // A detached backend has no window to present to: the frame goes nowhere, which is not a
   // failure to report, and the window handle it was given is not reached for again.
-  const std::int32_t detached = backend->paint(frame);
+  const std::int32_t detached = paint_frame(*backend, frame, 400, 300);
   CHECK_EQ(detached, S_OK);
   CHECK(!backend->lost(detached));
 }
@@ -456,12 +483,119 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_attach_with_empty_client_is_not_a_failur
   PagePlacement placement;
   const DisplayList list = ink_page();
   const Frame frame = one_page_frame(list, &placement);
-  CHECK_EQ(backend.paint(frame), S_OK);
+  CHECK_EQ(paint_frame(backend, frame, 0, 0), S_OK);
   CHECK(!backend.has_surface_for_testing());  // still nothing to paint into until it is sized
 
   REQUIRE(backend.resize(320, 240, 96));
-  CHECK_EQ(backend.paint(frame), S_OK);
+  CHECK_EQ(paint_frame(backend, frame, 320, 240), S_OK);
   CHECK(backend.has_surface_for_testing());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The frame seam. begin_frame() answers the surface to paint through, or nothing when there is
+// nowhere to present to; end_frame() presents the frame and answers its status; and a caller that
+// breaks the once-per-begin rule is answered rather than left with a backend that cannot paint the
+// frame after it.
+// ---------------------------------------------------------------------------------------------
+
+TEST_REQUIRES_BACKEND(Direct2D, a_frame_needs_no_surface_and_says_so_without_failing) {
+  // A control makes its backend before it is shown, sized or given a window, so the first frame a
+  // backend is asked for is one it has nothing to present to. begin_frame() answers null -- no
+  // window is a frame with nothing to say, not a failure -- and end_frame() is still made, and
+  // answers 0, the way a frame that reached the window does. This is the interface's own promise,
+  // so both rasterisers are asked it: this case is Direct2D's, and the plain one below is GDI+'s,
+  // so the GDI+ entry -- where this case is skipped -- runs it as well.
+  D2dBackend direct2d;
+  CHECK(direct2d.begin_frame(200, 200, 96, 0xFFFFFFFFu) == nullptr);
+  CHECK_EQ(direct2d.end_frame(), 0);
+  CHECK(!direct2d.lost(0));
+}
+
+TEST(a_gdiplus_frame_needs_no_surface_and_says_so_without_failing) {
+  // The same promise, asked of the other rasteriser.
+  GdiPlusBackend gdiplus;
+  CHECK(gdiplus.begin_frame(200, 200, 96, 0xFFFFFFFFu) == nullptr);
+  CHECK_EQ(gdiplus.end_frame(), 0);
+  CHECK(!gdiplus.lost(0));
+}
+
+TEST(end_frame_reports_a_frame_that_was_drawn) {
+  // What begin_frame() hands back is the surface itself, so a page painted through it is on the
+  // buffer end_frame() presents: the status is 0, and the ink and the frame's background are both
+  // there to read. A status-only test would pass on a surface that never took the page. The GDI+
+  // surface can be read back, which is why this case is its backend's.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  GdiPlusBackend backend;
+  REQUIRE(backend.attach(host.get(), 96, 80, 96));
+
+  DisplayList page;
+  page.width_dip = 96.0f;
+  page.height_dip = 80.0f;
+  page.items.push_back(filled_rect(10.0f, 10.0f, 60.0f, 50.0f, kRed));
+  // At (20, 10) DIP and no zoom, the rectangle covers device (30, 20) to (79, 59).
+  const PagePlacement placed{&page, 20.0f, 10.0f, 1.0f};
+
+  ofd::render::Device* const device = backend.begin_frame(96, 80, 96, kGreen);
+  REQUIRE(device != nullptr);
+  static_cast<void>(ofd::paint_page(page, *device, placed));
+  CHECK_EQ(backend.end_frame(), 0);
+
+  Bitmap surface;
+  REQUIRE(backend.surface_bitmap_for_testing(&surface));
+  const std::uint8_t* const inside = pixel_at(surface, 35, 30);
+  REQUIRE(inside != nullptr);
+  CHECK(inside[2] > 200);  // the page's red
+  CHECK(inside[1] < 60);
+  // And the background the frame began with is everywhere the page put no ink.
+  const std::uint8_t* const outside = pixel_at(surface, 5, 5);
+  REQUIRE(outside != nullptr);
+  CHECK(outside[1] > 200);  // the frame's green
+  CHECK(outside[0] < 60);
+}
+
+TEST(a_frame_that_ends_twice_is_not_a_crash_and_the_second_answer_is_the_surfaces) {
+  // The contract is one end_frame() per begin_frame(). A caller that ends a second time is not
+  // following it, and the backend has to answer rather than crash: with nothing left to present
+  // the answer is 0, the surface is left as it is, and the pair after it paints as though the
+  // broken one had never been made.
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+
+  GdiPlusBackend backend;
+  REQUIRE(backend.attach(host.get(), 32, 24, 96));
+
+  DisplayList page;
+  page.width_dip = 32.0f;
+  page.height_dip = 24.0f;
+  page.items.push_back(filled_rect(4.0f, 4.0f, 20.0f, 16.0f, kBlue));
+  const PagePlacement placed{&page, 0.0f, 0.0f, 1.0f};
+
+  ofd::render::Device* device = backend.begin_frame(32, 24, 96, kGreen);
+  REQUIRE(device != nullptr);
+  static_cast<void>(ofd::paint_page(page, *device, placed));
+  REQUIRE(backend.end_frame() == 0);
+  // The second end: nothing is left to present, so there is nothing to fail.
+  CHECK_EQ(backend.end_frame(), 0);
+
+  // And the surface is not left in a state that cannot paint: the next pair is a whole frame.
+  device = backend.begin_frame(32, 24, 96, kRed);
+  REQUIRE(device != nullptr);
+  static_cast<void>(ofd::paint_page(page, *device, placed));
+  CHECK_EQ(backend.end_frame(), 0);
+
+  Bitmap surface;
+  REQUIRE(backend.surface_bitmap_for_testing(&surface));
+  // The second frame's background, not the first's: the pair after the broken one really painted.
+  const std::uint8_t* const background = pixel_at(surface, 1, 1);
+  REQUIRE(background != nullptr);
+  CHECK(background[2] > 200);  // the second frame's red
+  CHECK(background[0] < 60);
+  const std::uint8_t* const inside = pixel_at(surface, 10, 10);
+  REQUIRE(inside != nullptr);
+  CHECK(inside[0] > 200);  // the page's blue
+  CHECK(inside[2] < 60);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_lost_is_only_recreate_target) {
@@ -485,24 +619,24 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_recover_rebuilds_the_surface_and_keeps_t
   PagePlacement placement;
   const Frame frame = one_page_frame(list, &placement);
   REQUIRE(backend.attach(host.get(), 320, 240, 96));
-  CHECK_EQ(backend.paint(frame), S_OK);
+  CHECK_EQ(paint_frame(backend, frame, 320, 240), S_OK);
 
   // Held, so the allocator cannot hand the rebuilt target the same address -- otherwise "a
   // different surface" would only be a coincidence.
   Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> before_target = backend.target_for_testing();
-  ofd::render::FontProvider* const before_fonts = backend.fonts_for_testing();
+  ofd::render::D2dFontLibrary* const before_fonts = backend.fonts_for_testing();
   REQUIRE(before_target != nullptr);
   REQUIRE(before_fonts != nullptr);
 
   // recover() is what the caller does when lost() says so: the surface and the pictures made on
-  // it are built again, and the frame after it paints on the new one. The font provider is not
+  // it are built again, and the frame after it paints on the new one. The font library is not
   // part of that -- it holds no render target -- so the document's embedded fonts are not
   // registered a second time.
   backend.recover();
   REQUIRE(backend.target_for_testing() != nullptr);
   CHECK(backend.target_for_testing() != before_target.Get());
   CHECK(backend.fonts_for_testing() == before_fonts);
-  CHECK_EQ(backend.paint(frame), S_OK);
+  CHECK_EQ(paint_frame(backend, frame, 320, 240), S_OK);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_recover_drops_the_pictures_the_old_surface_made) {
@@ -517,10 +651,10 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_recover_drops_the_pictures_the_old_surfa
   PagePlacement placement;
   const Frame frame = one_page_frame(list, &placement);
   REQUIRE(backend.attach(host.get(), 200, 200, 96));
-  CHECK_EQ(backend.paint(frame), S_OK);
+  CHECK_EQ(paint_frame(backend, frame, 200, 200), S_OK);
 
   backend.recover();
-  CHECK_EQ(backend.paint(frame), S_OK);
+  CHECK_EQ(paint_frame(backend, frame, 200, 200), S_OK);
 
   // And the picture is still on the page, not merely a frame that reported success.
   Bitmap exported;
@@ -540,7 +674,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_failed_recover_leaves_nothing_to_paint_o
   PagePlacement placement;
   const Frame frame = one_page_frame(list, &placement);
   REQUIRE(backend.attach(host.get(), 320, 240, 96));
-  REQUIRE(backend.paint(frame) == S_OK);
+  REQUIRE(paint_frame(backend, frame, 320, 240) == S_OK);
 
   // A surface that cannot be made is the one thing recover() can fail at. It lasts until it is
   // cleared, so the paint after the failed recovery is the paint under test: it must report that
@@ -548,14 +682,14 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_failed_recover_leaves_nothing_to_paint_o
   backend.set_target_failure_for_testing(true);
   backend.recover();
   CHECK(backend.target_for_testing() == nullptr);
-  const std::int32_t after_failed_recover = backend.paint(frame);
+  const std::int32_t after_failed_recover = paint_frame(backend, frame, 320, 240);
   CHECK(after_failed_recover != S_OK);
   // Nothing was presented, so there is no surface to have been lost either.
   CHECK(!backend.lost(after_failed_recover));
 
   // The failure is not sticky: once the surface can be made again, a single paint builds it.
   backend.set_target_failure_for_testing(false);
-  CHECK_EQ(backend.paint(frame), S_OK);
+  CHECK_EQ(paint_frame(backend, frame, 320, 240), S_OK);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_what_a_failed_reset_left_behind) {
@@ -567,12 +701,12 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_what_a_failed_reset_left_b
   PagePlacement placement;
   const Frame frame = one_page_frame(list, &placement);
   REQUIRE(backend.attach(host.get(), 320, 240, 96));
-  REQUIRE(backend.paint(frame) == S_OK);
+  REQUIRE(paint_frame(backend, frame, 320, 240) == S_OK);
 
   // The other half-built shape: a surface with nothing drawable built beside it. reset_document()
-  // builds the font provider, the image cache and the renderer in place -- it keeps the surface --
-  // so a build that fails part-way leaves exactly that. A frame drawn on it would be blank, and it
-  // must say so rather than present the empty surface.
+  // builds the font library and the picture store in place -- it keeps the surface -- so a build
+  // that fails part-way leaves exactly that. A frame drawn on it would be blank, and it must say so
+  // rather than present the empty surface.
   backend.set_rebuild_failure_for_testing(true);
   bool threw = false;
   try {
@@ -582,12 +716,12 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_what_a_failed_reset_left_b
   }
   CHECK(threw);
 
-  const std::int32_t after_failed_reset = backend.paint(frame);
+  const std::int32_t after_failed_reset = paint_frame(backend, frame, 320, 240);
   CHECK(after_failed_reset != S_OK);
   CHECK(!backend.lost(after_failed_reset));
 
   backend.set_rebuild_failure_for_testing(false);
-  CHECK_EQ(backend.paint(frame), S_OK);
+  CHECK_EQ(paint_frame(backend, frame, 320, 240), S_OK);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_clip_an_object_to_its_own_clip) {
@@ -1030,7 +1164,7 @@ TEST(gdiplus_backend_paints_the_background) {
   const PagePlacement placement{&page, 0.0f, 0.0f, 1.0f};
   const Frame frame{std::span<const PagePlacement>(&placement, 1), kGreen};
 
-  const std::int32_t painted = backend->paint(frame);
+  const std::int32_t painted = paint_frame(*backend, frame, 64, 48);
   CHECK_EQ(painted, 0);
   CHECK(!backend->lost(painted));
 
@@ -1062,7 +1196,7 @@ TEST(gdiplus_backend_presents_an_alpha_zero_background_opaque) {
   REQUIRE(backend->attach(host.get(), 32, 24, 96));
   // 0x00123456: transparent, and a colour no default in the backend could have produced.
   const Frame transparent_frame{std::span<const PagePlacement>(), 0x00123456u};
-  CHECK_EQ(backend->paint(transparent_frame), 0);
+  CHECK_EQ(paint_frame(*backend, transparent_frame, 32, 24), 0);
 
   Bitmap surface;
   REQUIRE(gdiplus->surface_bitmap_for_testing(&surface));
@@ -1113,12 +1247,14 @@ TEST(gdiplus_backend_resizes_without_stale_pixels) {
   REQUIRE(backend->attach(host.get(), 320, 240, 96));
 
   PagePlacement placement{nullptr, 0.0f, 0.0f, 1.0f};
-  REQUIRE(backend->paint(Frame{std::span<const PagePlacement>(&placement, 1), kGreen}) == 0);
+  const Frame green_frame{std::span<const PagePlacement>(&placement, 1), kGreen};
+  REQUIRE(paint_frame(*backend, green_frame, 320, 240) == 0);
 
   // A smaller client area: if the double buffer survived the resize at its old size, the frame
   // after it would leave the part outside the new one green and only repaint the rest.
   REQUIRE(backend->resize(100, 80, 96));
-  REQUIRE(backend->paint(Frame{std::span<const PagePlacement>(&placement, 1), kRed}) == 0);
+  const Frame red_frame{std::span<const PagePlacement>(&placement, 1), kRed};
+  REQUIRE(paint_frame(*backend, red_frame, 100, 80) == 0);
 
   Bitmap surface;
   REQUIRE(gdiplus->surface_bitmap_for_testing(&surface));
@@ -1139,7 +1275,7 @@ TEST(gdiplus_backend_recovers_once) {
 
   PagePlacement placement{nullptr, 0.0f, 0.0f, 1.0f};
   const Frame frame{std::span<const PagePlacement>(&placement, 1), kGreen};
-  REQUIRE(backend->paint(frame) == 0);
+  REQUIRE(paint_frame(*backend, frame, 32, 24) == 0);
 
   // GDI+ has no device to lose: a surface that fails is a buffer or a window DC this process
   // could not get, and the answer to either is to build the surface again. So every failure is
@@ -1148,7 +1284,7 @@ TEST(gdiplus_backend_recovers_once) {
   CHECK(!backend->lost(0));
 
   backend->recover();
-  CHECK_EQ(backend->paint(frame), 0);
+  CHECK_EQ(paint_frame(*backend, frame, 32, 24), 0);
 
   Bitmap surface;
   REQUIRE(gdiplus->surface_bitmap_for_testing(&surface));

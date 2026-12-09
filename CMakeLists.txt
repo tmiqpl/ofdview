@@ -49,19 +49,24 @@ add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.c
                                     src/ofd/layout.cpp src/ofd/layout_text.cpp
                                     src/ofd/layout_path.cpp src/ofd/layout_paint.cpp
                                     src/ofd/layout_image.cpp src/ofd/layout_composite.cpp
-                                    src/ofd/display_list.cpp src/ofd/page_layout.cpp
+                                    src/ofd/display_list.cpp src/ofd/paint_page.cpp
+                                    src/ofd/text_shape.cpp
+                                    src/ofd/page_layout.cpp
                                     src/ofd/outline.cpp src/doc/outline.cpp
                                     src/ofd/signature.cpp src/render/backend.cpp
-                                    src/render/d2d_factory.cpp
-                                    src/render/d2d_renderer.cpp src/render/font_provider.cpp
+                                    src/render/d2d/d2d_factory.cpp
                                     src/render/font_style.cpp src/render/system_module.cpp
                                     src/render/font_name.cpp
-                                    src/render/image_cache.cpp src/render/image_mask.cpp
-                                    src/render/gradient_raster.cpp src/render/d2d_backend.cpp
+                                    src/render/image_mask.cpp
+                                    src/render/gradient_raster.cpp src/render/d2d/d2d_backend.cpp
+                                    src/render/canvas.cpp src/render/d2d/d2d_canvas.cpp
+                                    src/render/d2d/d2d_device.cpp src/render/d2d/d2d_fonts.cpp
+                                    src/render/d2d/d2d_images.cpp
                                     src/render/gdiplus/gdiplus_backend.cpp
+                                    src/render/gdiplus/gdiplus_canvas.cpp
+                                    src/render/gdiplus/gdiplus_device.cpp
                                     src/render/gdiplus/gdiplus_images.cpp
                                     src/render/gdiplus/gdiplus_fonts.cpp
-                                    src/render/gdiplus/gdiplus_renderer.cpp
                                     src/doc/doc_core.cpp
                                     src/view/view.cpp src/api/ofdview_api.cpp
                                     src/api/ofd_doc_api.cpp)
@@ -70,6 +75,59 @@ target_include_directories(ofdview_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/in
                                         ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ofdview_objects PRIVATE ofd_pugixml ofd_zlib windowscodecs ole32
                                           user32 gdi32 gdiplus shlwapi)
+
+# The render layer's side of the seam, checked when the build is configured. src/ofd/paint_page.cpp
+# is the one place a display list is read; a sink under src/render/ draws canvas primitives and
+# knows no OFD vocabulary. Six surface files are the exception -- a backend's own frame and the
+# export convenience `render_page` keep their DisplayList parameter -- and they are named here one
+# by one, so a file added to src/render/ is inside the rule by default. Two questions are asked:
+# does a file outside the whitelist include the display list or the header that carries it
+# (`render/backend.hpp`), and does any file -- these six included -- carry a word the layer must
+# not speak (`hscale`, `CGTransform` from an OFD text object's glyph transform, `mm_to_dip` from
+# the document's millimetres, `white_is_transparent` from its paper rule, `embedded_font` from its
+# font reference). A word is matched as an identifier, so `add_embedded_font` is the font library's
+# own method and not the display list's field.
+#
+# It is a configuration check rather than a test because a violation has no runtime behaviour to
+# observe: a sink that named a display list would compile, link and draw exactly the same pixels.
+file(GLOB_RECURSE ofdview_render_sources CONFIGURE_DEPENDS
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/render/*.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/render/*.hpp)
+set(ofdview_render_surface_files
+    src/render/backend.hpp
+    src/render/backend.cpp
+    src/render/d2d/d2d_backend.hpp
+    src/render/d2d/d2d_backend.cpp
+    src/render/gdiplus/gdiplus_backend.hpp
+    src/render/gdiplus/gdiplus_backend.cpp)
+foreach(ofdview_render_source IN LISTS ofdview_render_sources)
+  file(RELATIVE_PATH ofdview_render_source_path ${CMAKE_CURRENT_SOURCE_DIR}
+       ${ofdview_render_source})
+  file(READ ${ofdview_render_source} ofdview_render_source_text)
+  if(NOT ofdview_render_source_path IN_LIST ofdview_render_surface_files)
+    foreach(ofdview_display_list_header ofd/display_list.hpp render/backend.hpp)
+      string(FIND "${ofdview_render_source_text}" "${ofdview_display_list_header}"
+             ofdview_display_list_at)
+      if(NOT ofdview_display_list_at EQUAL -1)
+        message(FATAL_ERROR
+                "${ofdview_render_source_path}: the render layer may not name the display list "
+                "(${ofdview_display_list_header}). Only the surface files may: "
+                "${ofdview_render_surface_files}. Everything else under src/render/ draws canvas "
+                "primitives, and src/ofd/paint_page.cpp is the one place a display list is read.")
+      endif()
+    endforeach()
+  endif()
+  foreach(ofdview_render_word hscale CGTransform mm_to_dip white_is_transparent embedded_font)
+    string(REGEX MATCH "(^|[^A-Za-z0-9_])${ofdview_render_word}([^A-Za-z0-9_]|$)"
+           ofdview_word_hit "${ofdview_render_source_text}")
+    if(NOT ofdview_word_hit STREQUAL "")
+      message(FATAL_ERROR
+              "${ofdview_render_source_path}: the render layer may not use "
+              "'${ofdview_render_word}'. It is OFD vocabulary, and resolving it is the "
+              "translator's job (src/ofd/paint_page.cpp), not a rasteriser's.")
+    endif()
+  endforeach()
+endforeach()
 
 # The deliverable: ofdview.dll. Only the C API is exported, through a module-definition file, so
 # every exported name is the one its header declares -- `ofd_view_open`, never `_ofd_view_open@8`
@@ -131,14 +189,17 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_layout_text.cpp tests/test_layout_resolution.cpp
                            tests/test_path_data.cpp
                            tests/test_layout_geometry.cpp tests/pixel.cpp
-                           tests/test_render_path.cpp tests/test_font_provider.cpp
-                           tests/test_render_text.cpp tests/test_image_cache.cpp tests/test_gradient_raster.cpp
+                           tests/test_render_path.cpp tests/test_d2d_fonts.cpp
+                           tests/test_render_text.cpp tests/test_d2d_images.cpp tests/test_gradient_raster.cpp
                            tests/test_render_image.cpp tests/test_view.cpp
                            tests/test_view_input.cpp tests/test_signature.cpp tests/test_export.cpp
                            tests/test_demo_smoke.cpp tests/test_backend.cpp
                            tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp
                            tests/test_gdiplus_text.cpp tests/test_font_name.cpp
                            tests/test_no_d3d_imports.cpp tests/test_doc_api.cpp
+                           tests/test_canvas_path.cpp tests/test_paint_page.cpp
+                           tests/test_d2d_canvas.cpp tests/test_gdiplus_canvas.cpp
+                           tests/test_text_shape.cpp
                            tests/test_outline.cpp tests/test_view_outline.cpp
                            tests/test_exports.cpp
                            tests/doc_header_is_c.c)

@@ -7,11 +7,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <limits>
 #include <span>
 #include <vector>
 
 #include "ofd/display_list.hpp"
+#include "ofd/paint_page.hpp"
 #include "pixel.hpp"
 #include "render/backend.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
@@ -23,12 +25,12 @@ namespace {
 using ofd::ClipItem;
 using ofd::ClipPopItem;
 using ofd::DisplayList;
+using ofd::Frame;
+using ofd::PagePlacement;
 using ofd::PathItem;
 using ofd::PathSeg;
 using ofd::render::BackendKind;
-using ofd::render::Frame;
 using ofd::render::GdiPlusBackend;
-using ofd::render::PagePlacement;
 using ofd::test::Bitmap;
 using ofd::test::count_pixels_near;
 using ofd::test::MessageWindow;
@@ -78,6 +80,30 @@ PathItem filled_rect(float left, float top, float right, float bottom, std::uint
 // One page through the GDI+ backend's export path.
 Bitmap render(const DisplayList& list) {
   return render_page_with(BackendKind::GdiPlus, list, 1.0f);
+}
+
+// One frame the way a caller paints it: begin_frame() at the client area the backend was attached
+// at, one paint_page() per placement, then end_frame(). The status is end_frame()'s, with a page
+// the translator threw on reported as the generic failure a canvas that threw used to be.
+std::int32_t paint_frame(GdiPlusBackend& backend, const Frame& frame, int width_px, int height_px,
+                         unsigned dpi) {
+  ofd::render::Device* const device =
+      backend.begin_frame(width_px, height_px, dpi, frame.background_bgra);
+  bool page_failed = false;
+  if (device != nullptr) {
+    for (const PagePlacement& page : frame.pages) {
+      if (page.list == nullptr) {
+        continue;
+      }
+      try {
+        ofd::paint_page(*page.list, *device, page);
+      } catch (const std::exception&) {
+        page_failed = true;
+      }
+    }
+  }
+  const std::int32_t status = backend.end_frame();
+  return page_failed && status == 0 ? E_FAIL : status;
 }
 
 bool pixel_is(const std::uint8_t* pixel, int r, int g, int bl, int tol = kTol) {
@@ -217,7 +243,7 @@ TEST(gdiplus_paint_scales_the_page_by_the_window_dpi) {
 
   GdiPlusBackend backend;
   REQUIRE(backend.attach(host.get(), 200, 150, 96));
-  CHECK_EQ(backend.paint(frame), 0);
+  CHECK_EQ(paint_frame(backend, frame, 200, 150, 96), 0);
   ofd::render::Bitmap surface;
   REQUIRE(backend.surface_bitmap_for_testing(&surface));
   CHECK(pixel_is(surface_at(surface, 20, 10), 255, 0, 0));
@@ -228,7 +254,7 @@ TEST(gdiplus_paint_scales_the_page_by_the_window_dpi) {
 
   // The same window at 144 dpi: everything about the page is 1.5x, offset and size alike.
   REQUIRE(backend.attach(host.get(), 200, 150, 144));
-  CHECK_EQ(backend.paint(frame), 0);
+  CHECK_EQ(paint_frame(backend, frame, 200, 150, 144), 0);
   REQUIRE(backend.surface_bitmap_for_testing(&surface));
   CHECK(pixel_is(surface_at(surface, 30, 15), 255, 0, 0));
   CHECK(pixel_is(surface_at(surface, 44, 29), 255, 0, 0));
@@ -408,7 +434,8 @@ TEST(gdiplus_paint_draws_a_page_at_its_placement) {
 
   // At (20, 10) DIP and no zoom, the rectangle covers pixels 20..29 of both axes.
   const PagePlacement placed{&page, 20.0f, 10.0f, 1.0f};
-  CHECK_EQ(backend.paint(Frame{std::span<const PagePlacement>(&placed, 1), kGreen}), 0);
+  const Frame frame{std::span<const PagePlacement>(&placed, 1), kGreen};
+  CHECK_EQ(paint_frame(backend, frame, 96, 80, 96), 0);
 
   ofd::render::Bitmap surface;
   REQUIRE(backend.surface_bitmap_for_testing(&surface));
@@ -419,7 +446,8 @@ TEST(gdiplus_paint_draws_a_page_at_its_placement) {
   // At 2x the page's own pixels and its offset both double, so the same rectangle is twenty
   // pixels across at (40, 20) and the surface behind it is the frame's background.
   const PagePlacement zoomed{&page, 20.0f, 10.0f, 2.0f};
-  CHECK_EQ(backend.paint(Frame{std::span<const PagePlacement>(&zoomed, 1), kGreen}), 0);
+  const Frame zoomed_frame{std::span<const PagePlacement>(&zoomed, 1), kGreen};
+  CHECK_EQ(paint_frame(backend, zoomed_frame, 96, 80, 96), 0);
 
   REQUIRE(backend.surface_bitmap_for_testing(&surface));
   CHECK(pixel_is(surface_at(surface, 45, 25), 255, 0, 0));

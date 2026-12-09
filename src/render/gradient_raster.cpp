@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace ofd::render {
 namespace {
@@ -16,7 +17,7 @@ std::uint32_t pack(int red, int green, int blue, int alpha) {
 
 }  // namespace
 
-float radial_position(const GradientItem& ramp, float x, float y) noexcept {
+float radial_position(const Shader& ramp, float x, float y) noexcept {
   // The cone through the two circles: a point lies on the circle of parameter t when its distance
   // to that circle's centre equals that circle's radius.
   //   | p - (c0 + t (c1 - c0)) | = r0 + t (r1 - r0)
@@ -61,8 +62,8 @@ float radial_position(const GradientItem& ramp, float x, float y) noexcept {
   return static_cast<float>(std::clamp(t, 0.0, 1.0));
 }
 
-bool needs_software_ramp(const GradientItem& ramp) noexcept {
-  if (ramp.kind != GradientItem::Kind::Radial || ramp.stops.size() < std::size_t{2}) {
+bool needs_software_ramp(const Shader& ramp) noexcept {
+  if (ramp.kind != Shader::Kind::Radial || ramp.stops.size() < std::size_t{2}) {
     return false;
   }
   const double dx = static_cast<double>(ramp.x1) - static_cast<double>(ramp.x0);
@@ -74,7 +75,7 @@ bool needs_software_ramp(const GradientItem& ramp) noexcept {
          static_cast<double>(ramp.r1);
 }
 
-bool rasterise_ramp(const GradientItem& ramp, const RampBounds& bounds, const float to_page[6],
+bool rasterise_ramp(const Shader& ramp, const RampBounds& bounds, const float to_page[6],
                     float scale, int& width, int& height, std::vector<std::uint32_t>& pixels) {
   width = 0;
   height = 0;
@@ -108,7 +109,7 @@ bool rasterise_ramp(const GradientItem& ramp, const RampBounds& bounds, const fl
   return true;
 }
 
-std::uint32_t ramp_colour(const GradientItem& ramp, float position) noexcept {
+std::uint32_t ramp_colour(const Shader& ramp, float position) noexcept {
   if (ramp.stops.empty()) {
     return 0xFF000000u;
   }
@@ -121,8 +122,8 @@ std::uint32_t ramp_colour(const GradientItem& ramp, float position) noexcept {
   while (index + 2 < ramp.stops.size() && at > ramp.stops[index + 1].position) {
     ++index;
   }
-  const GradientStopItem& low = ramp.stops[index];
-  const GradientStopItem& high = ramp.stops[index + 1];
+  const GradientStop& low = ramp.stops[index];
+  const GradientStop& high = ramp.stops[index + 1];
   const float span = high.position - low.position;
   const float weight = span > 0.0f ? std::clamp((at - low.position) / span, 0.0f, 1.0f) : 0.0f;
   const auto mix = [weight](std::uint32_t from, std::uint32_t to, int shift) {

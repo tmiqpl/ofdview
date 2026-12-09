@@ -11,6 +11,7 @@
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -19,12 +20,13 @@
 
 #include <wrl/client.h>
 
+#include "fake_device.hpp"
 #include "layout_helpers.hpp"
 #include "ofd/units.hpp"
 #include "ofd_fixture.hpp"
 #include "ofdview/ofdview.h"
 #include "pixel.hpp"
-#include "render/d2d_backend.hpp"
+#include "render/d2d/d2d_backend.hpp"
 #include "test_framework.hpp"
 #include "view/view_internal.hpp"
 #include "window_host.hpp"
@@ -251,20 +253,20 @@ int count_page_pixels_near(const PageBitmap& bitmap, std::uint8_t r, std::uint8_
   return count;
 }
 
-// A backend that paints nothing and remembers the frame it was handed, so a test can see what the
-// control actually collected: the pages, how many items each one carries, and where each goes.
+// A backend that draws nothing and remembers what the control painted through it, so a test can
+// see what the control actually collected: one entry per page of the last frame, in paint order,
+// with the page-to-device transform the translator set and how many paths the page drew after it.
 // Putting this in the control's backend slot is the only way to ask -- a window surface cannot be read
 // back -- and the pixels of the same pages are checked through the real backend and
 // render_page_bitmap in the test that installs it. kind() answers Direct2D because nothing in the
 // control asks; this is not a rasteriser of any kind.
 class RecordingBackend final : public ofd::render::Backend {
  public:
+  // One page of the frame: the matrix paint_page() set for it -- the page's offset and zoom, in
+  // device pixels -- and how many paths it drew, which is the page's own ink count.
   struct PaintedPage {
-    const ofd::DisplayList* list{nullptr};
-    std::size_t item_count{0};
-    float x_dip{0.0f};
-    float y_dip{0.0f};
-    float scale{0.0f};
+    ofd::render::Matrix matrix;
+    std::size_t paths{0};
   };
 
   ofd::render::BackendKind kind() const noexcept override {
@@ -273,13 +275,28 @@ class RecordingBackend final : public ofd::render::Backend {
   bool attach(HWND, int, int, unsigned) override { return true; }
   void detach() noexcept override {}
   bool resize(int, int, unsigned) override { return true; }
-  std::int32_t paint(const ofd::render::Frame& frame) override {
+  ofd::render::Device* begin_frame(int width_px, int height_px, unsigned dpi,
+                                   std::uint32_t background_argb) override {
+    if (width_px <= 0 || height_px <= 0) {
+      // The control reports no client area: there is nothing to present to, and the frame is not a
+      // failure -- the same answer a real backend gives.
+      return nullptr;
+    }
+    background = background_argb;
+    // The target works at the DPI the control passes, and the frame starts from no events: the
+    // translator sets a page's matrix before it draws anything on that page.
+    device_.canvas_.events.clear();
+    device_.pixels_per_dip_ = static_cast<float>(dpi) / 96.0f;
+    return &device_;
+  }
+  std::int32_t end_frame() override {
     painted.clear();
-    background = frame.background_bgra;
-    for (const ofd::render::PagePlacement& page : frame.pages) {
-      painted.push_back(PaintedPage{page.list,
-                                    page.list != nullptr ? page.list->items.size() : 0,
-                                    page.x_dip, page.y_dip, page.scale});
+    for (const ofd::test::RecordingCanvas::Event& event : device_.canvas_.events) {
+      if (event.kind == ofd::test::RecordingCanvas::Kind::SetMatrix) {
+        painted.push_back(PaintedPage{event.matrix, 0});
+      } else if (event.kind == ofd::test::RecordingCanvas::Kind::DrawPath && !painted.empty()) {
+        ++painted.back().paths;
+      }
     }
     return 0;
   }
@@ -299,6 +316,11 @@ class RecordingBackend final : public ofd::render::Backend {
   std::vector<PaintedPage> painted;
   // The colour behind them, which the control resolves from the host's options.
   std::uint32_t background{0};
+
+ private:
+  // The target the frame is painted through: a canvas that records every primitive and the three
+  // tables the translator asks for a face or a picture. Nothing here rasterises.
+  ofd::test::RecordingDevice device_;
 };
 
 // The control's backend as the Direct2D one it is, or null when it is not. The cases that call this
@@ -359,6 +381,38 @@ TEST(view_a_background_color_is_taken_as_given) {
   ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
   CHECK(view.core()->last_error.empty());
   CHECK_EQ(recorder->background, 0xFF102030u);
+}
+
+TEST(view_a_page_is_not_painted_at_a_zoom_the_device_cannot_scale) {
+  // A placement's scale reaches the canvas as a matrix, so a zoom that is zero, negative or not a
+  // number is a page of NaN coordinates -- ink nowhere, and nothing a reader could see to say why.
+  // The zoom is clamped where it is set, so this is the frame refusing a state it cannot draw
+  // rather than an API a host can reach; the GDI+ backend used to guard each placement inside its
+  // own paint path, and the seam promises its sink no such guard.
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+
+  const TemporaryPackage package(ofd::test::make_page_ofd(kRectPage));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.resize(200, 200);
+
+  view.core()->backend = std::make_unique<RecordingBackend>();
+  auto* const recorder = static_cast<RecordingBackend*>(view.core()->backend.get());
+
+  for (const float zoom : {std::numeric_limits<float>::quiet_NaN(), 0.0f}) {
+    view.core()->zoom = zoom;
+    ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
+    CHECK(view.core()->last_error.empty());
+    CHECK(recorder->painted.empty());
+  }
+
+  // The same frame at a zoom it can apply is the page it always was, so the case is about the
+  // scale and not about a frame that stopped painting pages.
+  view.core()->zoom = 1.0f;
+  ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
+  CHECK(view.core()->last_error.empty());
+  REQUIRE(recorder->painted.size() == std::size_t{1});
 }
 
 TEST(view_create_child_of_message_window) {
@@ -635,7 +689,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_recreate_target_rebuilds_the_surface) {
   Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> previous = backend->target_for_testing();
 
   // A device reset ends the frame with D2DERR_RECREATE_TARGET; the control has to recover the
-  // backend -- the surface and the pictures cached for it -- then paint again. The font provider
+  // backend -- the surface and the pictures cached for it -- then paint again. The font library
   // deliberately survives that: it holds no render target.
   view.core()->inject_paint_failure = D2DERR_RECREATE_TARGET;
   view.core()->on_paint();
@@ -1274,20 +1328,20 @@ TEST(view_frame_hands_every_page_to_the_backend) {
   ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
   CHECK(view.core()->last_error.empty());
 
-  // Four pages, in document order, each with its own item count -- page `i` draws `i + 3`
-  // rectangles, and each rectangle is a box, the path and a pop inside the page's own bracket --
-  // and each placed below the one before it. A frame holding a reference into the page cache
-  // brings back another page's count, or the same page twice.
+  // Four pages, in document order, each with its own ink -- page `i` draws `i + 3` rectangles, and
+  // each rectangle reaches the canvas as one draw_path() -- and each placed below the one before
+  // it. A frame holding a reference into the page cache brings back another page's ink count, or
+  // the same page twice. The transform is the one paint_page() sets for a page at x 0 at 50%, on a
+  // target with one pixel per DIP: half-size across, and the offset below the page before.
   REQUIRE(recorder->painted.size() == std::size_t{4});
   for (int page = 0; page < 4; ++page) {
     const RecordingBackend::PaintedPage& painted = recorder->painted[static_cast<std::size_t>(page)];
-    CHECK(painted.list != nullptr);
-    CHECK_EQ(painted.item_count, 3 * static_cast<std::size_t>(page) + 11);
-    CHECK_EQ(painted.x_dip, 0.0f);
-    CHECK_EQ(painted.scale, 0.5f);
+    CHECK_EQ(painted.paths, static_cast<std::size_t>(page) + 3);
+    CHECK_EQ(painted.matrix.a, 0.5f);
+    CHECK_EQ(painted.matrix.e, 0.0f);
     if (page > 0) {
-      CHECK(painted.y_dip > recorder->painted[static_cast<std::size_t>(page) - 1].y_dip);
-      CHECK(painted.list != recorder->painted[static_cast<std::size_t>(page) - 1].list);
+      const float before = recorder->painted[static_cast<std::size_t>(page) - 1].matrix.f;
+      CHECK(painted.matrix.f > before);
     }
   }
 }

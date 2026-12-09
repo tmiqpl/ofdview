@@ -27,8 +27,10 @@ using ofd::ImageRequest;
 using ofd::PathItem;
 using ofd::PathSeg;
 using ofd::render::BackendKind;
+using ofd::render::DecodeOptions;
 using ofd::render::GdiPlusBackend;
 using ofd::render::GdiPlusImages;
+using ofd::render::Image;
 using ofd::test::Bitmap;
 using ofd::test::count_pixels_near;
 using ofd::test::encode_jpeg_red_8x8;
@@ -154,24 +156,24 @@ TEST(gdiplus_image_decodes_png_from_memory) {
   const std::vector<std::byte> png = encode_png_red_4x4();
 
   // The bytes the display list carries are all the decoder gets: no path, no archive, no disk.
-  Gdiplus::Image* const image = images.get("img-1", png);
+  const Image* const image = images.decode("img-1", png, DecodeOptions{});
   REQUIRE(image != nullptr);
-  CHECK_EQ(static_cast<int>(image->GetWidth()), 4);
-  CHECK_EQ(static_cast<int>(image->GetHeight()), 4);
+  CHECK_EQ(image->width(), 4);
+  CHECK_EQ(image->height(), 4);
   CHECK_EQ(images.used_bytes(), 4u * 4u * kBytesPerPixel);
 
   // The same resource again is the same picture, decoded once: the file is not even looked at, so
   // an empty span still hits and the account does not grow.
-  Gdiplus::Image* const again = images.get("img-1", std::span<const std::byte>{});
+  const Image* const again = images.decode("img-1", std::span<const std::byte>{}, DecodeOptions{});
   CHECK(again == image);
   CHECK_EQ(images.used_bytes(), 4u * 4u * kBytesPerPixel);
 
   // A different resource is a different entry, accounted for at its own size.
   const std::vector<std::byte> jpeg = encode_jpeg_red_8x8();
-  Gdiplus::Image* const second = images.get("img-2", jpeg);
+  const Image* const second = images.decode("img-2", jpeg, DecodeOptions{});
   REQUIRE(second != nullptr);
   CHECK(second != image);
-  CHECK_EQ(static_cast<int>(second->GetWidth()), 8);
+  CHECK_EQ(second->width(), 8);
   CHECK_EQ(images.used_bytes(), 4u * 4u * kBytesPerPixel + 8u * 8u * kBytesPerPixel);
 }
 
@@ -256,27 +258,55 @@ TEST(gdiplus_image_negative_boundary_is_folded) {
 TEST(gdiplus_image_cache_evicts_over_budget) {
   ensure_gdiplus_started();
   // The cap is soft: the picture a caller is about to draw is never the one thrown away, so a
-  // budget smaller than one image still draws that image, and only the older entries go.
+  // budget smaller than one image still draws that image, and only the older entries go. The entry
+  // the preceding decode answered is held back as well, because the translator decodes a picture
+  // and then its mask before asking for the cut -- the case after this one is that property on its
+  // own -- so the second picture below does not take the first one away, and the third one is what
+  // pushes it out.
   GdiPlusImages images(1);
   const std::vector<std::byte> png = encode_png_red_4x4();
-  REQUIRE(images.get("img-1", png) != nullptr);
+  REQUIRE(images.decode("img-1", png, DecodeOptions{}) != nullptr);
   CHECK_EQ(images.used_bytes(), 4u * 4u * kBytesPerPixel);
 
   const std::vector<std::byte> jpeg = encode_jpeg_red_8x8();
-  Gdiplus::Image* const second = images.get("img-2", jpeg);
+  const Image* const second = images.decode("img-2", jpeg, DecodeOptions{});
   REQUIRE(second != nullptr);
 
-  // The 4 x 4 entry has been evicted, so the account holds the 8 x 8 one alone.
-  CHECK_EQ(static_cast<int>(second->GetWidth()), 8);
-  CHECK_EQ(images.used_bytes(), 8u * 8u * kBytesPerPixel);
+  // Both are resident: img-1 was the decode before this one, so decoding img-2 could not evict it.
+  CHECK_EQ(second->width(), 8);
+  CHECK_EQ(images.used_bytes(), 4u * 4u * kBytesPerPixel + 8u * 8u * kBytesPerPixel);
 
-  // The evicted resource decodes again on the next ask, and evicts the newer one in turn.
-  REQUIRE(images.get("img-1", png) != nullptr);
-  CHECK_EQ(images.used_bytes(), 4u * 4u * kBytesPerPixel);
+  // A third picture pushes img-1 out: it is no longer the one the preceding decode answered.
+  const Image* const third = images.decode("img-3", png, DecodeOptions{});
+  REQUIRE(third != nullptr);
+  CHECK_EQ(third->width(), 4);
+  CHECK_EQ(images.used_bytes(), 8u * 8u * kBytesPerPixel + 4u * 4u * kBytesPerPixel);
 
-  // Nothing resident is left once the cache is cleared for a new document.
-  images.clear();
+  // Nothing resident is left once the store is reset for a new document.
+  images.reset();
   CHECK_EQ(images.used_bytes(), std::size_t{0});
+}
+
+TEST(gdiplus_image_cache_keeps_the_picture_its_mask_is_decoded_against) {
+  ensure_gdiplus_started();
+  // paint_page decodes a picture, then its mask, and only then asks for the cut. With a budget that
+  // cannot hold both, decoding the mask must not evict the picture the cut is about to be made
+  // from: the store hands out the pictures it owns, so an entry taken away there would leave the
+  // cut reading a picture that is gone.
+  GdiPlusImages images(1);
+  const Image* const base =
+      images.decode("img", ofd::test::encode_png_quadrants_8x8(), DecodeOptions{});
+  REQUIRE(base != nullptr);
+  const Image* const mask =
+      images.decode("mask", ofd::test::encode_png_mask_left_half_8x8(), DecodeOptions{});
+  REQUIRE(mask != nullptr);
+  // The base is still there: the mask's own decode answered it, and the base was the decode before.
+  CHECK_EQ(images.used_bytes(), 2u * 8u * 8u * kBytesPerPixel);
+
+  const Image* const cut = images.masked(*base, *mask);
+  REQUIRE(cut != nullptr);
+  CHECK_EQ(cut->width(), 8);
+  CHECK_EQ(cut->height(), 8);
 }
 
 TEST(gdiplus_image_cache_evicts_the_least_recently_used) {
@@ -288,26 +318,26 @@ TEST(gdiplus_image_cache_evicts_the_least_recently_used) {
   const std::vector<std::byte> png = encode_png_red_4x4();
   GdiPlusImages images(2u * 4u * 4u * kBytesPerPixel);
 
-  Gdiplus::Image* const first = images.get("img-1", png);
+  const Image* const first = images.decode("img-1", png, DecodeOptions{});
   REQUIRE(first != nullptr);
-  Gdiplus::Image* const second = images.get("img-2", png);
+  const Image* const second = images.decode("img-2", png, DecodeOptions{});
   REQUIRE(second != nullptr);
   REQUIRE(first != second);
   CHECK_EQ(images.used_bytes(), 2u * 4u * 4u * kBytesPerPixel);
 
   // img-1 is asked for again, so img-2 is now the picture that has gone longest unasked for.
-  REQUIRE(images.get("img-1", std::span<const std::byte>{}) == first);
+  REQUIRE(images.decode("img-1", std::span<const std::byte>{}, DecodeOptions{}) == first);
   CHECK_EQ(images.used_bytes(), 2u * 4u * 4u * kBytesPerPixel);
 
-  Gdiplus::Image* const third = images.get("img-3", png);
+  const Image* const third = images.decode("img-3", png, DecodeOptions{});
   REQUIRE(third != nullptr);
   CHECK(third != first);
 
   // The eviction took img-2, the untouched one, and left the touched img-1 resident -- so img-2 is
   // a miss again (no bytes to decode it from) and img-1 still answers with the same picture.
   CHECK_EQ(images.used_bytes(), 2u * 4u * 4u * kBytesPerPixel);
-  CHECK(images.get("img-1", std::span<const std::byte>{}) == first);
-  CHECK(images.get("img-2", std::span<const std::byte>{}) == nullptr);
+  REQUIRE(images.decode("img-1", std::span<const std::byte>{}, DecodeOptions{}) == first);
+  CHECK(images.decode("img-2", std::span<const std::byte>{}, DecodeOptions{}) == nullptr);
   CHECK_EQ(images.used_bytes(), 2u * 4u * 4u * kBytesPerPixel);
 }
 
@@ -347,8 +377,9 @@ TEST(gdiplus_image_invalid_bytes_draws_nothing) {
   // Nothing that failed is remembered: neither a file GDI+ refused nor a resource the package never
   // shipped becomes an entry, so the account stays empty and a later request decodes again.
   GdiPlusImages images;
-  CHECK(images.get("broken", std::vector<std::byte>(64, std::byte{0x7F})) == nullptr);
-  CHECK(images.get("absent", std::span<const std::byte>{}) == nullptr);
+  CHECK(images.decode("broken", std::vector<std::byte>(64, std::byte{0x7F}), DecodeOptions{}) ==
+        nullptr);
+  CHECK(images.decode("absent", std::span<const std::byte>{}, DecodeOptions{}) == nullptr);
   CHECK_EQ(images.used_bytes(), std::size_t{0});
 }
 

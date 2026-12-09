@@ -130,6 +130,34 @@ TEST(layout_path_gradient_index_points_at_its_ramp) {
   CHECK_EQ(*item->fill, 0xFFFF0000u);
 }
 
+// A segment position that is not a number is not a position any sort can compare: a bare `<`
+// over a NaN is not a strict weak ordering. The layout stores it as 0 before sorting -- the rule
+// the translator applies on the way to a Shader -- so the stops sort and reach the display list
+// finite and inside the ramp's [0,1] domain.
+TEST(layout_gradient_with_a_non_finite_position_sorts_finite) {
+  PathObject path = path_object("M 0 0 L 10 0 L 10 10 Z");
+  path.fill = true;
+  ofd::schema::CT_AxialShd ramp;
+  ramp.start_point = ofd::Pos{0.0f, 0.0f};
+  ramp.end_point = ofd::Pos{10.0f, 0.0f};
+  ramp.stops.push_back(ofd::schema::GradientStop{std::nanf(""), test::color_of("255 0 0")});
+  ramp.stops.push_back(ofd::schema::GradientStop{0.25f, test::color_of("0 0 255")});
+  path.fill_color = test::color_of("255 0 0");
+  path.fill_color->axial = ramp;
+
+  const DisplayList list = layout_objects({path});
+  REQUIRE(list.gradients.size() == std::size_t{1});
+  const ofd::GradientItem& item = list.gradients[0];
+  REQUIRE(item.stops.size() == std::size_t{2});
+  CHECK_EQ(item.stops[0].position, 0.0f);  // the NaN, stored where the translator stores it
+  CHECK_EQ(item.stops[1].position, 0.25f);
+  for (const ofd::GradientStopItem& stop : item.stops) {
+    CHECK(std::isfinite(stop.position));
+    CHECK(stop.position >= 0.0f);
+    CHECK(stop.position <= 1.0f);
+  }
+}
+
 // An object's own clip brackets its items: the push before, the pop after, and the region placed
 // from the object's frame so the two land on one another.
 TEST(layout_object_clips_bracket_the_object) {
@@ -722,10 +750,10 @@ TEST(layout_object_clip_from_a_path_object_brackets_the_object) {
 }
 
 // A vertical label: `ReadDirection="90"` reads a column downwards, and 表 46's `DeltaY` is what
-// says how far each row sits below the one before it. The offsets are what the font provider folds
-// into per-glyph offsets, so the run stays a single item; the `ReadDirection` itself adds no step --
-// a code that writes no `DeltaY` is not one character a row, it is every character where the code
-// put it.
+// says how far each row sits below the one before it. The offsets are what the shaper folds into
+// per-glyph offsets, so the run stays a single item; the `ReadDirection` itself adds no step -- a
+// code that writes no `DeltaY` is not one character a row, it is every character where the code put
+// it.
 TEST(layout_vertical_text_stacks_one_character_per_row) {
   TextObject text = test::text_of();
   text.font = "10";

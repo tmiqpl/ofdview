@@ -9,10 +9,12 @@
 #include <stdexcept>
 #include <string>
 
-#include "render/d2d_factory.hpp"
-#include "render/d2d_renderer.hpp"
-#include "render/font_provider.hpp"
-#include "render/image_cache.hpp"
+#include "ofd/paint_page.hpp"
+#include "render/d2d/d2d_canvas.hpp"
+#include "render/d2d/d2d_device.hpp"
+#include "render/d2d/d2d_factory.hpp"
+#include "render/d2d/d2d_fonts.hpp"
+#include "render/d2d/d2d_images.hpp"
 
 namespace ofd::test {
 namespace {
@@ -31,11 +33,18 @@ void check(HRESULT hr, const char* what) {
   }
 }
 
-// The cache a caller does not bring its own one to. It lives as long as the factory, so a
-// page redrawn by one test does not evict another test's images.
-ofd::render::ImageCache& shared_image_cache() {
-  static ofd::render::ImageCache cache(render_factory());
-  return cache;
+// The store a caller does not bring its own one to. It lives as long as the factory, so a page
+// redrawn by one test does not evict another test's images.
+ofd::render::D2dImages& shared_images() {
+  static ofd::render::D2dImages store(render_factory());
+  return store;
+}
+
+// The faces a caller does not bring its own library to. A Device always has a font library, so
+// this is what a page with text draws with when a case does not name one.
+ofd::render::D2dFontLibrary& shared_fonts() {
+  static ofd::render::D2dFontLibrary library;
+  return library;
 }
 
 // The bitmap covers the display list's canvas at `scale`, and a canvas smaller than one
@@ -94,32 +103,7 @@ const std::uint8_t* Bitmap::at(int x, int y) const {
   return px.data() + offset;
 }
 
-Bitmap render_display_list(const ofd::DisplayList& list, float scale,
-                           ofd::render::FontProvider* fonts,
-                           ofd::render::ImageCache* images, float offset_y_dip) {
-  const int width = canvas_pixels(list.width_dip, scale);
-  const int height = canvas_pixels(list.height_dip, scale);
-
-  // A WIC bitmap under a Direct2D render target is how a page is exported, and it needs no
-  // graphics device of its own: what the harness sees is what render_page() hands a host.
-  WicTarget target = make_wic_target(render_factory(), width, height);
-  ID2D1RenderTarget* const surface = target.get();
-
-  // The harness is the caller here, so it owns the draw session the renderer expects, and it is
-  // also the caller whose transform the renderer has to compose with its own scale: a page
-  // placed below another one is drawn by pre-translating the target.
-  ofd::render::ImageCache& cache = images != nullptr ? *images : shared_image_cache();
-  cache.set_target(surface);
-  surface->BeginDraw();
-  surface->Clear(D2D1::ColorF(D2D1::ColorF::White));
-  surface->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, offset_y_dip));
-  ofd::render::D2dRenderer renderer(*render_factory().factory(), fonts, &cache);
-  renderer.draw(list, surface, scale);
-  check(surface->EndDraw(), "ID2D1RenderTarget::EndDraw");
-  surface->SetTransform(D2D1::Matrix3x2F::Identity());
-  cache.clear_target();
-
-  // The pixels come back through WIC: a Direct2D 1.0 bitmap cannot be mapped by the CPU.
+Bitmap read_target(WicTarget& target, int width, int height) {
   ComPtr<IWICBitmapLock> lock;
   const WICRect whole{0, 0, width, height};
   check(target.bitmap->Lock(&whole, WICBitmapLockRead, lock.GetAddressOf()), "IWICBitmap::Lock");
@@ -129,6 +113,37 @@ Bitmap render_display_list(const ofd::DisplayList& list, float scale,
   check(lock->GetStride(&stride), "IWICBitmapLock::GetStride");
   check(lock->GetDataPointer(&available, &data), "IWICBitmapLock::GetDataPointer");
   return copy_rows(data, stride, width, height);
+}
+
+Bitmap render_display_list(const ofd::DisplayList& list, float scale,
+                           ofd::render::D2dFontLibrary* fonts,
+                           ofd::render::D2dImages* images, float offset_y_dip) {
+  const int width = canvas_pixels(list.width_dip, scale);
+  const int height = canvas_pixels(list.height_dip, scale);
+
+  // A WIC bitmap under a Direct2D render target is how a page is exported, and it needs no
+  // graphics device of its own: what the harness sees is what render_page() hands a host.
+  WicTarget target = make_wic_target(render_factory(), width, height);
+  ID2D1RenderTarget* const surface = target.get();
+
+  // The harness is the caller here, so it owns the draw session the canvas draws inside. The
+  // page's offset and the DIP-to-pixel ratio travel in the placement the translator takes, not on
+  // the target's transform, and the ratio is the device's: the page's own zoom stays 1.
+  ofd::render::D2dImages& store = images != nullptr ? *images : shared_images();
+  ofd::render::D2dFontLibrary& faces = fonts != nullptr ? *fonts : shared_fonts();
+  store.set_target(surface);
+  surface->BeginDraw();
+  surface->Clear(D2D1::ColorF(D2D1::ColorF::White));
+  {
+    ofd::render::D2dCanvas canvas(surface, render_factory().factory(), &faces, &store);
+    ofd::render::D2dDevice device(canvas, faces, store, scale);
+    ofd::paint_page(list, device, ofd::PagePlacement{&list, 0.0f, offset_y_dip, 1.0f});
+  }
+  check(surface->EndDraw(), "ID2D1RenderTarget::EndDraw");
+  store.clear_target();
+
+  // The pixels come back through WIC: a Direct2D 1.0 bitmap cannot be mapped by the CPU.
+  return read_target(target, width, height);
 }
 
 Bitmap render_page_with(ofd::render::BackendKind kind, const ofd::DisplayList& list, float scale) {

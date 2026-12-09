@@ -72,9 +72,9 @@ struct GlyphRunItem {
   bool advances_are_absolute{false};
   // One downward offset per UTF-8 character, in DIP, from the OFD `DeltaY` advances: the
   // n-th character is drawn this far below the run's origin, so one code can set the rows
-  // of a block. Empty means every character sits on the baseline. The font provider folds
-  // these into the per-glyph offsets it shapes, so a renderer draws each glyph at its own
-  // row without moving the run as a whole.
+  // of a block. Empty means every character sits on the baseline. The shaper folds these
+  // into the per-glyph offsets it places, so a sink draws each glyph at its own row without
+  // moving the run as a whole.
   std::vector<float> offsets_y_dip;
 
   // Baseline origin of the first character, in page DIP.
@@ -82,9 +82,9 @@ struct GlyphRunItem {
   float origin_y{0};
   // The characters are turned a quarter on their side (`CharDirection` 90 or 270), which is how a
   // vertical label's glyphs lie. Such a glyph is placed by its box, not by its baseline: the row it
-  // sits in is one em tall, and the renderer moves the glyph up by its ascent so the box starts at
-  // the row's top instead of the body hanging below the row's baseline. Half a turn needs no such
-  // move, because the box straddles the baseline either way.
+  // sits in is one em tall, and the glyph is lifted by one em so the box starts at the row's top
+  // instead of the body hanging below the row's baseline. Half a turn needs no such move, because
+  // the box straddles the baseline either way.
   bool sideways{false};
   // `CharDirection` for a run the layout could not split into one run per character, because where
   // each character starts is the face's own measurement: the renderer turns every glyph this many
@@ -219,7 +219,7 @@ struct ClipItem {
   std::vector<PathSeg> segs;
   bool even_odd{false};
   // The areas the document wrote as a text object: the region is the outline of their glyphs, which
-  // only a renderer can build. Their contours join the paths above the same way.
+  // the translator builds. Their contours join the paths above the same way.
   std::vector<GlyphRunItem> texts;
 };
 

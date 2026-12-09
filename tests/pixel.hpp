@@ -1,7 +1,7 @@
 #pragma once
 
 // Offscreen pixel testing: render a display list into a WIC bitmap and read the pixels
-// back. The point is to check what the renderer actually put on the surface, not what
+// back. The point is to check what the backend actually put on the surface, not what
 // calls it made, so a test can assert "the centre of that rectangle is red" without a
 // window, a swap chain or a GPU.
 
@@ -17,8 +17,8 @@
 
 namespace ofd::render {
 class D2dFactory;
-class FontProvider;
-class ImageCache;
+class D2dFontLibrary;
+class D2dImages;
 }
 
 namespace ofd::test {
@@ -38,8 +38,8 @@ struct WicTarget {
 // `factory`. Throws std::runtime_error when either half cannot be made.
 WicTarget make_wic_target(ofd::render::D2dFactory& factory, int width, int height);
 
-// The factory the harness draws with, and the one a test that needs its own ImageCache or target
-// builds them from: a Direct2D bitmap belongs to the target that made it, so a cache and the
+// The factory the harness draws with, and the one a test that needs its own picture store or target
+// builds them from: a Direct2D bitmap belongs to the target that made it, so a store and the
 // target it serves have to come from one factory.
 ofd::render::D2dFactory& render_factory();
 
@@ -55,18 +55,22 @@ struct Bitmap {
   const std::uint8_t* at(int x, int y) const;
 };
 
-// Draws `list` into a 32bppPBGRA WIC surface of `width_dip * scale` by `height_dip * scale`
-// pixels, cleared to opaque white first, and copies the result out: the same software target
-// export uses, so what a test sees is what a host gets. `fonts` is the provider the
-// text runs are shaped with; without one, text items are skipped. `images` is the cache the
-// image items are decoded through; without one, the harness lends its own, so a list
-// carrying image bytes draws either way. `offset_y_dip` pre-translates the target, the way
-// the control places a page below the one above it, so a test can check that the draw puts
-// the page where the caller pointed it. Throws std::runtime_error when the target or the
-// read-back fails.
+// The pixels `target` has drawn, `width` by `height`, in this file's layout. A Direct2D 1.0 bitmap
+// cannot be mapped by the CPU, so they come back through the WIC bitmap under the target. Throws
+// std::runtime_error when the lock or the copy fails.
+Bitmap read_target(WicTarget& target, int width, int height);
+
+// Draws `list` through `ofd::paint_page` and a D2dCanvas into a 32bppPBGRA WIC surface of
+// `width_dip * scale` by `height_dip * scale` pixels, cleared to opaque white first, and copies
+// the result out: the same software target export uses, so what a test sees is what a host gets.
+// `fonts` is the library the text runs are shaped with; without one, the harness lends its own.
+// `images` is the store the image items are decoded through; without one, the harness lends its
+// own, so a list carrying image bytes draws either way. `offset_y_dip` is the page's placement
+// below the one above it, so a test can check that the draw puts the page where the caller
+// pointed it. Throws std::runtime_error when the target or the read-back fails.
 Bitmap render_display_list(const ofd::DisplayList& list, float scale,
-                           ofd::render::FontProvider* fonts = nullptr,
-                           ofd::render::ImageCache* images = nullptr,
+                           ofd::render::D2dFontLibrary* fonts = nullptr,
+                           ofd::render::D2dImages* images = nullptr,
                            float offset_y_dip = 0.0f);
 
 // Renders `list` through a backend of `kind` -- the export path a host takes, rather than the
