@@ -114,7 +114,9 @@ typedef void (*ofd_event_cb)(void* user, const ofd_event* event);
 //
 // The backend is made here, before there is a window to paint: a control whose backend cannot be
 // made is no control at all. A request for OFD_BACKEND_DIRECT2D or OFD_BACKEND_GDIPLUS that cannot
-// be served is OFD_E_BACKEND_UNAVAILABLE, never the other backend; OFD_BACKEND_AUTO decides for
+// be served is OFD_E_BACKEND_UNAVAILABLE, not the other backend -- except on a machine without
+// d2d1.dll or DWrite.dll, which has no Direct2D at all and shows a named OFD_BACKEND_DIRECT2D
+// through GDI+. ofd_view_backend() answers what the control got. OFD_BACKEND_AUTO decides for
 // itself and is OFD_E_BACKEND_UNAVAILABLE only when neither backend can be made.
 ofd_status OFD_API ofd_view_create(HWND parent, const ofd_view_options* options, ofd_view** out);
 

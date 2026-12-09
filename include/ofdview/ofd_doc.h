@@ -46,10 +46,12 @@ typedef struct ofd_page ofd_page;
 // header stays compatible.
 //
 // `backend` is an ofd_backend, and 0 -- the default a zeroed structure gets -- is
-// OFD_BACKEND_AUTO: Direct2D where it can be made, GDI+ otherwise. Naming one asks for that one or
-// for an open that fails with OFD_E_BACKEND_UNAVAILABLE, never for the other. A value this build
-// does not know behaves as AUTO, so a caller built against a header that added a backend still
-// gets a document.
+// OFD_BACKEND_AUTO: Direct2D where it can be made, GDI+ otherwise. Naming one asks for that one, or
+// for an open that fails with OFD_E_BACKEND_UNAVAILABLE; it is not quietly answered with the other.
+// A machine without d2d1.dll or DWrite.dll is the one exception, because it has no Direct2D at all:
+// a named OFD_BACKEND_DIRECT2D is shown through GDI+ there. ofd_doc_backend() answers which backend
+// a document actually got. A value this build does not know behaves as AUTO, so a caller built
+// against a header that added a backend still gets a document.
 //
 // The choice is per thread and is settled by the thread's first successful ofd_init(): a later
 // call on the same thread may repeat it or ask for AUTO, but naming a different backend is
