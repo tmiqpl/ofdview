@@ -100,17 +100,6 @@ D2D1_EXTEND_MODE extend_mode(Spread spread) noexcept {
   return D2D1_EXTEND_MODE_CLAMP;
 }
 
-// A dash pattern the stroke style accepts: Direct2D rejects zero and non-finite lengths, and a
-// damaged document can write either.
-bool dash_is_usable(const std::vector<float>& dash) {
-  for (const float length : dash) {
-    if (!std::isfinite(length) || length <= 0.0f) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // One dash offset in the unit Direct2D measures it in -- multiples of the stroke width -- folded
 // into one pattern period, so a document that writes an offset longer than its pattern (or a
 // negative one) still starts the dashes somewhere. `total` is the pattern length in the same
@@ -336,8 +325,7 @@ bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, ID2D1Geometry* geome
                           extent.bottom - extent.top};
   // The geometry is in page DIP, so the samples are already where the ramp is written: the identity
   // carries them to the page. The raster is sized by how many device pixels a DIP is.
-  const float device_per_dip =
-      std::isfinite(matrix_.determinant()) ? std::sqrt(std::fabs(matrix_.determinant())) : 0.0f;
+  const float device_per_dip = matrix_.length_scale();
   if (!(device_per_dip > 0.0f)) {
     return false;
   }

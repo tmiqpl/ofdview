@@ -101,17 +101,6 @@ bool build_path(const Path& path, Gdiplus::GraphicsPath* out) {
   return out->GetLastStatus() == Gdiplus::Ok;
 }
 
-// A dash pattern GDI+ accepts: it refuses zero, negative and non-finite lengths, and a damaged
-// document can write any of them. An unusable pattern leaves the stroke solid.
-bool dash_is_usable(const std::vector<float>& dash) {
-  for (const float length : dash) {
-    if (!std::isfinite(length) || length <= 0.0f) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // One dash offset in the unit a rasteriser measures it in -- multiples of the stroke width --
 // folded into a single pattern period, so a document that writes an offset longer than its pattern
 // (or a negative one) still starts the dashes somewhere. `total` is the pattern's length in the
@@ -404,8 +393,7 @@ bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
   }
   // The path is in page DIP and the page's matrix is what carries it to pixels: its scale is how
   // many device pixels one page DIP is, and the ramp is sampled at that.
-  const float device_per_dip =
-      std::isfinite(matrix_.determinant()) ? std::sqrt(std::fabs(matrix_.determinant())) : 0.0f;
+  const float device_per_dip = matrix_.length_scale();
   if (!(device_per_dip > 0.0f)) {
     return false;
   }
