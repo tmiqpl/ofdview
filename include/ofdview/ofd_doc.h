@@ -87,7 +87,8 @@ typedef struct ofd_surface {
 // goes. `options` may be null, which asks for AUTO.
 //
 // Fails with OFD_E_INVALID_ARG when a backend is named that the thread has already settled
-// differently, and nothing is initialised by the failed call. Whether the backend can be made on
+// differently, and with OFD_E_BACKEND_UNAVAILABLE when the calling thread has no COM apartment to
+// put a rasteriser in; nothing is initialised by a failed call. Whether the backend can be made on
 // this machine is not asked here -- there is nothing to draw yet -- so a machine with neither
 // rasteriser answers at the first ofd_doc_open() with OFD_E_BACKEND_UNAVAILABLE instead.
 ofd_status OFD_API ofd_init(const ofd_init_options* options);
@@ -208,7 +209,8 @@ ofd_status OFD_API ofd_surface_init(ofd_surface* surface, void* pixels, int widt
 
 // Makes a `width` x `height` surface, tightly packed, the pixels of the calling thread's COM heap
 // (CoTaskMemAlloc, so a host that keeps them in a COM object of its own can take them over). Fails
-// with OFD_E_NO_MEMORY when they cannot be allocated, leaving the surface zeroed.
+// with OFD_E_INVALID_ARG for an area that is not positive or a row longer than an int can measure,
+// and with OFD_E_NO_MEMORY when the bytes cannot be allocated; the surface is zeroed either way.
 ofd_status OFD_API ofd_surface_alloc(ofd_surface* surface, int width, int height);
 
 // Releases the pixels ofd_surface_alloc() made and zeroes the structure. A surface ofd_surface_init()

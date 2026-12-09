@@ -177,14 +177,20 @@ these after its Important findings were fixed on `fix/review-wave-one`:
   `src/render/gdiplus/gdiplus_canvas.cpp`). GDI+ has no clamped linear brush, so a `Pad` ramp is a
   one-row texture sampled 512 times along the axis and stretched by the brush transform: exact for
   flat colour changes, and visibly interpolated only where a stop sits inside a fraction of a
-  sample at a very high zoom -- but at 8x on a long ramp the strip is upsampled where the native
-  brush would interpolate the stops exactly. The smallest fix is a strip whose width follows the
-  device scale (`matrix_.length_scale()`), capped, as `rasterise_ramp` already does.
+  sample at a very high zoom: the smear is `length / 512` DIP, independent of zoom -- about 3 device
+  pixels on a 200-DIP ramp at 8x. `axial_texture` ignores the device scale entirely, so only
+  magnification loses. The smallest fix is a strip whose width follows `matrix_.length_scale()`,
+  capped, as `rasterise_ramp` already does.
 - **One COM reference per thread is never released** (`initialise_com_once` in
   `src/render/d2d/d2d_factory.cpp`). The reference is held for the thread's life because a COM
   object still alive at thread exit would be undefined behaviour to tear down, and the library
   cannot see a caller's objects. It is a handful of bytes per thread; a host that creates threads
   in a loop should know it. `ofd_init`/`ofd_shutdown` balance their own reference on top of it.
+  The same reference is what makes a thread's apartment outlive its last `ofd_shutdown`, so a host
+  that exports a PNG through `ofdview.hpp` after closing its documents still has COM; that
+  wrapper's own `initialise_com()` is `thread_local` for the same reason. On a GDI+-only thread
+  there is no such reference, so the apartment does end with the last `ofd_shutdown` -- which is
+  the balance the header promises.
 - **A failed gdi+ group surface cannot be induced from a test.** `layer_surface` now rebuilds whole
   or not at all, so the graphics arm ends in the same empty scratch as the bitmap arm; only an
   out-of-memory GDI+ run reaches it, and the visible clip bounds are always the surface's, so no

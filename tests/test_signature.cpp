@@ -9,6 +9,7 @@
 
 #include "ofd/display_list.hpp"
 #include "ofd/package.hpp"
+#include "ofd/page_layout.hpp"
 #include "ofd/signature.hpp"
 #include "ofd/zip.hpp"
 #include "ofd_fixture.hpp"
@@ -313,4 +314,36 @@ TEST(signature_shares_one_artwork_across_its_stamps) {
     CHECK(seals[index].package.get() == seals[0].package.get());
     CHECK(seals[index].image.get() == seals[0].image.get());
   }
+}
+
+// A document may carry more than one signature -- a company seal on every page and a 骑缝章 on the
+// stack -- and the bound on stamps is the document's, not one signature's. The second signature's
+// stamps must not be refused because the first one used the room.
+TEST(signature_keeps_a_second_signatures_stamps) {
+  const ofd::Package package = ofd::Package::open_bytes(
+      ofd::test::make_two_sealed_ofd(200, 1, 1024 * 1024));
+  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+
+  REQUIRE(seals.size() == std::size_t{201});
+  CHECK(seals.front().package != nullptr);
+  CHECK(seals.back().package != nullptr);
+  CHECK_EQ(seals.back().page_id, std::string("1"));
+}
+
+// The stamps of one signature are one impression: laid out once and shared, so a page with three
+// stamps on it costs one package and one list, not three.
+TEST(seals_shares_one_layout_between_the_stamps_of_one_signature) {
+  const ofd::Package package = ofd::Package::open_bytes(
+      ofd::test::make_sealed_ofd(kRedSeal, "90 8 30 20", true, false, {}, 3));
+  const ofd::SealSet seals = ofd::load_seals(package);
+
+  REQUIRE(seals.stamps.size() == std::size_t{3});
+  REQUIRE(seals.lists.size() == std::size_t{3});
+  REQUIRE(seals.lists[0] != nullptr);
+  CHECK(seals.lists[0].get() == seals.lists[1].get());
+  CHECK(seals.lists[1].get() == seals.lists[2].get());
+  CHECK(!seals.lists[0]->items.empty());
+  CHECK(seals.packages[0].has_value());
+  CHECK(!seals.packages[1].has_value());
+  CHECK(!seals.packages[2].has_value());
 }

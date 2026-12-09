@@ -393,10 +393,16 @@ bool D2dCanvas::stroke_with_software_ramp(const Shader& ramp, float opacity, con
     return true;
   }
   const float half = std::isfinite(stroke.stroke_width) ? stroke.stroke_width * 0.5f : 0.0f;
-  extent.left -= half;
-  extent.top -= half;
-  extent.right += half;
-  extent.bottom += half;
+  // A mitre reaches past the corner by the limit's multiple of the width, and the bitmap brush
+  // clamps at its edge: the raster has to cover the ink or a sharp corner shows the edge sample.
+  const float reach =
+      stroke.join == JoinStyle::Miter && std::isfinite(stroke.miter_limit)
+          ? half * (std::max)(1.0f, stroke.miter_limit)
+          : half;
+  extent.left -= reach;
+  extent.top -= reach;
+  extent.right += reach;
+  extent.bottom += reach;
   ComPtr<ID2D1Bitmap> bitmap;
   const ComPtr<ID2D1BitmapBrush> brush = software_ramp_brush(ramp, opacity, extent, bitmap);
   if (brush == nullptr) {

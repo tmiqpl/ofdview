@@ -257,9 +257,7 @@ TEST(the_executable_does_not_import_direct2d_or_directwrite) {
 
 TEST(the_demo_does_not_import_direct2d_or_directwrite) {
   const std::filesystem::path demo = current_executable().parent_path() / "ofdview_demo.exe";
-  if (!std::filesystem::exists(demo)) {
-    return;
-  }
+  REQUIRE(std::filesystem::exists(demo));
   const std::vector<std::string> modules = imported_modules(demo);
   REQUIRE(!modules.empty());
   for (const std::string& module : modules) {
@@ -272,9 +270,7 @@ TEST(the_demo_imports_no_direct3d) {
   // The demo links the library and nothing else that draws: it is the executable a host ships,
   // so it is worth looking at separately.
   const std::filesystem::path demo = current_executable().parent_path() / "ofdview_demo.exe";
-  if (!std::filesystem::exists(demo)) {
-    return;  // a test run whose demo was not built beside it
-  }
+  REQUIRE(std::filesystem::exists(demo));
   const std::vector<std::string> modules = imported_modules(demo);
   REQUIRE(!modules.empty());
   for (const std::string& module : modules) {

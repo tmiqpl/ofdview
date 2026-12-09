@@ -83,10 +83,11 @@ constexpr std::size_t kMaxSealCandidates = 64;
 constexpr std::size_t kMaxImageCandidates = 64;
 constexpr std::size_t kMaxArtworkBytes = 8u * 1024u * 1024u;
 // A signature may declare as many stamps as it likes; these bound what they can cost. The stamp
-// count is what a page can show, and the bundle is the artwork times the stamps that share it, so
-// a large impression buys fewer stamps and a small one the full count.
+// count is what a page can show, and the artwork budget is the document's: every distinct
+// impression is held once and shared by the stamps that carry it, so the count and the bytes are
+// two independent bounds rather than a product.
 constexpr std::size_t kMaxSealStamps = 256;
-constexpr std::size_t kMaxSealBundleBytes = 64u * 1024u * 1024u;
+constexpr std::size_t kMaxSealArtworkBytes = 64u * 1024u * 1024u;
 
 // Whether a complete local header starts at `at`: its fixed 30 bytes are present, the name and
 // extra lengths are ones a ZIP writer would write, the name holds no control character, and the
@@ -130,9 +131,6 @@ std::vector<std::byte> embedded_package(std::span<const std::byte> signed_value)
     ++candidates;
     const std::optional<std::size_t> size = zip_size_at(signed_value, at);
     if (!size || *size > kMaxArtworkBytes) {
-      continue;
-    }
-    if (!size) {
       continue;
     }
     const std::span<const std::byte> candidate = signed_value.subspan(at, *size);
@@ -244,16 +242,19 @@ std::vector<std::byte> embedded_image(std::span<const std::byte> blob, int* widt
       break;
     }
     ++candidates;
+    // The walk stops where an acceptable picture would end: one longer than the artwork cap is
+    // discarded below, so searching past that point could only find what is already refused.
+    const std::size_t limit = (std::min)(blob.size(), at + kMaxArtworkBytes + 8);
     if (std::memcmp(blob.data() + at, kPngSignature, sizeof kPngSignature) == 0) {
       // The end chunk is what bounds the picture; the DER's own framing follows it.
-      for (std::size_t scan = at; scan + 8 <= blob.size(); ++scan) {
+      for (std::size_t scan = at; scan + 8 <= limit; ++scan) {
         if (std::memcmp(blob.data() + scan, "IEND", 4) == 0) {
           end = scan + 8;
           break;
         }
       }
     } else if (le16(blob, at) == 0xFFD8) {
-      for (std::size_t scan = at + 2; scan + 2 <= blob.size(); ++scan) {
+      for (std::size_t scan = at + 2; scan + 2 <= limit; ++scan) {
         if (le16(blob, scan) == 0xFFD9) {
           end = scan + 2;
           break;
@@ -275,8 +276,10 @@ std::vector<std::byte> embedded_image(std::span<const std::byte> blob, int* widt
 }
 
 // One signature document: the stamps it declares, each carrying the seal it found.
-void append_signature(const Package& package, std::string_view entry,
-                      std::vector<SealStamp>& out) {
+void append_signature(const Package& package, std::string_view entry, std::vector<SealStamp>& out,
+                      std::size_t& artwork_budget) {
+  // The cap is the document's, so this signature's stamps are allowed whatever room the earlier
+  // ones left.
   if (out.size() >= kMaxSealStamps) {
     return;
   }
@@ -336,11 +339,15 @@ void append_signature(const Package& package, std::string_view entry,
     }
   }
 
-  // One artwork, shared: the blob is made once here and every stamp holds the same pointer.
+  // One artwork, shared: the blob is made once here and every stamp holds the same pointer. The
+  // document's artwork budget is spent once per impression, and an impression it cannot afford is
+  // dropped rather than refused: the stamps still report their place, with no artwork.
   const std::size_t artwork_bytes = seal.size() + image.size();
-  std::size_t allowed = kMaxSealStamps;
-  if (artwork_bytes > 0) {
-    allowed = (std::min)(allowed, kMaxSealBundleBytes / artwork_bytes);
+  if (artwork_bytes > artwork_budget) {
+    seal.clear();
+    image.clear();
+  } else {
+    artwork_budget -= artwork_bytes;
   }
   std::shared_ptr<const std::vector<std::byte>> package_blob;
   if (!seal.empty()) {
@@ -351,7 +358,7 @@ void append_signature(const Package& package, std::string_view entry,
     image_blob = std::make_shared<const std::vector<std::byte>>(std::move(image));
   }
   for (const schema::StampAnnot& annot : signature_model.signed_info.stamp_annots) {
-    if (out.size() >= allowed) {
+    if (out.size() >= kMaxSealStamps) {
       break;
     }
     SealStamp stamp;
@@ -373,6 +380,7 @@ void append_signature(const Package& package, std::string_view entry,
 
 std::vector<SealStamp> read_seals(const Package& package) {
   std::vector<SealStamp> stamps;
+  std::size_t artwork_budget = kMaxSealArtworkBytes;
   const std::string signatures_entry(without_leading_slashes(package.signatures_entry()));
   if (signatures_entry.empty()) {
     return stamps;
@@ -405,7 +413,8 @@ std::vector<SealStamp> read_seals(const Package& package) {
     if (signature.base_loc.empty()) {
       continue;
     }
-    append_signature(package, package_path(signatures_dir, signature.base_loc), stamps);
+    append_signature(package, package_path(signatures_dir, signature.base_loc), stamps,
+                     artwork_budget);
   }
   return stamps;
 }

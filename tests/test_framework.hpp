@@ -114,7 +114,9 @@ inline void Registry::end_case() { total_failures_ += case_failures_; }
 
 inline void Registry::record_failure(const std::string& message, const char* file, int line) {
   ++case_failures_;
-  std::printf("  FAIL %s:%d: %s\n", file, line, message.c_str());
+  if (!quiet_) {
+    std::printf("  FAIL %s:%d: %s\n", file, line, message.c_str());
+  }
 }
 
 inline int Registry::run_all(const char* filter, const char* skip_backend) {
