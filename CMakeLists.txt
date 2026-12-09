@@ -54,14 +54,14 @@ add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.c
                                     src/ofd/page_layout.cpp
                                     src/ofd/outline.cpp src/doc/outline.cpp
                                     src/ofd/signature.cpp src/render/backend.cpp
-                                    src/render/d2d_factory.cpp
+                                    src/render/d2d/d2d_factory.cpp
                                     src/render/font_style.cpp src/render/system_module.cpp
                                     src/render/font_name.cpp
                                     src/render/image_mask.cpp
-                                    src/render/gradient_raster.cpp src/render/d2d_backend.cpp
-                                    src/render/canvas.cpp src/render/d2d_canvas.cpp
-                                    src/render/d2d_device.cpp src/render/d2d_fonts.cpp
-                                    src/render/d2d_images.cpp
+                                    src/render/gradient_raster.cpp src/render/d2d/d2d_backend.cpp
+                                    src/render/canvas.cpp src/render/d2d/d2d_canvas.cpp
+                                    src/render/d2d/d2d_device.cpp src/render/d2d/d2d_fonts.cpp
+                                    src/render/d2d/d2d_images.cpp
                                     src/render/gdiplus/gdiplus_backend.cpp
                                     src/render/gdiplus/gdiplus_canvas.cpp
                                     src/render/gdiplus/gdiplus_device.cpp
@@ -96,8 +96,8 @@ file(GLOB_RECURSE ofdview_render_sources CONFIGURE_DEPENDS
 set(ofdview_render_surface_files
     src/render/backend.hpp
     src/render/backend.cpp
-    src/render/d2d_backend.hpp
-    src/render/d2d_backend.cpp
+    src/render/d2d/d2d_backend.hpp
+    src/render/d2d/d2d_backend.cpp
     src/render/gdiplus/gdiplus_backend.hpp
     src/render/gdiplus/gdiplus_backend.cpp)
 foreach(ofdview_render_source IN LISTS ofdview_render_sources)

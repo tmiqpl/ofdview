@@ -1,10 +1,10 @@
-#include "render/d2d_images.hpp"
+#include "render/d2d/d2d_images.hpp"
 
 #include <cstddef>
 #include <string>
 #include <utility>
 
-#include "render/d2d_factory.hpp"
+#include "render/d2d/d2d_factory.hpp"
 #include "render/image_mask.hpp"
 
 namespace ofd::render {

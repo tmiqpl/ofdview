@@ -17,11 +17,11 @@
 
 #include "ofd/display_list.hpp"
 #include "render/backend.hpp"
-#include "render/d2d_canvas.hpp"
-#include "render/d2d_device.hpp"
-#include "render/d2d_factory.hpp"
-#include "render/d2d_fonts.hpp"
-#include "render/d2d_images.hpp"
+#include "render/d2d/d2d_canvas.hpp"
+#include "render/d2d/d2d_device.hpp"
+#include "render/d2d/d2d_factory.hpp"
+#include "render/d2d/d2d_fonts.hpp"
+#include "render/d2d/d2d_images.hpp"
 
 namespace ofd::render {
 

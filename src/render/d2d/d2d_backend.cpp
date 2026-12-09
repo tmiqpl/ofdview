@@ -1,4 +1,4 @@
-#include "render/d2d_backend.hpp"
+#include "render/d2d/d2d_backend.hpp"
 
 #include <d2d1.h>
 #include <wincodec.h>
@@ -13,8 +13,8 @@
 #include <utility>
 
 #include "ofd/paint_page.hpp"
-#include "render/d2d_canvas.hpp"
-#include "render/d2d_device.hpp"
+#include "render/d2d/d2d_canvas.hpp"
+#include "render/d2d/d2d_device.hpp"
 #include "render/render_error.hpp"
 
 namespace ofd::render {

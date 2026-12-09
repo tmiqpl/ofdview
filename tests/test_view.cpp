@@ -26,7 +26,7 @@
 #include "ofd_fixture.hpp"
 #include "ofdview/ofdview.h"
 #include "pixel.hpp"
-#include "render/d2d_backend.hpp"
+#include "render/d2d/d2d_backend.hpp"
 #include "test_framework.hpp"
 #include "view/view_internal.hpp"
 #include "window_host.hpp"

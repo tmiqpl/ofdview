@@ -20,7 +20,7 @@
 #include "ofd/display_list.hpp"
 #include "ofd/text_shape.hpp"
 #include "ofd_fixture.hpp"
-#include "render/d2d_fonts.hpp"
+#include "render/d2d/d2d_fonts.hpp"
 #include "render/font_style.hpp"
 #include "render/fonts.hpp"
 #include "test_framework.hpp"

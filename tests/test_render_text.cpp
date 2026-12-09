@@ -19,7 +19,7 @@
 #include "ofd/display_list.hpp"
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
-#include "render/d2d_fonts.hpp"
+#include "render/d2d/d2d_fonts.hpp"
 #include "test_framework.hpp"
 
 namespace {

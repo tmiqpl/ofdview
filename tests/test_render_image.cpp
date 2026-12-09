@@ -11,7 +11,7 @@
 #include "ofd/units.hpp"
 #include "ofd_fixture.hpp"
 #include "pixel.hpp"
-#include "render/d2d_images.hpp"
+#include "render/d2d/d2d_images.hpp"
 #include "render/image_mask.hpp"
 #include "test_framework.hpp"
 

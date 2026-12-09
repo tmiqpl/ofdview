@@ -1,4 +1,4 @@
-#include "render/d2d_canvas.hpp"
+#include "render/d2d/d2d_canvas.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -8,8 +8,8 @@
 #include <string>
 #include <vector>
 
-#include "render/d2d_fonts.hpp"
-#include "render/d2d_images.hpp"
+#include "render/d2d/d2d_fonts.hpp"
+#include "render/d2d/d2d_images.hpp"
 #include "render/gradient_raster.hpp"
 #include "render/render_error.hpp"
 
