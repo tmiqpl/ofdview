@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace ofd::render {
 
@@ -88,7 +89,8 @@ class ImageStore {
 
   // `picture` becomes the resident entry for `key`: its bytes are accounted for, and older entries
   // are evicted until what is left fits. A caller adds only a picture it has just decoded, so
-  // `picture` is never null.
+  // `picture` is never null, and only after a `find` for `key` missed, so `key` is not resident --
+  // a second entry under a resident name would be one the map could not reach.
   const Picture* add(std::string key, std::unique_ptr<Picture> picture) {
     const std::size_t cost = picture->bytes();
     lru_.push_front(key);

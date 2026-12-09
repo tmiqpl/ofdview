@@ -60,7 +60,7 @@ std::vector<std::string> style_candidates(std::string_view requested, bool fixed
     if (name.empty() ||
         std::any_of(candidates.begin(), candidates.end(),
                     [&name](const std::string& candidate) {
-                      return std::string_view(candidate) == name;
+                      return candidate == name;
                     })) {
       return;
     }

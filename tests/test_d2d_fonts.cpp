@@ -594,6 +594,9 @@ TEST(style_candidates_names_the_family_then_the_stand_in_then_the_shape) {
   CHECK_EQ(fixed[1], std::string("Consolas"));
   CHECK_EQ(fixed[2], std::string("Courier New"));
   CHECK_EQ(fixed[3], std::string("Lucida Console"));
+
+  CHECK(style_candidates("Consolas", true, false) ==
+        (std::vector<std::string>{"Consolas", "Courier New", "Lucida Console"}));
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_prefers_the_style_a_missing_name_declares) {

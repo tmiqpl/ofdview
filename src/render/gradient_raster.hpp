@@ -1,5 +1,4 @@
-#ifndef OFDVIEW_RENDER_GRADIENT_RASTER_HPP
-#define OFDVIEW_RENDER_GRADIENT_RASTER_HPP
+#pragma once
 
 // Computing a radial ramp's colour in software, for the rasteriser that cannot ask for one.
 //
@@ -55,5 +54,3 @@ bool rasterise_ramp(const Shader& ramp, const RampBounds& bounds, float scale, i
                     int& height, std::vector<std::uint32_t>& pixels);
 
 }  // namespace ofd::render
-
-#endif  // OFDVIEW_RENDER_GRADIENT_RASTER_HPP

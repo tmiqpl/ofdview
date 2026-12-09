@@ -102,7 +102,8 @@ TEST(rasterise_ramp_samples_its_bounds_at_the_scale_it_is_given) {
   // The first sample is the ramp at the centre of the first source pixel, (10.25, 5.25) in the
   // page: 0.354 from the centre of a circle of radius two, so a dark grey. A sample that lost the
   // bounds' origin would fall outside the circle and pad to white instead.
-  CHECK_EQ(pixels.front(), ofd::render::ramp_colour(ramp, ofd::render::radial_position(ramp, 10.25f, 5.25f)));
+  CHECK_EQ(pixels.front(),
+           ofd::render::ramp_colour(ramp, ofd::render::radial_position(ramp, 10.25f, 5.25f)));
 
   // A ramp wider than the cap is sampled at the cap, so a wrongly written boundary cannot cost a
   // gigabyte of pixels. Both sides are pinned: 4000 DIP at 0.512 pixels per DIP is the 2048 cap

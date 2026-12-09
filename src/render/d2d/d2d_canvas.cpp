@@ -337,7 +337,9 @@ bool D2dCanvas::fill_with_software_ramp(const Shader& ramp, ID2D1Geometry* geome
   }
   // The samples are 0xAARRGGBB with straight alpha -- the seam's own order -- and the bitmap is
   // declared premultiplied because that is the one Direct2D blends. Premultiply them here, as the
-  // GDI+ canvas does, so a translucent ramp is the same picture on both backends.
+  // GDI+ canvas does, so at full paint opacity a ramp is the same picture on both backends. The
+  // paint's own alpha is not folded in here, though the GDI+ canvas folds it into its own ramp:
+  // this fill has no opacity to spend, and closing that gap is left for another day.
   for (std::uint32_t& word : pixels) {
     const std::uint32_t alpha = word >> 24;
     if (alpha == 0xFFu) {

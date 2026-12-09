@@ -1,5 +1,4 @@
-#ifndef OFDVIEW_RENDER_IMAGE_MASK_HPP
-#define OFDVIEW_RENDER_IMAGE_MASK_HPP
+#pragma once
 
 // Cutting a picture out with its `ImageMask`. 表 43 makes the mask a 二值图 -- a picture of two
 // values -- of the same size as the picture it masks: a light pixel shows the picture there, a
@@ -42,5 +41,3 @@ struct MaskView {
 bool apply_binary_mask(const PixelView& picture, const MaskView& mask) noexcept;
 
 }  // namespace ofd::render
-
-#endif  // OFDVIEW_RENDER_IMAGE_MASK_HPP
