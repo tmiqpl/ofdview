@@ -587,7 +587,7 @@ TEST(style_candidates_names_the_family_then_the_stand_in_then_the_shape) {
   CHECK_EQ(song[0], std::string("\xE5\xAE\x8B\xE4\xBD\x93"));
   CHECK_EQ(song[1], std::string("SimSun"));
 
-  // Fixed width wins over serif, and a substitute that names the family itself is not repeated.
+  // Fixed width wins over serif.
   const std::vector<std::string> fixed = style_candidates("Arial", true, true);
   REQUIRE(fixed.size() == 4);
   CHECK_EQ(fixed[0], std::string("Arial"));
@@ -595,6 +595,7 @@ TEST(style_candidates_names_the_family_then_the_stand_in_then_the_shape) {
   CHECK_EQ(fixed[2], std::string("Courier New"));
   CHECK_EQ(fixed[3], std::string("Lucida Console"));
 
+  // A substitute that names the family itself is not repeated.
   CHECK(style_candidates("Consolas", true, false) ==
         (std::vector<std::string>{"Consolas", "Courier New", "Lucida Console"}));
 }

@@ -90,15 +90,18 @@ class ImageStore {
   // `picture` becomes the resident entry for `key`: its bytes are accounted for, and older entries
   // are evicted until what is left fits. A caller adds only a picture it has just decoded, so
   // `picture` is never null, and only after a `find` for `key` missed, so `key` is not resident --
-  // a second entry under a resident name would be one the map could not reach.
+  // a second entry under a resident name would be one the map could not reach. The answer is that
+  // picture, held before it moves into the map, so the return does not depend on the map accepting
+  // it.
   const Picture* add(std::string key, std::unique_ptr<Picture> picture) {
     const std::size_t cost = picture->bytes();
+    const Picture* const resident = picture.get();
     lru_.push_front(key);
     entries_.emplace(lru_.front(), Entry{std::move(picture), lru_.begin()});
     used_bytes_ += cost;
     evict_to_budget();
     pinned_key_ = key;
-    return entries_.find(lru_.front())->second.picture.get();
+    return resident;
   }
 
   // Every resident picture, in no particular order.

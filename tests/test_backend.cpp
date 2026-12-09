@@ -1730,6 +1730,10 @@ TEST(page_pixels_answers_a_pixel_for_a_measure_it_cannot_round) {
   // conversion happens to leave behind: a page nobody can measure is still a page of one pixel.
   CHECK_EQ(ofd::render::page_pixels(std::nanf(""), 1.0f), 1);
   CHECK_EQ(ofd::render::page_pixels(1.0f, std::numeric_limits<float>::infinity()), 1);
+  CHECK_EQ(ofd::render::page_pixels(1.0e30f, 1.0e30f), 1);
+  // That product is infinite; this one is finite and still no page, so the guard has to cover a
+  // value lround can take but an int cannot hold.
+  CHECK_EQ(ofd::render::page_pixels(1.0e30f, 2.0f), 1);
 }
 
 TEST(prepare_page_export_checks_the_request_both_backends_share) {

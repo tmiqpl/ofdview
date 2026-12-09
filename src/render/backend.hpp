@@ -56,7 +56,8 @@ inline constexpr unsigned kBaseDpi = 96;
 
 // One side of a page `dip` long, at `scale` pixels per DIP, in pixels: rounded to the nearest pixel
 // and never less than one, because a page of no pixels is a surface no rasteriser can make. A
-// measure that is not finite is answered one pixel too, because there is no rounding to do.
+// measure that cannot be rounded -- not finite, or too large for an int -- is answered one pixel
+// too.
 int page_pixels(float dip, float scale) noexcept;
 
 // The argument check both render_page() implementations open with: clears `*error` and zeroes

@@ -1,5 +1,6 @@
 #include "render/backend.hpp"
 
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -70,12 +71,15 @@ std::unique_ptr<Backend> create_gdiplus(std::string* error) {
 }  // namespace
 
 int page_pixels(float dip, float scale) noexcept {
-  // lround is undefined for a value that is not finite: a page nobody can measure is answered a
-  // pixel, the same as one that rounds to none.
-  if (!std::isfinite(dip) || !std::isfinite(scale)) {
+  // lround is undefined for a value that is not finite, and its answer does not fit an int when the
+  // product is finite but too large: a page nobody can measure is answered a pixel, the same as one
+  // that rounds to none.
+  const float pixels_estimate = dip * scale;
+  if (!std::isfinite(pixels_estimate) ||
+      static_cast<double>(pixels_estimate) > static_cast<double>(INT_MAX)) {
     return 1;
   }
-  const int pixels = static_cast<int>(std::lround(dip * scale));
+  const int pixels = static_cast<int>(std::lround(pixels_estimate));
   return pixels > 0 ? pixels : 1;
 }
 
