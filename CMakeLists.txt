@@ -136,7 +136,8 @@ endforeach()
 # architectures; the linker fails on an entry whose symbol does not exist, and
 # tests/test_dll_exports.cpp fails a list that lost one the headers declare.
 add_library(ofdview SHARED $<TARGET_OBJECTS:ofdview_objects>
-                         ${CMAKE_CURRENT_SOURCE_DIR}/src/api/ofdview.def)
+                         ${CMAKE_CURRENT_SOURCE_DIR}/src/api/ofdview.def
+                         ${CMAKE_CURRENT_SOURCE_DIR}/src/api/ofdview.rc)
 # Everything the DLL links is its own business: a host imports the API and nothing else, so the
 # rasterisers, COM and the two vendored libraries stay PRIVATE. A host that also passes these
 # libraries to its own link is unaffected; one that does not still gets a working ofdview.dll.
