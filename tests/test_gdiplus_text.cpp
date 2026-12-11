@@ -313,7 +313,7 @@ std::unique_ptr<GdiPlusFontLibrary> library_holding(const std::vector<std::byte>
   constexpr int kAttempts = 32;
   for (int attempt = 0; attempt < kAttempts; ++attempt) {
     auto library = std::make_unique<GdiPlusFontLibrary>();
-    if (library->from_memory(bytes, family, index) == nullptr) {
+    if (library->register_embedded_font(bytes, family, index) == nullptr) {
       continue;
     }
     const ShapedRun shaped = ofd::shape_run(run, *library);
@@ -437,7 +437,7 @@ TEST(gdiplus_text_slants_a_family_that_has_no_italic_face) {
   // a Font made with the italic style, which is what synthesises the slant.
   ensure_gdiplus_started();
   GdiPlusFontLibrary library;
-  REQUIRE(library.from_memory(font, "Upright Only", 0) != nullptr);
+  REQUIRE(library.register_embedded_font(font, "Upright Only", 0) != nullptr);
   const auto* const upright_face =
       dynamic_cast<const GdiPlusTypeface*>(library.embedded(0, FontRequest{}));
   REQUIRE(upright_face != nullptr);
@@ -629,9 +629,9 @@ TEST(gdiplus_distinguishes_same_size_embedded_fonts) {
   REQUIRE(!first_file.empty());
   REQUIRE(first_file.size() == second_file.size());
   REQUIRE(first_file != second_file);
-  const auto* first = fonts.from_memory(first_file, "Subset", 0);
+  const auto* first = fonts.register_embedded_font(first_file, "Subset", 0);
   REQUIRE(first != nullptr);
-  const auto* second = fonts.from_memory(second_file, "Subset", 1);
+  const auto* second = fonts.register_embedded_font(second_file, "Subset", 1);
   // GDI+ can report a reused internal family name even for separate registrations. The
   // collection cache must still decide both file payloads independently.
   CHECK_EQ(fonts.decided_files_for_testing(), 2u);
@@ -753,7 +753,7 @@ TEST(gdiplus_fonts_a_refused_file_is_decided_once) {
   run.embedded_font = 0;
 
   GdiPlusFontLibrary library;
-  CHECK(library.from_memory(junk, family, 0) == nullptr);
+  CHECK(library.register_embedded_font(junk, family, 0) == nullptr);
   CHECK_EQ(library.decided_files_for_testing(), std::size_t{1});
   const ShapedRun first = ofd::shape_run(run, library);
   const Typeface* const first_face = first_face_of(first);
@@ -763,7 +763,7 @@ TEST(gdiplus_fonts_a_refused_file_is_decided_once) {
 
   // Offered again -- a repaint of the same page: no second decision, no different face, and the
   // same count, because the same file was refused for the same run.
-  CHECK(library.from_memory(junk, family, 0) == nullptr);
+  CHECK(library.register_embedded_font(junk, family, 0) == nullptr);
   CHECK_EQ(library.decided_files_for_testing(), std::size_t{1});
   const ShapedRun again = ofd::shape_run(run, library);
   CHECK(first_face_of(again) == first_face);
@@ -794,7 +794,7 @@ TEST(gdiplus_text_glyph_less_embedded_subset_falls_back) {
     run.embedded_font = 0;
 
     GdiPlusFontLibrary library;
-    static_cast<void>(library.from_memory(bytes, family, 0));
+    static_cast<void>(library.register_embedded_font(bytes, family, 0));
     const ShapedRun shaped = ofd::shape_run(run, library);
 
     DisplayList list = canvas();
@@ -869,7 +869,7 @@ TEST(gdiplus_text_draws_a_nameless_subset_by_glyph_index) {
   run.advances_are_absolute = true;
 
   GdiPlusFontLibrary library;
-  REQUIRE(library.from_memory(font, run.font_family, 0) != nullptr);
+  REQUIRE(library.register_embedded_font(font, run.font_family, 0) != nullptr);
   const Typeface* const face = library.embedded(0, request_of(run));
   REQUIRE(face != nullptr);
   // The document's own file answered, not a substitute, and nothing was counted as degraded.
@@ -997,7 +997,7 @@ TEST(gdiplus_text_survives_reset_document) {
 
   {
     GdiPlusFontLibrary library;
-    REQUIRE(library.from_memory(store_font, store_family, 0) != nullptr);
+    REQUIRE(library.register_embedded_font(store_font, store_family, 0) != nullptr);
     const ShapedRun shaped = ofd::shape_run(run_of(store_family), library);
     REQUIRE(first_face_of(shaped) != nullptr);
     // The document's face when GDI+ takes the bytes, the chain's face when it does not; the count says
@@ -1016,7 +1016,7 @@ TEST(gdiplus_text_survives_reset_document) {
 
     // The next document's font registers like the first one did, with nothing left of the first.
     library.reset();
-    REQUIRE(library.from_memory(next_font, next_family, 0) != nullptr);
+    REQUIRE(library.register_embedded_font(next_font, next_family, 0) != nullptr);
     const ShapedRun next = ofd::shape_run(run_of(next_family), library);
     REQUIRE(first_face_of(next) != nullptr);
     CHECK_EQ(first_face_of(next) == library.embedded(0, request_of(run_of(next_family))),
@@ -1028,9 +1028,9 @@ TEST(gdiplus_text_survives_reset_document) {
   // backend of its own, so its page says nothing about this library's state.
   {
     GdiPlusFontLibrary library;
-    static_cast<void>(library.from_memory(store_font, store_family, 0));
+    static_cast<void>(library.register_embedded_font(store_font, store_family, 0));
     library.reset();
-    REQUIRE(library.from_memory(store_font, store_family, 0) != nullptr);
+    REQUIRE(library.register_embedded_font(store_font, store_family, 0) != nullptr);
     const ShapedRun shaped = ofd::shape_run(run_of(store_family), library);
     REQUIRE(first_face_of(shaped) != nullptr);
     // The document's face when GDI+ takes the bytes a second time, the chain's when it does not; the
@@ -1139,14 +1139,14 @@ TEST(gdiplus_glyph_indices_answer_with_the_run_s_own_file) {
   CHECK_EQ(static_cast<int>(shaped.segments.front().glyphs[0]), 1);
 
   // The same file on the next paint, not a second registration of it.
-  REQUIRE(library->from_memory(font, family, 0) != nullptr);
+  REQUIRE(library->register_embedded_font(font, family, 0) != nullptr);
   CHECK(library->embedded(0, request_of(run)) == face);
   CHECK(first_face_of(ofd::shape_run(run, *library)) == face);
 
   // Slot zero on the next page names a different (unloadable) subset. Never draw its glyph indices
   // through the previous page's file, even when the family names match.
   const std::vector<std::byte> refused;
-  CHECK(library->from_memory(refused, family, 0) == nullptr);
+  CHECK(library->register_embedded_font(refused, family, 0) == nullptr);
   CHECK(library->embedded(0, request_of(run)) == nullptr);
   const ShapedRun replaced = ofd::shape_run(run, *library);
   REQUIRE(first_face_of(replaced) != nullptr);
@@ -1154,7 +1154,7 @@ TEST(gdiplus_glyph_indices_answer_with_the_run_s_own_file) {
   CHECK(replaced.degraded > 0);
 
   // The page's own file again, and the run is drawn with it once more.
-  REQUIRE(library->from_memory(font, family, 0) != nullptr);
+  REQUIRE(library->register_embedded_font(font, family, 0) != nullptr);
   const Typeface* const again = library->embedded(0, request_of(run));
   REQUIRE(again != nullptr);
   CHECK(first_face_of(ofd::shape_run(run, *library)) == again);

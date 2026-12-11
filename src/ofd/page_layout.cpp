@@ -10,7 +10,7 @@
 
 #include "ofd/layout.hpp"
 #include "ofd/schema/page.hpp"
-#include "ofd/schema/read.hpp"
+#include "ofd/schema/xml_reader.hpp"
 #include "ofd/units.hpp"
 
 namespace ofd {
@@ -154,7 +154,7 @@ std::string diagnostic_report(int index0, const schema::Diagnostics& diagnostics
 
 SealSet load_seals(const Package& package) {
   SealSet seals;
-  seals.stamps = read_seals(package);
+  seals.stamps = extract_seal_stamps(package);
   fill_seal_lists(seals);
   return seals;
 }

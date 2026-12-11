@@ -20,7 +20,7 @@
 #include "ofdview/ofdview.h"
 #include "render/d2d/d2d_backend.hpp"
 #include "test_framework.hpp"
-#include "view/view_internal.hpp"
+#include "view/view_core.hpp"
 #include "window_host.hpp"
 
 namespace {
@@ -432,7 +432,7 @@ TEST(view_degraded_fonts_are_reported_per_page) {
   }
   CHECK_EQ(errors, 1);
   CHECK(message.find("page 2") != std::string::npos);
-  CHECK(view.core()->page_list(1).degraded_font_count > 0);
+  CHECK(view.core()->borrow_page_display_list(1).degraded_font_count > 0);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, view_destroy_during_no_paint_is_safe) {
@@ -507,7 +507,7 @@ TEST(view_wheel_at_bottom_does_not_overscroll) {
 
   // The limit is the document's own height less the client area: at 96 DPI and 100% one DIP is
   // one pixel, so the client shows exactly its height in document DIP.
-  const ofd::DisplayList& last = view.core()->page_list(2);
+  const ofd::DisplayList& last = view.core()->borrow_page_display_list(2);
   const float content_height = view.core()->page_tops_dip[2] + last.height_dip;
   const float limit = content_height - 600.0f;
   CHECK(limit > 0.0f);
@@ -643,7 +643,7 @@ TEST(view_page_list_answers_with_the_page_it_was_asked_for) {
   // Laid out from scratch, so the report comes out of the layout itself: the callback jumps to the
   // second page, which lays that page out too, in the middle of the call asking for the first.
   view.core()->document->drop_cached_layouts();
-  const ofd::DisplayList& first = view.core()->page_list(0);
+  const ofd::DisplayList& first = view.core()->borrow_page_display_list(0);
   CHECK_EQ(jump.jumps, 1);
   CHECK_EQ(ofd_view_current_page(view.get()), 1);
   // The page that comes back is the one that was asked for, not whatever the callback left newest
@@ -732,7 +732,7 @@ TEST(view_relaying_a_page_reads_no_entry_again) {
   // goes through the package's entry cache: neither the page's XML nor its font is inflated a
   // second time.
   view.core()->document->drop_cached_layouts();
-  const ofd::DisplayList& list = view.core()->page_list(0);
+  const ofd::DisplayList& list = view.core()->borrow_page_display_list(0);
   CHECK_EQ(list.embedded_fonts.size(), std::size_t{1});
   CHECK_EQ(view.core()->document->package().extract_count(), after_open);
 }
@@ -885,7 +885,7 @@ TEST(view_fit_uses_the_content_box) {
 
   // The second page starts one gap below the first page as it is painted, not below the height
   // Document.xml claims for it.
-  const float first_height = view.core()->page_list(0).height_dip;
+  const float first_height = view.core()->borrow_page_display_list(0).height_dip;
   CHECK(std::abs(view.core()->page_tops_dip[1] - (first_height + 12.0f)) < 0.01f);
 
   // Fitting the whole page fits the content's height, which is what the client shows.
@@ -920,10 +920,10 @@ TEST(view_page_offsets_update_when_another_page_is_measured) {
   REQUIRE(view.get() != nullptr);
   const TemporaryPackage package(make_pages_ofd({"", "", "", ""}, 210.0f, 297.0f, 210.0f, 200.0f));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
-  static_cast<void>(view.core()->page_list(1));
+  static_cast<void>(view.core()->borrow_page_display_list(1));
   CHECK(std::fabs(view.core()->page_tops_dip[2] - 1535.811f) < 0.02f);
-  static_cast<void>(view.core()->page_list(2));
-  static_cast<void>(view.core()->page_list(3));
+  static_cast<void>(view.core()->borrow_page_display_list(2));
+  static_cast<void>(view.core()->borrow_page_display_list(3));
   view.core()->relayout();
   CHECK(std::fabs(view.core()->page_tops_dip[3] - 2303.717f) < 0.02f);
 }
@@ -948,7 +948,7 @@ TEST(view_close_returns_to_fit_width) {
 
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
   view.resize(400, 300);
-  const float expected = 400.0f / view.core()->page_list(0).width_dip;
+  const float expected = 400.0f / view.core()->borrow_page_display_list(0).width_dip;
   CHECK(std::abs(ofd_view_zoom(view.get()) - expected) < 0.001f);
 }
 

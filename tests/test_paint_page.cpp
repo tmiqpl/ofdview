@@ -1017,7 +1017,7 @@ TEST(paint_page_registers_a_pages_embedded_files_before_any_run) {
   const std::size_t skipped = ofd::paint_page(list, device, placement_of(0, 0, 1));
 
   REQUIRE(device.fonts_.asks.size() >= 2);
-  CHECK(device.fonts_.asks[0] == "from_memory:Subset");  // the page's files first
+  CHECK(device.fonts_.asks[0] == "register_embedded_font:Subset");  // the page's files first
   CHECK(device.fonts_.asks[1] == "match:Latin");         // and only then the run's own face
   CHECK(count_of(device, Kind::DrawGlyphs) == 1);
   CHECK(skipped == 0);

@@ -234,14 +234,15 @@ class FakeTypeface final : public ofd::render::Typeface {
 };
 
 // The faces one target holds, and what it was asked for. A file the case makes readable is
-// registered under the name the document gave it and answers `from_memory` and `embedded`; the
-// installed faces answer `match` by family and `fallback_for` by character, so a case can say which
+// registered under the name the document gave it and answers `register_embedded_font` and
+// `embedded`; the installed faces answer `match` by family and `fallback_for` by character, so a case can say which
 // face answers and which one has to stand in.
 class RecordingFontLibrary final : public ofd::render::FontLibrary {
  public:
-  const ofd::render::Typeface* from_memory(std::span<const std::byte>, std::string_view name,
-                                           std::size_t index) override {
-    asks.push_back("from_memory:" + std::string(name));
+  const ofd::render::Typeface* register_embedded_font(std::span<const std::byte>,
+                                                      std::string_view name,
+                                                      std::size_t index) override {
+    asks.push_back("register_embedded_font:" + std::string(name));
     const ofd::render::Typeface* face = nullptr;
     for (const ReadableFile& file : readable_files) {
       if (file.name == name) {
@@ -317,7 +318,7 @@ class RecordingFontLibrary final : public ofd::render::FontLibrary {
   mutable ofd::render::FontRequest embedded_request;
   mutable std::string embedded_family;
   // What the translator asked for, in order, as `match:<family>`, `fallback:<codepoint>` and
-  // `from_memory:<name>`.
+  // `register_embedded_font:<name>`.
   std::vector<std::string> asks;
 };
 

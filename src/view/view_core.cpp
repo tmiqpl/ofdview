@@ -1,4 +1,4 @@
-#include "view/view_internal.hpp"
+#include "view/view_core.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -14,9 +14,9 @@
 #include "ofd/layout.hpp"
 #include "ofd/paint_page.hpp"
 #include "ofd/schema/page.hpp"
-#include "ofd/schema/read.hpp"
-#include "ofd/signature.hpp"
-#include "ofd/path.hpp"
+#include "ofd/schema/xml_reader.hpp"
+#include "ofd/seal_artwork.hpp"
+#include "ofd/package_paths.hpp"
 #include "ofd/units.hpp"
 
 namespace ofd::ui {
@@ -509,7 +509,7 @@ void ViewCore::relayout() {
       // The page on show is laid out first, so the fit below is measured against the box that page
       // will paint at. A page the package cannot lay out costs the fallback size, not the layout.
       try {
-        static_cast<void>(page_list(std::clamp(current_page, 0, count - 1)));
+        static_cast<void>(borrow_page_display_list(std::clamp(current_page, 0, count - 1)));
       } catch (const std::exception&) {
       }
       // Laying that page out is what reports a page whose text fell back to a system font, and
@@ -570,11 +570,11 @@ void ViewCore::apply_fit() {
   zoom = clamp_zoom(value);
 }
 
-const ofd::DisplayList& ViewCore::page_list(int index) {
-  return *page_snapshot(index);
+const ofd::DisplayList& ViewCore::borrow_page_display_list(int index) {
+  return *retain_page_display_list(index);
 }
 
-std::shared_ptr<const ofd::DisplayList> ViewCore::page_snapshot(int index) {
+std::shared_ptr<const ofd::DisplayList> ViewCore::retain_page_display_list(int index) {
   if (document == nullptr) {
     throw std::logic_error("no document is open");
   }
@@ -592,7 +592,7 @@ std::shared_ptr<const ofd::DisplayList> ViewCore::page_snapshot(int index) {
   std::string report;
   bool laid_out_now = false;
   const float previous_height = page_height_dip(index);
-  const auto snapshot = document->page_snapshot(index, &report, &laid_out_now);
+  const auto snapshot = document->retain_page_display_list(index, &report, &laid_out_now);
   if (laid_out_now && backend != nullptr) {
     if (auto* fonts = backend->font_library()) {
       ofd::merge_font_fallback_report(report, index, snapshot->degraded_font_count,
@@ -609,7 +609,7 @@ std::shared_ptr<const ofd::DisplayList> ViewCore::page_snapshot(int index) {
   if (document == nullptr) {
     throw std::logic_error("no document is open");
   }
-  return document->page_snapshot(index);
+  return document->retain_page_display_list(index);
 }
 
 void ViewCore::ensure_backend() {
@@ -621,14 +621,14 @@ void ViewCore::ensure_backend() {
   // backend is fixed for the life of the control: the fonts, the decoded images and the surface all
   // belong to it, so this is the one place one is made, and nothing replaces it afterwards.
   std::string error;
-  backend = render::create(options.backend_kind, options.allow_backend_fallback, &error);
+  backend = render::create_backend(options.backend_kind, options.allow_backend_fallback, &error);
   if (backend == nullptr) {
     throw BackendUnavailable(error.empty() ? "no graphics backend is available" : error);
   }
 }
 
-bool ViewCore::lost(std::int32_t status) const noexcept {
-  return backend != nullptr && backend->lost(status);
+bool ViewCore::needs_surface_recreation(std::int32_t status) const noexcept {
+  return backend != nullptr && backend->needs_surface_recreation(status);
 }
 
 void ViewCore::on_window_destroyed() noexcept {
@@ -647,7 +647,7 @@ void ViewCore::apply_client_size(int width, int height) {
 
   if (backend != nullptr) {
     // The backend answers false only for a surface it could not resize: a lost device is not one,
-    // it is what lost() and recover() are for, and the next paint handles it. Anything the backend
+    // it requires the surface to be recreated, and the next paint handles it. Anything the backend
     // does report is worth reporting here, because the window shows the old size until it is
     // fixed.
     if (!backend->resize(client_width, client_height, dpi) && last_error.empty()) {
@@ -674,8 +674,8 @@ void ViewCore::on_paint() {
   // The backend knows which of its statuses those are, rebuilds everything that belonged to the
   // device -- the font library and the pictures cached for it included -- and the frame is painted
   // once more on the new one.
-  if (lost(status)) {
-    backend->recover();
+  if (needs_surface_recreation(status)) {
+    backend->recreate_surface_after_failure();
     status = paint_frame();
   }
   // The interface promises 0 for a frame that painted -- every success code a backend's presenter
@@ -698,7 +698,7 @@ void ViewCore::on_paint() {
   // for one more frame, and one only: a failure that never clears must not spin the message
   // loop. The request is a flag rather than an InvalidateRect here, because EndPaint
   // validates the region again on the way out; the window procedure honours the flag after it.
-  if (!lost(status) && !paint_retry_pending) {
+  if (!needs_surface_recreation(status) && !paint_retry_pending) {
     paint_retry_pending = true;
     paint_retry_requested = true;
   }
@@ -757,7 +757,7 @@ std::int32_t ViewCore::paint_frame() {
       }
 
       try {
-        frame_pages.push_back(page_snapshot(index));
+        frame_pages.push_back(retain_page_display_list(index));
       } catch (const std::exception& error) {
         // One page the package cannot read must not cost the pages around it.
         last_error = "page " + std::to_string(index + 1) + ": " + error.what();
@@ -850,7 +850,7 @@ bool ViewCore::render_page_bitmap(int page0, float zoom_factor, render::Bitmap* 
   last_error.clear();
   std::string reason;
   try {
-    const auto list = page_snapshot(page0);
+    const auto list = retain_page_display_list(page0);
     // The control's DPI is folded into the scale here, because the backend rasterises at the scale
     // it is given: `dpi` only says what that scale was measured at, so a backend working in DIP
     // knows what to report and none of them scales a second time.

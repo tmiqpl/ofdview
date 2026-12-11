@@ -4,7 +4,7 @@
 // found by this case rather than by the first caller.
 //
 // What the parsed lists cannot say is whether the DLL that got built carries them;
-// tests/test_no_d3d_imports.cpp reads the same image from the outside, and the demo links what
+// tests/test_pe_compatibility.cpp reads the same image from the outside, and the demo links what
 // the import library offers, which is the check that the decoration on x86 resolves.
 
 #include <algorithm>

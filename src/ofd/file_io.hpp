@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "ofd/path.hpp"
+#include "ofd/package_paths.hpp"
 
 namespace ofd::detail {
 

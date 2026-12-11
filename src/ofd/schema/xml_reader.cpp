@@ -1,4 +1,4 @@
-#include "ofd/schema/read.hpp"
+#include "ofd/schema/xml_reader.hpp"
 
 #include <algorithm>
 #include <cstddef>

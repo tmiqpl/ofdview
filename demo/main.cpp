@@ -120,8 +120,8 @@ const wchar_t* backend_label(ofd_backend backend) {
   }
 }
 
-// A positive, one-based page number, consumed in full without allowing integer overflow.
-std::optional<int> parse_export_page(std::wstring_view argument) noexcept {
+// Parses a positive, one-based CLI page number and returns its zero-based index.
+std::optional<int> parse_export_page_index(std::wstring_view argument) noexcept {
   int value = 0;
   for (wchar_t ch : argument) {
     if (ch < L'0' || ch > L'9') return std::nullopt;
@@ -201,14 +201,14 @@ HWND create_child(HWND parent, const wchar_t* class_name, const wchar_t* text, D
 }
 
 // The relation the tree view's `TVM_GETNEXTITEM` asks for, as a typed item handle.
-HTREEITEM tree_next(HWND tree, HTREEITEM item, WPARAM relation) {
+HTREEITEM related_tree_item(HWND tree, HTREEITEM item, WPARAM relation) {
   return reinterpret_cast<HTREEITEM>(
       ::SendMessageW(tree, TVM_GETNEXTITEM, relation, reinterpret_cast<LPARAM>(item)));
 }
 
 // The page an item jumps to, or -1 when it names none: `lParam` holds `page_index + 1` so that a
 // zeroed `lParam` -- a heading -- is distinguishable from a page. False when the item is gone.
-bool item_page(HWND tree, HTREEITEM item, int* page) {
+bool read_outline_item_page(HWND tree, HTREEITEM item, int* page) {
   TVITEMW info{};
   info.mask = TVIF_PARAM;
   info.hItem = item;
@@ -243,14 +243,14 @@ void insert_outline(HWND tree, HTREEITEM parent, const ofd_outline_info* entry) 
 }
 
 // The first item, in the tree's own order, that jumps to `page`; null when no entry names it.
-HTREEITEM item_of_page(HWND tree, HTREEITEM item, int page) {
-  for (; item != nullptr; item = tree_next(tree, item, TVGN_NEXT)) {
+HTREEITEM find_outline_item_for_page(HWND tree, HTREEITEM item, int page) {
+  for (; item != nullptr; item = related_tree_item(tree, item, TVGN_NEXT)) {
     int named = -1;
-    if (item_page(tree, item, &named) && named == page) {
+    if (read_outline_item_page(tree, item, &named) && named == page) {
       return item;
     }
-    if (const HTREEITEM child = tree_next(tree, item, TVGN_CHILD)) {
-      if (const HTREEITEM found = item_of_page(tree, child, page)) {
+    if (const HTREEITEM child = related_tree_item(tree, item, TVGN_CHILD)) {
+      if (const HTREEITEM found = find_outline_item_for_page(tree, child, page)) {
         return found;
       }
     }
@@ -323,10 +323,10 @@ class DemoApp {
   static LRESULT CALLBACK frame_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
   static void view_event(void* user, const ofd_event* event);
 
-  LRESULT handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+  LRESULT handle_window_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
   bool create_children(HWND frame);
   void layout(int width, int height);
-  void command(int id, int notification);
+  void handle_control_command(int id, int notification);
   void apply_zoom_choice(int index);
   void step_page(int delta);
   void open_file_dialog();
@@ -431,10 +431,10 @@ LRESULT CALLBACK DemoApp::frame_proc(HWND hwnd, UINT message, WPARAM wparam, LPA
   if (app == nullptr) {
     return ::DefWindowProcW(hwnd, message, wparam, lparam);
   }
-  return app->handle(hwnd, message, wparam, lparam);
+  return app->handle_window_message(hwnd, message, wparam, lparam);
 }
 
-LRESULT DemoApp::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+LRESULT DemoApp::handle_window_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   switch (message) {
     case WM_CREATE:
       // A frame whose control could not be made is not a demo: refusing the window is the one
@@ -444,7 +444,7 @@ LRESULT DemoApp::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
       layout(static_cast<int>(LOWORD(lparam)), static_cast<int>(HIWORD(lparam)));
       return 0;
     case WM_COMMAND:
-      command(static_cast<int>(LOWORD(wparam)), static_cast<int>(HIWORD(wparam)));
+      handle_control_command(static_cast<int>(LOWORD(wparam)), static_cast<int>(HIWORD(wparam)));
       return 0;
     case WM_NOTIFY:
       handle_outline_notification(reinterpret_cast<const NMHDR*>(lparam));
@@ -587,7 +587,7 @@ void DemoApp::layout(int width, int height) {
   }
 }
 
-void DemoApp::command(int id, int notification) {
+void DemoApp::handle_control_command(int id, int notification) {
   switch (id) {
     case kIdOpen:
       if (notification == BN_CLICKED) {
@@ -793,12 +793,12 @@ void DemoApp::select_outline_page(int page) {
   if (outline_tree_ == nullptr || !outline_shown_) {
     return;
   }
-  const HTREEITEM match = item_of_page(outline_tree_, tree_next(outline_tree_, nullptr, TVGN_ROOT),
-                                       page);
+  const HTREEITEM match = find_outline_item_for_page(
+      outline_tree_, related_tree_item(outline_tree_, nullptr, TVGN_ROOT), page);
   if (match == nullptr) {
     return;
   }
-  if (tree_next(outline_tree_, nullptr, TVGN_CARET) != match) {
+  if (related_tree_item(outline_tree_, nullptr, TVGN_CARET) != match) {
     ::SendMessageW(outline_tree_, TVM_SELECTITEM, TVGN_CARET, reinterpret_cast<LPARAM>(match));
   }
 }
@@ -808,7 +808,7 @@ void DemoApp::activate_outline_item(HTREEITEM item) {
     return;
   }
   int page = -1;
-  if (item == nullptr || !item_page(outline_tree_, item, &page) || page < 0) {
+  if (item == nullptr || !read_outline_item_page(outline_tree_, item, &page) || page < 0) {
     // A heading is part of the outline and jumps nowhere: the click finds no page to go to, which
     // is not a failure to report.
     return;
@@ -865,7 +865,7 @@ void DemoApp::handle_outline_notification(const NMHDR* header) {
   if (header->code == TVN_KEYDOWN) {
     const auto* const key = reinterpret_cast<const NMTVKEYDOWN*>(header);
     if (key->wVKey == VK_RETURN) {
-      activate_outline_item(tree_next(outline_tree_, nullptr, TVGN_CARET));
+      activate_outline_item(related_tree_item(outline_tree_, nullptr, TVGN_CARET));
     }
   }
 }
@@ -996,7 +996,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
       index += 2;
       // An optional 1-based page number, so any page of a long document can be inspected.
       if (index + 1 < arguments.size() && !arguments[index + 1].starts_with(L"--")) {
-        const auto page = parse_export_page(arguments[index + 1]);
+        const auto page = parse_export_page_index(arguments[index + 1]);
         if (!page) {
           ::fwprintf(stderr, L"ofdview_demo: --export-png page must be a positive integer\n");
           return 2;

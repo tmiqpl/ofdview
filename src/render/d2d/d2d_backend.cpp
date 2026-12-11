@@ -25,7 +25,7 @@ using Microsoft::WRL::ComPtr;
 std::int32_t status_of(HRESULT hr) noexcept { return static_cast<std::int32_t>(hr); }
 
 // The status end_frame() hands the caller: 0 for a frame that presented, and the failing HRESULT
-// itself otherwise, which is what lost() reads. Direct2D 1.0's EndDraw presents the frame and
+// itself otherwise, which is what needs_surface_recreation() reads. Direct2D 1.0's EndDraw presents the frame and
 // reports the first failure in it, so a failure here is a frame that did not reach the window.
 std::int32_t frame_status(HRESULT hr) noexcept {
   return SUCCEEDED(hr) ? 0 : static_cast<std::int32_t>(hr);
@@ -147,7 +147,7 @@ bool D2dBackend::resize(int width_px, int height_px, unsigned dpi) {
     // the caller recovers, which is the one place it is handled. Any other failure leaves the
     // surface at the old size, and either the next resize or a frame asked for at that size --
     // begin_frame() rebuilds a surface of another size -- repairs it.
-    return lost(status_of(hr));
+    return needs_surface_recreation(status_of(hr));
   }
   return true;
 }
@@ -242,13 +242,13 @@ std::int32_t D2dBackend::end_frame() {
   return frame_failure_;
 }
 
-bool D2dBackend::lost(std::int32_t status) const noexcept {
+bool D2dBackend::needs_surface_recreation(std::int32_t status) const noexcept {
   // The one way a Direct2D 1.0 render target reports a device that left it: it has to be made
   // again, and everything bound to it with it.
   return status == status_of(D2DERR_RECREATE_TARGET);
 }
 
-void D2dBackend::recover() {
+void D2dBackend::recreate_surface_after_failure() {
   // The target and the pictures made on it go; the factory and the fonts stay, because neither
   // belongs to a render target -- an embedded font registered before the loss is not registered
   // again. A surface that cannot be made leaves the backend with none, and the next paint says so

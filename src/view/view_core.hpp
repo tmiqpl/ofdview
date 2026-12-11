@@ -3,8 +3,8 @@
 // The control's own model: one ViewCore per window, reached through the window's
 // GWLP_USERDATA and handed out as the opaque ofd_view the C API exposes.
 //
-// The window class, the message handling and the painting live in view.cpp; the C API in
-// src/api/ofdview_api.cpp is only the exception-free surface over this. Tests reach in here
+// The window class, the message handling and the painting live in view_core.cpp; the C API in
+// src/api/ofd_view_api.cpp is only the exception-free surface over this. Tests reach in here
 // as well, because the parts that cannot be provoked from outside -- a device reset, a DPI
 // change without a monitor that has one -- are the parts worth pinning.
 
@@ -194,10 +194,10 @@ struct ViewCore {
   void relayout();
 
   // One page laid out, from the document's cache when it is there, with the page's report raised
-  // once -- when this call is what laid it out. The reference is valid until the next call. Throws
-  // PackageError when the page cannot be read.
-  const ofd::DisplayList& page_list(int index);
-  std::shared_ptr<const ofd::DisplayList> page_snapshot(int index);
+  // once -- when this call is what laid it out. A borrowed reference is valid until the next
+  // layout request; a retained list keeps the page alive. Throws PackageError if it cannot be read.
+  const ofd::DisplayList& borrow_page_display_list(int index);
+  std::shared_ptr<const ofd::DisplayList> retain_page_display_list(int index);
 
   // One page rasterised offscreen through the backend the control paints with, at the control's
   // own DPI: `zoom_factor` is the caller's, not the view's, so the bitmap is what the control would
@@ -249,10 +249,9 @@ struct ViewCore {
   // backend the control was configured for cannot be made.
   void ensure_backend();
 
-  // Whether `status` means the device behind the surface is gone: the backend recovers and the
-  // frame is painted again. A control with no backend has nothing to be lost from, so it answers
-  // false.
-  bool lost(std::int32_t status) const noexcept;
+  // Whether the backend should recreate its surface and retry after `status`. A control with no
+  // backend answers false.
+  bool needs_surface_recreation(std::int32_t status) const noexcept;
 
   // Collects the pages the client area shows into one frame, laying out the pages it has to, and
   // hands it to the backend. Returns the backend's status.

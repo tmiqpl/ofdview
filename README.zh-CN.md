@@ -64,7 +64,7 @@ ctest --test-dir build-x86 -C Debug --output-on-failure
   `Directory.Build.props` 的。末尾的 `-- -r` 是 MSBuild 的还原经 CMake 透传：
   `cmake --build build-x86 --config Debug --target ofdview ofdview_demo ofdview_tests -- -r`。
   跳过它照样能编译，但产出的 DLL 导入的是今天的入口点而不是 thunks 的 —— 那是 XP 加载不起来的
-  DLL，`tests/test_no_d3d_imports.cpp` 会把它变成失败的测试。
+  DLL，`tests/test_pe_compatibility.cpp` 会把它变成失败的测试。
 - **CRT 对每个目标只选一次**，内置依赖也照此处理。默认是静态运行时（`/MT`）：DLL 自带 C 运行时，
   导入表里不出现可再发行组件的 DLL；这里成立，因为没有由 CRT 管理的内存跨越公开边界。
   `-DOFDVIEW_STATIC_RUNTIME=OFF` 改为 `/MD`，把可再发行组件留给宿主。

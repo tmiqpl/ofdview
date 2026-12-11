@@ -11,15 +11,15 @@
 #include "ofd/numbers.hpp"
 #include "ofd/package.hpp"
 #include "ofd/paint.hpp"
-#include "ofd/path.hpp"
+#include "ofd/package_paths.hpp"
 #include "ofd/schema/res.hpp"
 #include "ofd/xml.hpp"
 
 namespace ofd {
 namespace {
 
-using detail::package_path;
-using detail::parent_dir;
+using detail::package_entry_directory;
+using detail::resolve_package_entry;
 
 char ascii_lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
@@ -138,7 +138,7 @@ ResourceSet parse_resources(pugi::xml_node res_root, std::string_view res_dir,
   // BaseLoc="Res" beside DocumentRes.xml, so qr.png resolves to Doc_0/Res/qr.png rather than
   // Doc_0/qr.png.
   const std::string dir = model->base_loc.empty() ? std::string(res_dir)
-                                                  : package_path(res_dir, model->base_loc);
+                                                  : resolve_package_entry(res_dir, model->base_loc);
 
   for (const schema::CT_ColorSpace& space : model->color_spaces) {
     ColorSpaceRes entry;
@@ -168,7 +168,7 @@ ResourceSet parse_resources(pugi::xml_node res_root, std::string_view res_dir,
     entry.fixed_width = font.fixed_width;
     entry.charset = font.charset;
     if (font.font_file && !font.font_file->empty()) {
-      entry.base_loc = package_path(dir, *font.font_file);
+      entry.base_loc = resolve_package_entry(dir, *font.font_file);
     }
     out.fonts[entry.id] = std::move(entry);
   }
@@ -182,7 +182,7 @@ ResourceSet parse_resources(pugi::xml_node res_root, std::string_view res_dir,
     MultimediaRes entry;
     entry.id = media.id;
     if (!media.media_file.empty()) {
-      entry.media_file = package_path(dir, media.media_file);
+      entry.media_file = resolve_package_entry(dir, media.media_file);
     }
     out.multimedias[entry.id] = std::move(entry);
   }
@@ -238,7 +238,7 @@ ResourceSet load_res(const Package& pkg, std::string_view entry_name,
   if (!res_root) {
     return {};
   }
-  return parse_resources(res_root, parent_dir(entry_name), diagnostics);
+  return parse_resources(res_root, package_entry_directory(entry_name), diagnostics);
 }
 
 }  // namespace
@@ -262,9 +262,9 @@ ResourceSet load_page_resources(const Package& pkg, const ResourceSet& base,
                                 std::string_view page_entry, const std::vector<std::string>& refs,
                                 schema::Diagnostics* diagnostics) {
   ResourceSet merged = base;
-  const std::string directory = parent_dir(page_entry);
+  const std::string directory = package_entry_directory(page_entry);
   for (const std::string& ref : refs) {
-    merge(merged, load_res(pkg, package_path(directory, ref), diagnostics));
+    merge(merged, load_res(pkg, resolve_package_entry(directory, ref), diagnostics));
   }
   resolve_draw_param_colors(merged);
   return merged;

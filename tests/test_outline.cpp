@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "doc/outline.hpp"
+#include "doc/outline_index.hpp"
 #include "ofd/outline.hpp"
 #include "ofd/package.hpp"
 #include "ofd/units.hpp"

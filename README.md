@@ -69,7 +69,7 @@ Three things about this build are worth knowing before the first one:
   passed through CMake:
   `cmake --build build-x86 --config Debug --target ofdview ofdview_demo ofdview_tests -- -r`. Skip it
   and the build still succeeds, but the DLL names today's entry points instead of the thunks' -- a
-  DLL XP cannot load, which `tests/test_no_d3d_imports.cpp` turns into a failing test.
+  DLL XP cannot load, which `tests/test_pe_compatibility.cpp` turns into a failing test.
 - **The CRT is chosen once for every target**, vendored ones included. The default is the static
   runtime (`/MT`): the DLL carries its own and names no redistributable DLL, which is sound here
   because no CRT-owned memory crosses the public boundary. `-DOFDVIEW_STATIC_RUNTIME=OFF` links

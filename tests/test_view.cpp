@@ -28,7 +28,7 @@
 #include "pixel.hpp"
 #include "render/d2d/d2d_backend.hpp"
 #include "test_framework.hpp"
-#include "view/view_internal.hpp"
+#include "view/view_core.hpp"
 #include "window_host.hpp"
 
 namespace {
@@ -300,8 +300,8 @@ class RecordingBackend final : public ofd::render::Backend {
     }
     return 0;
   }
-  bool lost(std::int32_t) const noexcept override { return false; }
-  void recover() override {}
+  bool needs_surface_recreation(std::int32_t) const noexcept override { return false; }
+  void recreate_surface_after_failure() override {}
   void reset_document() override {}
   bool render_page(const ofd::DisplayList&, float, unsigned, ofd::render::Bitmap* out,
                    std::string* error) override {
@@ -565,7 +565,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_render_matches_offscreen_render) {
   view.core()->on_dpi_changed(96, 400, 400);
   REQUIRE(ofd_view_fit(view.get(), OFD_FIT_ACTUAL) == OFD_OK);
 
-  const ofd::DisplayList& list = view.core()->page_list(0);
+  const ofd::DisplayList& list = view.core()->borrow_page_display_list(0);
   // Three rectangles, each bracketed by the box it declares, inside the page's own bracket.
   REQUIRE(list.items.size() == std::size_t{11});
 
@@ -623,7 +623,7 @@ TEST(view_dpi_150_scales_correctly) {
   REQUIRE(render_page(view, 0, ofd_view_zoom(view.get()), &at_150));
 
   CHECK_EQ(ofd_view_zoom(view.get()), 1.0f);  // a DPI change must not undo an actual-size view
-  const float page_width_dip = view.core()->page_list(0).width_dip;
+  const float page_width_dip = view.core()->borrow_page_display_list(0).width_dip;
   CHECK(std::abs(at_96.width - static_cast<int>(std::lround(page_width_dip))) <= 1);
   CHECK(std::abs(at_150.width - static_cast<int>(std::lround(page_width_dip * 1.5f))) <= 1);
   CHECK(std::abs(at_150.height * 2 - at_96.height * 3) <= 2);
@@ -704,7 +704,8 @@ TEST_REQUIRES_BACKEND(Direct2D, view_recreate_target_rebuilds_the_surface) {
   CHECK(view.core()->document->holds_layout(0));
   PageBitmap painted;
   REQUIRE(render_page(view, 0, 1.0f, &painted));
-  const ofd::test::Bitmap reference = ofd::test::render_display_list(view.core()->page_list(0), 1.0f);
+  const ofd::test::Bitmap reference =
+      ofd::test::render_display_list(view.core()->borrow_page_display_list(0), 1.0f);
   CHECK_EQ(painted.width, reference.w);
   CHECK_EQ(painted.height, reference.h);
 }
@@ -873,7 +874,7 @@ TEST(view_puts_a_seal_inside_the_page_it_is_stamped_on) {
   view.resize(800, 600);
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
 
-  const ofd::DisplayList& list = view.core()->page_list(0);
+  const ofd::DisplayList& list = view.core()->borrow_page_display_list(0);
   REQUIRE(list.items.size() >= 4);
   CHECK(std::holds_alternative<ofd::ClipItem>(list.items.front()));
 
@@ -916,7 +917,7 @@ TEST(view_cuts_a_seal_to_the_clip_its_stamp_declares) {
   view.resize(800, 600);
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
 
-  const ofd::DisplayList& list = view.core()->page_list(0);
+  const ofd::DisplayList& list = view.core()->borrow_page_display_list(0);
   const float k = ofd::kDipPerMm;
   const std::vector<std::pair<float, float>> expected{{96.0f * k, 8.0f * k},
                                                      {100.0f * k, 8.0f * k},
@@ -1198,7 +1199,7 @@ TEST(view_paints_background_template_before_page_content) {
       ""));
   REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
 
-  const ofd::DisplayList& list = view.core()->page_list(0);
+  const ofd::DisplayList& list = view.core()->borrow_page_display_list(0);
   // The page's bracket, then the template's line and the page's own, then the pop.
   REQUIRE(list.items.size() == std::size_t{4});
   const ofd::PathItem* template_item = std::get_if<ofd::PathItem>(&list.items[1]);
@@ -1285,7 +1286,7 @@ TEST(view_export_uses_the_same_backend) {
   CHECK_EQ(exported.dpi, 144u);
   // The pixel count is the page's DIP multiplied by the zoom and the control's DPI scale, once.
   CHECK_EQ(static_cast<int>(exported.width),
-           static_cast<int>(std::lround(view.core()->page_list(0).width_dip * 1.5f)));
+           static_cast<int>(std::lround(view.core()->borrow_page_display_list(0).width_dip * 1.5f)));
   ofd_view_free_bitmap(&exported);
 }
 

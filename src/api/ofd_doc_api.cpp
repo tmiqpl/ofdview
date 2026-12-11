@@ -24,7 +24,7 @@
 #include "ofd/units.hpp"
 #include "ofd/file_io.hpp"
 #include "ofd/paint_page.hpp"
-#include "ofd/schema/read.hpp"
+#include "ofd/schema/xml_reader.hpp"
 #include "ofdview/ofd_doc.h"
 #include "render/backend.hpp"
 
@@ -65,7 +65,7 @@ struct DocHandle {
   DocCore* document{nullptr};  // null once the document is closed
   std::shared_ptr<Liveness> liveness;
   // The rasteriser every page of this document draws with. The document does not own one: the
-  // device state it brings is the drawing half's, and `render_surface` is handed this one.
+  // device state it brings is the drawing half's, and `render_page_to_surface` is handed this one.
   std::unique_ptr<ofd::render::Backend> backend;
 };
 
@@ -214,7 +214,7 @@ ofd_status open_document(OpenDocument&& open, ofd_doc** out) {
   std::unique_ptr<DocCore> document = open();
   std::string error;
   std::unique_ptr<ofd::render::Backend> backend =
-      ofd::render::create(g_thread.backend_kind, g_thread.allow_backend_fallback, &error);
+      ofd::render::create_backend(g_thread.backend_kind, g_thread.allow_backend_fallback, &error);
   if (backend == nullptr) {
     return failure(OFD_E_BACKEND_UNAVAILABLE,
                    error.empty() ? "no graphics backend is available" : error);
@@ -428,7 +428,7 @@ ofd_status OFD_API ofd_page_open(ofd_doc* doc, int index0, ofd_page** out) {
     // The page's own layout and message, taken here: a page the package cannot read is refused at
     // the open rather than at the first render, and every render through the handle reuses what it
     // holds instead of asking the document again.
-    page->page.list = document->page_snapshot(index0, &page->page.report);
+    page->page.list = document->retain_page_display_list(index0, &page->page.report);
     page->backend = handle->backend.get();
     if (auto* fonts = page->backend->font_library()) {
       ofd::merge_font_fallback_report(page->page.report, index0, page->page.list->degraded_font_count,
@@ -449,7 +449,7 @@ ofd_status OFD_API ofd_page_size(const ofd_page* page, double* width_pt, double*
   if (opened == nullptr || width_pt == nullptr || height_pt == nullptr) {
     return failure(OFD_E_INVALID_ARG, "no page, or no place to put the size");
   }
-  const ofd::DisplayList& list = ofd::doc::page_display_list(*opened->page.document, opened->page);
+  const ofd::DisplayList& list = ofd::doc::display_list_for_page(*opened->page.document, opened->page);
   *width_pt = static_cast<double>(ofd::dip_to_pt(list.width_dip));
   *height_pt = static_cast<double>(ofd::dip_to_pt(list.height_dip));
   return success();
@@ -475,7 +475,7 @@ ofd_status OFD_API ofd_page_render(ofd_page* page, ofd_surface* surface, int lef
   }
   return guard(OFD_E_RENDER_FAILED, [opened, surface, left, top, width, height, rotate] {
     std::string error;
-    const ofd::doc::RenderResult drawn = ofd::doc::render_surface(
+    const ofd::doc::RenderResult drawn = ofd::doc::render_page_to_surface(
         *opened->backend, *opened->page.document, opened->page, surface_of(*surface), left, top,
         width, height, rotate, &error);
     switch (drawn) {

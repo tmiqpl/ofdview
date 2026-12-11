@@ -11,7 +11,7 @@
 //
 // The window handle puts Windows in this header, as it is in the rest of src/render; src/ofd
 // stays platform-free. min/max are kept out of the way for the same reason they are in
-// view_internal.hpp: the sources around this one use std::min and std::max.
+// view_core.hpp: the sources around this one use std::min and std::max.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -75,7 +75,7 @@ bool prepare_page_export(float scale, Bitmap* out, std::string* error);
 bool copy_bitmap_rows(const std::uint8_t* source, std::ptrdiff_t source_stride, int width,
                       int height, Bitmap* out);
 
-// Test seam: return false to make create() treat `kind` as unavailable, which is the only way
+// Test seam: return false to make create_backend() treat `kind` as unavailable, which is the only way
 // to see the fallback on a machine that can create both backends. Null clears it; unset is the
 // production behaviour, and the seam is only ever set by a test. It and its reader are
 // unsynchronised, which is enough because the control is single-threaded: the seam is set on the
@@ -101,7 +101,7 @@ class Backend {
   virtual void detach() noexcept = 0;
   // The client area changed size, or the window moved to a monitor of another DPI. Returns false
   // when the surface could not be resized; a lost device is not an error here, it is what
-  // lost() and recover() are for.
+  // needs_surface_recreation() and recreate_surface_after_failure() are for.
   virtual bool resize(int width_px, int height_px, unsigned dpi) = 0;
 
   // Starts one frame on the window surface for the client area the caller reports -- `width_px` by
@@ -119,21 +119,21 @@ class Backend {
   // begin_frame(), even when painting threw, because both rasterisers pair their begin and end
   // calls. Returns 0 when the frame was presented -- a backend with HRESULTs maps every success to
   // zero, positive statuses included, because a frame that presented is not a failure -- and a
-  // non-zero code of its own otherwise, which is what lost() reads. An end_frame() for a frame that
-  // never started answers the status begin_frame() could not start it with, or 0 when there was
-  // nothing to present to: a caller that breaks the pairing must not leave the backend broken, and
-  // one whose frame had no surface is still told what went wrong. Never throws.
+  // non-zero code of its own otherwise, which is what needs_surface_recreation() reads. An
+  // end_frame() for a frame that never started answers the status begin_frame() could not start it
+  // with, or 0 when there was nothing to present to. A caller that breaks the pairing must not
+  // leave the backend broken, and one whose frame had no surface is still told what went wrong.
+  // Never throws.
   virtual std::int32_t end_frame() = 0;
-  // Whether `status` means the device behind the surface is gone: the caller recovers and
-  // paints again. Direct2D answers that with D2DERR_RECREATE_TARGET; a rasteriser with no such
-  // notion answers false for everything. Anything else the caller reports rather than retries.
-  virtual bool lost(std::int32_t status) const noexcept = 0;
+  // Whether this backend can recover from `status` by recreating its surface and retrying.
+  // Direct2D does this for D2DERR_RECREATE_TARGET; GDI+ does it for any frame failure.
+  virtual bool needs_surface_recreation(std::int32_t status) const noexcept = 0;
   // Throws the surface and everything built on it away and builds them again -- the pictures
   // cached for it included. What is not the surface's -- the fonts a document registered -- is
   // kept, so a lost surface does not cost a font parse. The next frame is on a fresh surface; a
   // rebuild that fails leaves nothing to paint on, and that frame reports the failure the way it
   // reports any other.
-  virtual void recover() = 0;
+  virtual void recreate_surface_after_failure() = 0;
 
   // Drops the per-document state -- the registered embedded fonts and the decoded images --
   // while keeping the window surface. Called on every open() and close(): font registration is
@@ -174,6 +174,7 @@ std::optional<BackendKind> backend_from_environment() noexcept;
 // never produced for a Direct2D request that did not allow a fallback. `requested` GdiPlus with
 // `allow_fallback`: the same as without it -- GDI+ is the end of the chain, so there is nothing
 // below it to fall back to and the flag is ignored.
-std::unique_ptr<Backend> create(BackendKind requested, bool allow_fallback, std::string* error);
+std::unique_ptr<Backend> create_backend(BackendKind requested, bool allow_fallback,
+                                        std::string* error);
 
 }  // namespace ofd::render

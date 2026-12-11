@@ -6,7 +6,7 @@
 // import library, so a process reaches them only when a run actually needs them: an import would
 // map both into every process that links `ofdview.lib`, including a host that paints through GDI+
 // alone. The import tables of the demo and the tests are checked for it
-// (tests/test_no_d3d_imports.cpp), and the demo reports what a run really loaded.
+// (tests/test_pe_compatibility.cpp), and the demo reports what a run really loaded.
 //
 // A loaded module is kept for the life of the process and never freed: font faces and render
 // targets handed out earlier point into it, and a face outliving its module is a lifetime question

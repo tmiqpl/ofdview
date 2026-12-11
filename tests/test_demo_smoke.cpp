@@ -308,7 +308,7 @@ TEST(demo_backend_flag_picks_the_backend) {
 // loads it on its own the moment a font family is created (measured on Windows 11), so a page with
 // text in it drags the DLL in whoever draws -- and the compatibility layer the executable now links
 // for Windows XP has already mapped it by the time the control is built, so this case does not say
-// when. Its absence from the *import table* is what the guard in test_no_d3d_imports.cpp reads; here
+// when. Its absence from the *import table* is what the guard in test_pe_compatibility.cpp reads; here
 // only the GDI+ run's d2d1.dll is asserted, and the D2D run's DWrite as the proof that the on-demand
 // load really happens.
 TEST(demo_reports_the_modules_it_loaded) {

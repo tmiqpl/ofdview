@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "ofd/schema/read.hpp"
+#include "ofd/schema/xml_reader.hpp"
 
 namespace ofd::schema {
 

@@ -148,7 +148,8 @@ Bitmap render_display_list(const ofd::DisplayList& list, float scale,
 
 Bitmap render_page_with(ofd::render::BackendKind kind, const ofd::DisplayList& list, float scale) {
   std::string error;
-  const std::unique_ptr<ofd::render::Backend> backend = ofd::render::create(kind, false, &error);
+  const std::unique_ptr<ofd::render::Backend> backend =
+      ofd::render::create_backend(kind, false, &error);
   if (backend == nullptr) {
     throw std::runtime_error(std::string("no ") + std::string(ofd::render::to_string(kind)) +
                              " backend to render with: " + error);

@@ -28,7 +28,7 @@ namespace ofd::render {
 class D2dBackend final : public Backend {
  public:
   // Builds the factory and the objects every page needs -- the font library and the picture store
-  // -- and throws RenderError when either cannot be made, which is what create() reports as this
+  // -- and throws RenderError when either cannot be made, which create_backend() reports as the
   // backend being unavailable. Nothing here is window-bound, so a
   // backend straight from here exports pages, and attach() adds the window surface.
   D2dBackend();
@@ -43,8 +43,8 @@ class D2dBackend final : public Backend {
   Device* begin_frame(int width_px, int height_px, unsigned dpi,
                       std::uint32_t background) override;
   std::int32_t end_frame() override;
-  bool lost(std::int32_t status) const noexcept override;
-  void recover() override;
+  bool needs_surface_recreation(std::int32_t status) const noexcept override;
+  void recreate_surface_after_failure() override;
 
   void reset_document() override;
 
@@ -55,9 +55,9 @@ class D2dBackend final : public Backend {
   //
   // `set_rebuild_failure_for_testing` makes building the font library throw, which is what a
   // rebuild failing part-way looks like: the factory made and nothing drawable built on it. It
-  // is what reset_document() reports, and what turns create() into "the direct2d backend is not
-  // available". `set_target_failure_for_testing` makes the next window surface fail to be made,
-  // which is the one thing recover() can fail at. Both last until cleared, are read
+  // is what reset_document() reports, and what makes create_backend() report that Direct2D is
+  // unavailable. `set_target_failure_for_testing` makes the next window surface fail to be made,
+  // which is the one thing surface recreation can fail at. Both last until cleared, are read
   // unsynchronised, and are only ever set by a test: the control is single-threaded, like the
   // window it paints.
   void set_rebuild_failure_for_testing(bool fail) noexcept { rebuild_fails_for_testing_ = fail; }
