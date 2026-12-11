@@ -4,11 +4,11 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
+#include <limits>
 #include <string_view>
 #include <utility>
 
-#include "ofd/path.hpp"
+#include "ofd/file_io.hpp"
 #include "ofd/units.hpp"
 
 namespace ofd::doc {
@@ -23,35 +23,6 @@ constexpr std::size_t kPageCacheLimit = 3;
 // page's pixel bitmap from the fit scale in an int, so a box no rasteriser can measure is a
 // question about an overflow, not about a picture.
 constexpr int kMaxBoxSide = 1 << 16;
-
-// The document's bytes, because Package::open_file reports "cannot read the file" and "read it, and
-// it is not a package" with the same exception and the two are different answers to a caller.
-std::vector<std::byte> read_document(const std::wstring& path) {
-  const std::filesystem::path file_path(path);
-  // UTF-8 in the message, like the C API's last error: the ANSI conversion
-  // std::filesystem::path::string() does throws for a name outside the host's code page, and a
-  // message about a file that could not be read is no place to throw.
-  const std::string name = detail::utf8_path(file_path);
-  std::ifstream file(file_path, std::ios::binary);
-  if (!file) {
-    throw DocOpenError("the document could not be opened: \"" + name + '"');
-  }
-  file.seekg(0, std::ios::end);
-  const std::streamoff size = file.tellg();
-  if (size < 0) {
-    throw DocOpenError("the size of the document could not be determined: \"" + name + '"');
-  }
-  file.seekg(0, std::ios::beg);
-
-  std::vector<std::byte> bytes(static_cast<std::size_t>(size));
-  if (size > 0) {
-    file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
-    if (!file) {
-      throw DocOpenError("the document could not be read: \"" + name + '"');
-    }
-  }
-  return bytes;
-}
 
 // One page's pixels turned clockwise through `quarters` quarter turns, whole pixels onto whole
 // pixels: a quarter turn is a permutation of the buffer, so nothing is interpolated and no pixel is
@@ -105,8 +76,10 @@ render::Bitmap turn_quarters(const render::Bitmap& source, int quarters) {
 void copy_into(const render::Bitmap& page, const Surface& surface, int left, int top) {
   const int first_x = std::max(0, left);
   const int first_y = std::max(0, top);
-  const int last_x = std::min(surface.width, left + page.width);
-  const int last_y = std::min(surface.height, top + page.height);
+  const auto right = static_cast<std::int64_t>(left) + page.width;
+  const auto bottom = static_cast<std::int64_t>(top) + page.height;
+  const int last_x = static_cast<int>((std::min)(static_cast<std::int64_t>(surface.width), right));
+  const int last_y = static_cast<int>((std::min)(static_cast<std::int64_t>(surface.height), bottom));
   if (last_x <= first_x || last_y <= first_y) {
     return;
   }
@@ -132,7 +105,12 @@ DocCore::DocCore(Package package, ResourceSet resources, SealSet seals)
       // The outline is the document's own data, read once: it names pages by `Page@ID`, which the
       // package resolves here rather than per call, and nothing about it changes while the document
       // is open. Built after `package_` because that is what it reads.
-      outline_(package_) {}
+      outline_(package_) {
+  page_boxes_.reserve(package_.pages().size());
+  for (const PageInfo& page : package_.pages()) {
+    page_boxes_.emplace_back(mm_to_dip(page.width_mm), mm_to_dip(page.height_mm));
+  }
+}
 
 const ofd_outline_info* DocCore::outline_at(int index) const noexcept {
   return outline_.at(index);
@@ -141,7 +119,7 @@ const ofd_outline_info* DocCore::outline_at(int index) const noexcept {
 DocCore::~DocCore() = default;
 
 std::unique_ptr<DocCore> DocCore::open_path(const std::wstring& path) {
-  return open_memory(read_document(path));
+  return open_memory(detail::read_file_bytes<DocOpenError>(std::filesystem::path(path)));
 }
 
 std::unique_ptr<DocCore> DocCore::open_memory(std::vector<std::byte> bytes) {
@@ -161,19 +139,9 @@ void DocCore::page_box_dip(int index0, float* width_dip, float* height_dip) cons
   if (index0 < 0 || index0 >= page_count()) {
     throw std::out_of_range("page index out of range");
   }
-  // The box the page's own content declares beats the one Document.xml does, dimension by
-  // dimension: it is the box the paint fills, so a fit or a page offset measured against the other
-  // one would disagree with what the client shows. A dimension the content did not measure falls
-  // back to the declared one -- the declared box until the page is laid out at all, because a fit
-  // that read through a layout would make opening a long document lay all of it out.
-  const PageInfo& page = package_.pages()[static_cast<std::size_t>(index0)];
-  const float declared_width = mm_to_dip(page.width_mm);
-  const float declared_height = mm_to_dip(page.height_mm);
-  const CachedPage* const cached = cached_page(index0);
-  const bool measured = cached != nullptr && cached->list.width_dip > 0.0f &&
-                        cached->list.height_dip > 0.0f;
-  *width_dip = measured ? cached->list.width_dip : declared_width;
-  *height_dip = measured ? cached->list.height_dip : declared_height;
+  const auto& box = page_boxes_[static_cast<std::size_t>(index0)];
+  *width_dip = box.first;
+  *height_dip = box.second;
 }
 
 bool DocCore::holds_layout(int index0) const noexcept { return cached_page(index0) != nullptr; }
@@ -190,6 +158,11 @@ const DocCore::CachedPage* DocCore::cached_page(int index0) const noexcept {
 }
 
 const DisplayList& DocCore::page_list(int index0, std::string* report, bool* laid_out_now) {
+  return *page_snapshot(index0, report, laid_out_now);
+}
+
+std::shared_ptr<const DisplayList> DocCore::page_snapshot(int index0, std::string* report,
+                                                           bool* laid_out_now) {
   if (report != nullptr) {
     report->clear();
   }
@@ -208,6 +181,13 @@ const DisplayList& DocCore::page_list(int index0, std::string* report, bool* lai
 
   std::string message;
   DisplayList list = lay_out_page(package_, resources_, seals_, index0, &message);
+  auto& box = page_boxes_[static_cast<std::size_t>(index0)];
+  if (std::isfinite(list.width_dip) && list.width_dip > 0.0f) {
+    box.first = list.width_dip;
+  }
+  if (std::isfinite(list.height_dip) && list.height_dip > 0.0f) {
+    box.second = list.height_dip;
+  }
   ++layout_count_;
   // A page's message is every sentence the control would raise for it, in its own words: the
   // elements it could not read as the standard writes them, and the text it had to draw with a
@@ -222,7 +202,8 @@ const DisplayList& DocCore::page_list(int index0, std::string* report, bool* lai
   if (cache_.size() >= kPageCacheLimit) {
     cache_.erase(cache_.begin());
   }
-  cache_.push_back(CachedPage{index0, std::move(message), std::move(list)});
+  cache_.push_back(CachedPage{index0, std::move(message),
+                              std::make_shared<const DisplayList>(std::move(list))});
   if (report != nullptr) {
     *report = cache_.back().report;
   }
@@ -233,7 +214,7 @@ const DisplayList& DocCore::page_list(int index0, std::string* report, bool* lai
 }
 
 const DisplayList& page_display_list(DocCore& document, const PageCore& page) {
-  return page.list.has_value() ? *page.list : document.page_list(page.index0);
+  return page.list ? *page.list : document.page_list(page.index0);
 }
 
 void DocCore::page_size_pt(int index0, double* width_pt, double* height_pt) {
@@ -264,8 +245,13 @@ RenderResult render_surface(render::Backend& backend, DocCore& document, const P
   if (surface.width <= 0 || surface.height <= 0) {
     return fail("the surface has no area");
   }
-  if (surface.stride < surface.width * 4) {
+  const auto row_bytes = static_cast<std::uint64_t>(surface.width) * 4u;
+  if (surface.stride <= 0 || static_cast<std::uint64_t>(surface.stride) < row_bytes) {
     return fail("the surface stride is shorter than a row");
+  }
+  if (static_cast<std::uint64_t>(surface.stride) * static_cast<std::uint64_t>(surface.height) >
+      (std::numeric_limits<std::size_t>::max)()) {
+    return fail("the surface is larger than the addressable buffer size");
   }
   if (width <= 0 || height <= 0) {
     return fail("the box has no area");
@@ -301,9 +287,22 @@ RenderResult render_surface(render::Backend& backend, DocCore& document, const P
   const double scale_pt = std::min(width / fit_width, height / fit_height);
   // The backend works in DIP -- the unit the display list is in -- so the scale it is handed is
   // the caller's pixels per point times points per DIP. It rounds the page's pixel size itself.
-  const auto scale_dip = static_cast<float>(scale_pt * kPtPerDip);
-  const auto dpi = static_cast<unsigned>(std::max<long long>(
-      1, std::llround(scale_pt * 72.0)));
+  float scale_dip = static_cast<float>(scale_pt * kPtPerDip);
+  const double density = scale_pt * 72.0;
+  if (!std::isfinite(scale_dip) || !(scale_dip > 0.0f) || !std::isfinite(density) ||
+      density > (std::numeric_limits<unsigned>::max)()) {
+    return fail("the page scale cannot be represented");
+  }
+  const auto dpi = static_cast<unsigned>((std::max)(1.0, std::round(density)));
+  // A control export rounds its dimensions to pixels first. When an integral DPI produces
+  // exactly these same rounded dimensions, use that canonical scale rather than a slightly
+  // different fit ratio that shifts antialiased edges. Arbitrary boxes keep their fit scale.
+  const float canonical = static_cast<float>(dpi) / 96.0f;
+  if (std::fabs(canonical - scale_dip) <= scale_dip * 0.0005f &&
+      render::page_pixels(list.width_dip, canonical) == render::page_pixels(list.width_dip, scale_dip) &&
+      render::page_pixels(list.height_dip, canonical) == render::page_pixels(list.height_dip, scale_dip)) {
+    scale_dip = canonical;
+  }
 
   render::Bitmap bitmap;
   std::string reason;

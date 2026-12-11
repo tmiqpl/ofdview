@@ -82,7 +82,7 @@ float GdiPlusBackend::dpi_scale() const noexcept {
 
 std::unique_ptr<GdiPlusBackend::GdiPlusSurface> GdiPlusBackend::make_surface(int width,
                                                                             int height) {
-  if (width <= 0 || height <= 0) {
+  if (!raster_dimensions_supported(width, height)) {
     return nullptr;
   }
   auto surface = std::make_unique<GdiPlusSurface>();
@@ -98,10 +98,10 @@ std::unique_ptr<GdiPlusBackend::GdiPlusSurface> GdiPlusBackend::make_surface(int
 }
 
 void GdiPlusBackend::rebuild_surface() noexcept {
-  surface_.reset();
-  // The frame's view of the surface goes with it, for the same reason.
-  canvas_.reset();
   device_.reset();
+  canvas_.reset();
+  surface_.reset();
+  layer_pool_.surfaces.clear();
   drawing_ = false;
   if (width_ <= 0 || height_ <= 0) {
     return;
@@ -117,9 +117,10 @@ bool GdiPlusBackend::attach(HWND hwnd, int width_px, int height_px, unsigned dpi
   if (hwnd == nullptr) {
     return false;
   }
-  surface_.reset();
-  canvas_.reset();
   device_.reset();
+  canvas_.reset();
+  surface_.reset();
+  layer_pool_.surfaces.clear();
   drawing_ = false;
   hwnd_ = hwnd;
   width_ = width_px > 0 ? width_px : 0;
@@ -134,10 +135,11 @@ bool GdiPlusBackend::attach(HWND hwnd, int width_px, int height_px, unsigned dpi
 }
 
 void GdiPlusBackend::detach() noexcept {
-  surface_.reset();
-  // A canvas drawing into a surface that has gone is a call into freed memory.
-  canvas_.reset();
+  // Close all views of the surface before releasing their backing graphics and bitmap.
   device_.reset();
+  canvas_.reset();
+  surface_.reset();
+  layer_pool_.surfaces.clear();
   drawing_ = false;
   hwnd_ = nullptr;
   width_ = 0;
@@ -151,7 +153,11 @@ bool GdiPlusBackend::resize(int width_px, int height_px, unsigned dpi) {
   if (hwnd_ == nullptr || width_ <= 0 || height_ <= 0) {
     // Nothing to resize: there is no window to present to, or no client area to fill. A surface
     // that is standing belongs to a window the caller is done with, so it goes too.
+    device_.reset();
+    canvas_.reset();
     surface_.reset();
+    layer_pool_.surfaces.clear();
+    drawing_ = false;
     return true;
   }
   if (surface_ != nullptr && surface_->backbuffer->GetWidth() == static_cast<UINT>(width_) &&
@@ -212,7 +218,7 @@ Device* GdiPlusBackend::begin_frame(int width_px, int height_px, unsigned dpi,
     // The canvas is a view of this surface and the page's offset, zoom and DPI travel in each
     // page's placement rather than on the graphics. It is stored -- not a temporary -- because it
     // is what the caller draws through until end_frame().
-    canvas_ = std::make_unique<GdiPlusCanvas>(graphics, &fonts_);
+    canvas_ = std::make_unique<GdiPlusCanvas>(graphics, &fonts_, &layer_pool_);
     device_ = std::make_unique<GdiPlusDevice>(*canvas_, fonts_, images_, dpi_scale());
   } catch (const std::exception&) {
     // A surface that cannot be drawn on is a failed frame, and one end_frame() still ends: the
@@ -299,6 +305,10 @@ bool GdiPlusBackend::render_page(const ofd::DisplayList& list, float scale, unsi
   try {
     const int width = page_pixels(list.width_dip, scale);
     const int height = page_pixels(list.height_dip, scale);
+    if (!raster_dimensions_supported(width, height)) {
+      if (error != nullptr) *error = "the page raster exceeds the supported memory budget";
+      return false;
+    }
     Gdiplus::Bitmap page(width, height, PixelFormat32bppPARGB);
     const Gdiplus::Status created = page.GetLastStatus();
     if (created != Gdiplus::Ok) {

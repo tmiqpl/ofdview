@@ -61,7 +61,7 @@ add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.c
                                     src/render/gradient_raster.cpp src/render/d2d/d2d_backend.cpp
                                     src/render/canvas.cpp src/render/d2d/d2d_canvas.cpp
                                     src/render/d2d/d2d_device.cpp src/render/d2d/d2d_fonts.cpp
-                                    src/render/d2d/d2d_images.cpp
+                                    src/render/d2d/dwrite_memory_fonts.cpp src/render/d2d/d2d_images.cpp
                                     src/render/gdiplus/gdiplus_backend.cpp
                                     src/render/gdiplus/gdiplus_canvas.cpp
                                     src/render/gdiplus/gdiplus_device.cpp
@@ -143,6 +143,8 @@ add_library(ofdview SHARED $<TARGET_OBJECTS:ofdview_objects>
 target_link_libraries(ofdview PRIVATE ofd_pugixml ofd_zlib windowscodecs ole32 user32 gdi32
                                     gdiplus shlwapi)
 target_include_directories(ofdview PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# The header-only C++ PNG helper also uses GDI+ when WIC is unavailable.
+target_link_libraries(ofdview INTERFACE gdiplus)
 
 # The static form, built from the same objects and carrying the same public interface the library
 # had before it became a DLL: the test suite and any caller that wants the internals link this.
@@ -203,6 +205,15 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_outline.cpp tests/test_view_outline.cpp
                            tests/test_exports.cpp
                            tests/doc_header_is_c.c)
+# Catch a new test translation unit that was created but never linked into the harness.
+file(GLOB ofdview_test_translation_units CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp")
+get_target_property(ofdview_registered_test_sources ofdview_tests SOURCES)
+foreach(ofdview_test_source IN LISTS ofdview_test_translation_units)
+  if(NOT ofdview_test_source IN_LIST ofdview_registered_test_sources)
+    message(FATAL_ERROR "${ofdview_test_source} is not registered in ofdview_tests")
+  endif()
+endforeach()
 # The suite is the project's own units under test, not the DLL's clients: it links the static
 # form so it reaches the parser, the layout pass and both backends directly. What the DLL is,
 # and what it exports, is checked separately -- tests/test_no_d3d_imports.cpp reads the import
@@ -210,7 +221,8 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
 target_link_libraries(ofdview_tests PRIVATE ofdview_static ofd_zlib ofd_pugixml windowscodecs ole32)
 # Where the sources are, so a case can read the headers and the .def this build linked, which
 # are not files beside the executable.
-target_compile_definitions(ofdview_tests PRIVATE OFDVIEW_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(ofdview_tests PRIVATE OFDVIEW_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+                                                OFDVIEW_EXPECT_STATIC_RUNTIME=$<BOOL:${OFDVIEW_STATIC_RUNTIME}>)
 # One of the test cases runs the demo executable, so building the tests has to build it too; the
 # import-table cases read ofdview.dll, so a suite built without it is a suite that cannot check
 # what the README ships.

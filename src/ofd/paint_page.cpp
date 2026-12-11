@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -280,7 +281,8 @@ bool draw_image_item(render::Canvas& canvas, render::Images& images, const Displ
   // A seal impression's paper is keyed out at decode time rather than painted over, so the option
   // travels with the request and never with the call site.
   const render::Image* base = images.decode(
-      request->resource_id, request->bytes, render::DecodeOptions{request->white_is_transparent});
+      request->cache_key.empty() ? request->resource_id : request->cache_key, request->bytes,
+      render::DecodeOptions{request->white_is_transparent});
   if (base == nullptr) {
     return false;
   }
@@ -289,7 +291,8 @@ bool draw_image_item(render::Canvas& canvas, render::Images& images, const Displ
     // A mask is a binary picture, decoded exactly as it is stored: keying its near-white pixels out
     // would eat the very pixels that say "cut here", and the picture would lose the wrong shape.
     const render::Image* cut =
-        images.decode(mask->resource_id, mask->bytes, render::DecodeOptions{});
+        images.decode(mask->cache_key.empty() ? mask->resource_id : mask->cache_key,
+                      mask->bytes, render::DecodeOptions{});
     if (cut != nullptr) {
       // A mask the cache cannot apply is no mask, exactly like one the package does not ship: the
       // picture is drawn whole rather than lost with it.
@@ -435,13 +438,41 @@ bool draw_text_item(render::Canvas& canvas, render::FontLibrary& fonts, const Di
     const ShapedSegment& segment = *stretch.segment;
     if (item.fill_text) {
       std::vector<render::GlyphPlacement> placements;
+      std::vector<std::uint16_t> native_glyphs;
+      render::Path gradient_ink;
+      gradient_ink.set_fill_rule(render::FillRule::NonZero);
+      const bool gradient_fill = fill.shader.kind != render::Shader::Kind::Solid;
       placements.reserve(stretch.glyphs.size());
+      native_glyphs.reserve(stretch.glyphs.size());
       for (const PlacedGlyph& glyph : stretch.glyphs) {
+        if (gradient_fill) {
+          render::Path outline;
+          segment.face->glyph_outline(segment.em_dip, glyph.glyph, outline);
+          if (!outline.empty()) {
+            add_transformed(outline.segments(), glyph.local, gradient_ink);
+            continue;
+          }
+        }
+        native_glyphs.push_back(glyph.glyph);
         placements.push_back(render::GlyphPlacement{glyph.local.a, glyph.local.b, glyph.local.c,
                                                     glyph.local.d, glyph.local.e, glyph.local.f});
       }
-      canvas.draw_glyphs(*segment.face, segment.em_dip, segment.glyphs, placements, fill);
-      drew = true;
+      // The shader is already in page space; outline fills share that space and also use the
+      // software ramps when a backend has no native brush. A font with no available outline can
+      // still draw its glyphs in the fallback color, without displacing the rest of the run.
+      if (!gradient_ink.empty()) {
+        canvas.draw_path(gradient_ink, &fill, nullptr);
+        drew = true;
+      }
+      if (!native_glyphs.empty()) {
+        render::Paint native_fill = fill;
+        if (gradient_fill) {
+          native_fill.shader.kind = render::Shader::Kind::Solid;
+          native_fill.shader.stops.clear();
+        }
+        canvas.draw_glyphs(*segment.face, segment.em_dip, native_glyphs, placements, native_fill);
+        drew = true;
+      }
     }
     if (!paints_stroke) {
       continue;
@@ -504,6 +535,58 @@ void append_text_outlines(std::span<const GlyphRunItem> texts, render::FontLibra
   }
 }
 
+// A conservative page-space ink bound for a flattened group of paths/images. Curves stay
+// within the hull of their control points, while strokes get a conservative cap/miter margin.
+// Text metrics depend on the resolved font, so a group with text falls back to the visible clip.
+std::optional<render::Rect> group_ink_bounds(const DisplayList& list, std::size_t first,
+                                             std::size_t end) {
+  float left = 0, top = 0, right = 0, bottom = 0;
+  bool any = false;
+  const auto add = [&](const render::Matrix& matrix, float x, float y, float reach) {
+    float px = 0.0f, py = 0.0f;
+    matrix.transform_point(x, y, px, py);
+    if (!std::isfinite(px - reach) || !std::isfinite(px + reach) ||
+        !std::isfinite(py - reach) || !std::isfinite(py + reach)) {
+      return false;
+    }
+    left = any ? (std::min)(left, px - reach) : px - reach;
+    top = any ? (std::min)(top, py - reach) : py - reach;
+    right = any ? (std::max)(right, px + reach) : px + reach;
+    bottom = any ? (std::max)(bottom, py + reach) : py + reach;
+    any = true;
+    return true;
+  };
+  for (std::size_t i = first; i < end; ++i) {
+    const auto& item = list.items[i];
+    if (std::holds_alternative<GlyphRunItem>(item)) {
+      return std::nullopt;
+    }
+    if (const auto* path = std::get_if<PathItem>(&item)) {
+      const auto matrix = matrix_from(path->transform);
+      float reach = 0.0f;
+      if (path->stroke) {
+        const float miter = std::isfinite(path->miter_limit) ? (std::max)(2.0f, path->miter_limit) : 10.0f;
+        reach = std::fabs(path->stroke_width_dip) * matrix.length_scale() * miter;
+      }
+      for (const PathSeg& segment : path->segs) {
+        const int count = segment.kind == PathSeg::Kind::Close ? 0 :
+                          (segment.kind == PathSeg::Kind::CubicTo ? 3 : 1);
+        for (int point = 0; point < count; ++point) {
+          if (!add(matrix, segment.x[2 * point], segment.x[2 * point + 1], reach)) return std::nullopt;
+        }
+      }
+    } else if (const auto* image = std::get_if<ImageItem>(&item)) {
+      const auto matrix = matrix_from(image->transform);
+      for (int point = 0; point < 4; ++point) {
+        if (!add(matrix, image->dest_x + ((point & 1) ? image->dest_w : 0.0f),
+                 image->dest_y + ((point & 2) ? image->dest_h : 0.0f), 0.0f)) return std::nullopt;
+      }
+    }
+  }
+  if (!any || !std::isfinite(right - left) || !std::isfinite(bottom - top)) return std::nullopt;
+  return render::Rect{left, top, right - left, bottom - top};
+}
+
 // Pushes one clip, inside the save() that gives its pop something to put back. The item's areas are
 // already page DIP, so its own matrix is the identity; the rule is the item's, because a text area's
 // glyph contours have to fill as the union of the same item's rectangles. Its own contours come
@@ -523,7 +606,30 @@ void push_clip(render::Canvas& canvas, render::FontLibrary& fonts, const ClipIte
   canvas.clip_path(region);
 }
 
+void register_page_fonts(const DisplayList& list, render::FontLibrary& fonts) {
+  for (std::size_t i = 0; i < list.embedded_fonts.size(); ++i) {
+    const EmbeddedFont& font = list.embedded_fonts[i];
+    static_cast<void>(fonts.from_memory(font.bytes, font.family_name, i));
+  }
+}
+
 }  // namespace
+
+int count_degraded_text_runs(const DisplayList& list, render::FontLibrary& fonts) {
+  register_page_fonts(list, fonts);
+  int degraded = 0;
+  const auto count = [&](const GlyphRunItem& run) {
+    if (run_is_usable(run) && shape_run(run, fonts).degraded > 0) ++degraded;
+  };
+  for (const auto& item : list.items) {
+    if (const auto* run = std::get_if<GlyphRunItem>(&item)) {
+      count(*run);
+    } else if (const auto* clip = std::get_if<ClipItem>(&item)) {
+      for (const auto& clip_run : clip->texts) count(clip_run);
+    }
+  }
+  return degraded;
+}
 
 std::size_t paint_page(const DisplayList& list, render::Device& device,
                        const PagePlacement& placement) {
@@ -552,10 +658,7 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
   // of parsing it again. A file no sink can read is remembered as unreadable there, which is what a
   // run naming it falls back from -- and counts.
   render::FontLibrary& fonts = device.fonts();
-  for (std::size_t i = 0; i < list.embedded_fonts.size(); ++i) {
-    const EmbeddedFont& font = list.embedded_fonts[i];
-    static_cast<void>(fonts.from_memory(font.bytes, font.family_name, i));
-  }
+  register_page_fonts(list, fonts);
 
   for (std::size_t i = 0; i < list.items.size(); ++i) {
     while (!group_ends.empty() && group_ends.back() == i) {
@@ -588,8 +691,14 @@ std::size_t paint_page(const DisplayList& list, render::Device& device,
     } else if (const auto* group = std::get_if<OpacityGroup>(&item)) {
       // The group's alpha applies once to everything drawn into the layer, which is what an OFD
       // composite object means; the layer closes before the item its count ends at.
-      canvas.save_layer(group->opacity);
-      group_ends.push_back(i + 1 + group->item_count);
+      const std::size_t end = i + 1 + (std::min)(group->item_count, list.items.size() - i - 1);
+      const auto bounds = canvas.wants_layer_bounds() ? group_ink_bounds(list, i + 1, end) : std::nullopt;
+      if (bounds) {
+        canvas.save_layer(group->opacity, *bounds);
+      } else {
+        canvas.save_layer(group->opacity);
+      }
+      group_ends.push_back(end);
     }
   }
 

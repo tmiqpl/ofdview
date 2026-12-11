@@ -43,9 +43,7 @@ constexpr float kMaxZoom = 8.0f;
 // The file behind a document could not be read at all -- absent, not a file, unreadable,
 // truncated on the way in. Kept apart from the OFD layer's own errors, which mean the bytes
 // were read and are not a package: the C API reports the two with different statuses.
-struct OpenError : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
+using OpenError = ofd::doc::DocOpenError;
 
 // The backend the control was created with could not be made. The C API reports it as
 // OFD_E_BACKEND_UNAVAILABLE, and it is a different answer from a control that could not be built
@@ -180,7 +178,7 @@ struct ViewCore {
 
   // Moves the view. `scroll_y_dip` is the document row the client area starts at, so a larger
   // value shows a later part of the same page, and it is clamped to what the document has.
-  void scroll_to(float y);
+  void scroll_to(float y, bool update_current = true);
   void scroll_by(float dy);
 
   // One WM_MOUSEWHEEL: `delta` is its wheel delta and `client_y` the pointer's row in client
@@ -199,6 +197,7 @@ struct ViewCore {
   // once -- when this call is what laid it out. The reference is valid until the next call. Throws
   // PackageError when the page cannot be read.
   const ofd::DisplayList& page_list(int index);
+  std::shared_ptr<const ofd::DisplayList> page_snapshot(int index);
 
   // One page rasterised offscreen through the backend the control paints with, at the control's
   // own DPI: `zoom_factor` is the caller's, not the view's, so the bitmap is what the control would
@@ -236,6 +235,7 @@ struct ViewCore {
   void zoom_about(float value, float anchor_client_y_dip);
 
   void apply_client_size(int width, int height);
+  void rebuild_page_tops();
   void apply_fit();
   // The page's size in DIP, from the document and without laying anything out: the box its
   // laid-out content was measured with when it is cached, and the box Document.xml declares for it

@@ -311,6 +311,9 @@ TEST(the_dll_does_not_import_direct2d_or_directwrite) {
 // host installs no VC++ redistributable and ships no runtime beside it. A name from the
 // redistributable or the UCRT in this table is that promise broken.
 TEST(the_dll_needs_no_c_runtime) {
+  if constexpr (!OFDVIEW_EXPECT_STATIC_RUNTIME) {
+    SKIP("this build explicitly uses the shared C runtime");
+  }
   const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
   REQUIRE(std::filesystem::exists(dll));
   const std::vector<std::string> modules = imported_modules(dll);
@@ -335,6 +338,9 @@ TEST(the_dll_needs_no_c_runtime) {
 // such module, so an import of one is a module that cannot load there however much of its body is
 // thunked -- the loader fails before any code runs.
 TEST(the_dll_imports_no_api_set_module) {
+  if constexpr (!OFDVIEW_EXPECT_STATIC_RUNTIME) {
+    SKIP("the XP loader contract applies to the self-contained static-runtime build");
+  }
   const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
   REQUIRE(std::filesystem::exists(dll));
   for (const std::string& module : imported_modules(dll)) {
@@ -346,6 +352,9 @@ TEST(the_dll_imports_no_api_set_module) {
 // in for, and what a module loses when a thunk stops covering one. Reading it is the only way to see
 // from a modern machine that the older one would be asked for something it cannot answer.
 TEST(the_dll_asks_windows_xp_for_nothing_it_never_had) {
+  if constexpr (!OFDVIEW_EXPECT_STATIC_RUNTIME) {
+    SKIP("the XP loader contract applies to the self-contained static-runtime build");
+  }
   const std::filesystem::path dll = current_executable().parent_path() / "ofdview.dll";
   REQUIRE(std::filesystem::exists(dll));
   const std::set<std::string> after_xp = {

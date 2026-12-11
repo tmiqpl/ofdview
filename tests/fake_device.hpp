@@ -287,6 +287,11 @@ class RecordingFontLibrary final : public ofd::render::FontLibrary {
     return nullptr;
   }
 
+  Fallback fallback_with_scale(std::uint32_t codepoint,
+                               const ofd::render::FontRequest& request) override {
+    return {fallback_for(codepoint, request), fallback_scale};
+  }
+
   void reset() override {
     registered.clear();
     asks.clear();
@@ -303,6 +308,7 @@ class RecordingFontLibrary final : public ofd::render::FontLibrary {
   // The installed faces `match` may answer, and the ones `fallback_for` may answer.
   std::vector<const ofd::render::Typeface*> installed;
   std::vector<const ofd::render::Typeface*> fallbacks;
+  float fallback_scale{1.0f};
   // The faces registered so far, by the position the display list gives each file.
   std::vector<const ofd::render::Typeface*> registered;
   // What `embedded` was last asked for: the run's own style, which the shaper has to pass on so a

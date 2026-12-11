@@ -153,6 +153,10 @@ class ImageStore {
     const int index = static_cast<int>(list_.images.size());
     ImageRequest request;
     request.resource_id = resource_id;
+    if (const auto* media = in_.res != nullptr ? in_.res->multimedia(resource_id) : nullptr;
+        media != nullptr && !media->media_file.empty()) {
+      request.cache_key = std::string(1, '\0') + "entry:" + media->media_file;
+    }
     request.bytes = read_resource(resource_id);
     list_.images.push_back(std::move(request));
     index_by_id_.emplace(resource_id, index);
@@ -306,6 +310,7 @@ class PagePainter {
   void paint_clip(const schema::CT_Clip& clip, const Frame& container, const BBox& boundary,
                   const std::optional<Matrix>& object_ctm);
 
+  std::size_t visited_objects_{0};
   FontStore fonts_;
   ImageStore images_;
   DisplayList& list_;

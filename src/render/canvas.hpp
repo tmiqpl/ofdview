@@ -211,6 +211,9 @@ class Canvas {
   // A group drawn at one alpha into a layer of its own and blended once, which is what an OFD
   // composite object means; nested groups save layers inside layers.
   virtual void save_layer(float alpha) = 0;
+  // Optional conservative ink bounds in current user space, for sinks with offscreen layers.
+  virtual void save_layer(float alpha, const Rect&) { save_layer(alpha); }
+  virtual bool wants_layer_bounds() const noexcept { return false; }
   virtual void restore_layer() = 0;
 };
 

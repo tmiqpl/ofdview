@@ -208,8 +208,9 @@ bool pad_colour(const Shader& ramp, std::uint32_t& colour) noexcept {
 
 }  // namespace
 
-GdiPlusCanvas::GdiPlusCanvas(Gdiplus::Graphics& graphics, GdiPlusFontLibrary* fonts)
-    : graphics_(&graphics), fonts_(fonts) {
+GdiPlusCanvas::GdiPlusCanvas(Gdiplus::Graphics& graphics, GdiPlusFontLibrary* fonts,
+                             LayerPool* pool)
+    : graphics_(&graphics), fonts_(fonts), pool_(pool != nullptr ? pool : &local_pool_) {
   if (graphics_ == nullptr) {
     throw RenderError("GdiPlusCanvas: no graphics to draw on");
   }
@@ -340,20 +341,24 @@ std::unique_ptr<Gdiplus::Brush> GdiPlusCanvas::axial_texture(const Shader& shade
   // GDI+'s linear brushes tile or mirror and cannot pad, and its two-point constructor leaves the
   // brush tiling even where a clamp is asked for. So a pad is a texture of the ramp, one row
   // sampled along the axis, wrapped with the one mode that holds its ends still.
-  constexpr int kSamples = 512;
-  auto pixels = std::make_unique<Gdiplus::Bitmap>(kSamples, 1, PixelFormat32bppPARGB);
+  // Follow the projected axis length while keeping a useful minimum and a bounded texture.
+  // Include both exact endpoints: a clamped texture must hold the real end colours even when
+  // a stop changes before the first interior sample.
+  const double estimate = static_cast<double>(length) * matrix_.length_scale();
+  const int samples = static_cast<int>(std::clamp(std::ceil(estimate), 512.0, 4096.0));
+  auto pixels = std::make_unique<Gdiplus::Bitmap>(samples, 1, PixelFormat32bppPARGB);
   if (pixels->GetLastStatus() != Gdiplus::Ok) {
     return nullptr;
   }
-  Gdiplus::Rect box(0, 0, kSamples, 1);
+  Gdiplus::Rect box(0, 0, samples, 1);
   Gdiplus::BitmapData data{};
   if (pixels->LockBits(&box, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB, &data) !=
       Gdiplus::Ok) {
     return nullptr;
   }
   auto* const row = static_cast<std::uint8_t*>(data.Scan0);
-  for (int column = 0; column < kSamples; ++column) {
-    const float position = (static_cast<float>(column) + 0.5f) / static_cast<float>(kSamples);
+  for (int column = 0; column < samples; ++column) {
+    const float position = static_cast<float>(column) / static_cast<float>(samples - 1);
     const std::uint32_t laid_down = premultiplied(ramp_colour(shader, position), opacity);
     std::uint8_t* const pixel = row + static_cast<std::ptrdiff_t>(column) * 4;
     pixel[0] = static_cast<std::uint8_t>(laid_down & 0xFFu);
@@ -373,9 +378,11 @@ std::unique_ptr<Gdiplus::Brush> GdiPlusCanvas::axial_texture(const Shader& shade
   }
   // Texture space is one column per sample along the axis and one unit across it; the same
   // placement the native strips use, so a ramp lands where its axis says.
-  const float along = length / static_cast<float>(kSamples);
-  const Gdiplus::Matrix placement(cosine * along, sine * along, -sine, cosine, shader.x0,
-                                  shader.y0);
+  const float along = length / static_cast<float>(samples - 1);
+  // The first and last pixel centres, not their edges, coincide with the axis endpoints.
+  const Gdiplus::Matrix placement(cosine * along, sine * along, -sine, cosine,
+                                  shader.x0 - 0.5f * cosine * along,
+                                  shader.y0 - 0.5f * sine * along);
   if (brush->SetTransform(&placement) != Gdiplus::Ok) {
     return nullptr;
   }
@@ -537,7 +544,8 @@ std::unique_ptr<Gdiplus::TextureBrush> GdiPlusCanvas::software_ramp_brush(
 
 bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
                                             const Gdiplus::GraphicsPath& geometry) {
-  if (!needs_software_ramp(ramp)) {
+  if (!needs_software_ramp(ramp) &&
+      !(ramp.kind == Shader::Kind::Axial && ramp.spread == Spread::Pad && ramp.stops.size() >= 2)) {
     return false;
   }
   Gdiplus::RectF extent;
@@ -556,7 +564,8 @@ bool GdiPlusCanvas::fill_with_software_ramp(const Shader& ramp, float opacity,
 bool GdiPlusCanvas::stroke_with_software_ramp(const Shader& ramp, float opacity,
                                               const Paint& stroke,
                                               const Gdiplus::GraphicsPath& geometry) {
-  if (!needs_software_ramp(ramp)) {
+  if (!needs_software_ramp(ramp) &&
+      !(ramp.kind == Shader::Kind::Axial && ramp.spread == Spread::Pad && ramp.stops.size() >= 2)) {
     return false;
   }
   // The raster has to cover the ink, not just the path: a stroke that runs along a straight line
@@ -723,10 +732,11 @@ void GdiPlusCanvas::draw_glyphs(const Typeface& typeface, float em_dip,
 }
 
 Gdiplus::Graphics* GdiPlusCanvas::layer_surface(std::size_t depth, const Gdiplus::Rect& bounds) {
-  if (scratch_.size() <= depth) {
-    scratch_.resize(depth + 1);
+  auto& scratch = pool_->surfaces;
+  if (scratch.size() <= depth) {
+    scratch.resize(depth + 1);
   }
-  Scratch& surface = scratch_[depth];
+  Scratch& surface = scratch[depth];
   if (surface.bitmap == nullptr || surface.width < bounds.Width || surface.height < bounds.Height) {
     // Grown, never shrunk: a group's clip is what it can reach on the page, which changes with the
     // zoom but rarely shrinks between two groups of one document, and the surface is cleared before
@@ -738,6 +748,30 @@ Gdiplus::Graphics* GdiPlusCanvas::layer_surface(std::size_t depth, const Gdiplus
     // scratch, and the next group makes its own.
     const int width = (std::max)(surface.width, bounds.Width);
     const int height = (std::max)(surface.height, bounds.Height);
+    const std::uint64_t budget = pool_->byte_budget;
+    // The parent layers are still live. Drop only unused deeper entries before refusing a
+    // surface that cannot fit the aggregate allocation budget.
+    std::uint64_t bytes = static_cast<std::uint64_t>(width) * height * 4u;
+    if (bytes > budget) {
+      return nullptr;
+    }
+    for (std::size_t i = 0; i < depth; ++i) {
+      const auto cost = static_cast<std::uint64_t>(scratch[i].width) * scratch[i].height * 4u;
+      if (cost > budget - bytes) {
+        return nullptr;
+      }
+      bytes += cost;
+    }
+    for (std::size_t i = depth + 1; i < scratch.size(); ++i) {
+      const auto cost = static_cast<std::uint64_t>(scratch[i].width) * scratch[i].height * 4u;
+      if (cost > budget - bytes) {
+        scratch[i] = Scratch{};
+      } else {
+        bytes += cost;
+      }
+    }
+    // Free the old graphics before its backing bitmap and before allocating the replacement.
+    surface = Scratch{};
     Scratch rebuilt;
     if (width > 0 && height > 0) {
       rebuilt.bitmap = std::make_unique<Gdiplus::Bitmap>(width, height, PixelFormat32bppPARGB);
@@ -770,7 +804,11 @@ Gdiplus::Graphics* GdiPlusCanvas::layer_surface(std::size_t depth, const Gdiplus
   return &graphics;
 }
 
-void GdiPlusCanvas::save_layer(float alpha) {
+void GdiPlusCanvas::save_layer(float alpha) { open_layer(alpha, nullptr); }
+
+void GdiPlusCanvas::save_layer(float alpha, const Rect& bounds) { open_layer(alpha, &bounds); }
+
+void GdiPlusCanvas::open_layer(float alpha, const Rect* ink_bounds) {
   Gdiplus::Graphics* const parent = current();
   Layer layer;
   layer.parent = parent;
@@ -787,6 +825,33 @@ void GdiPlusCanvas::save_layer(float alpha) {
   static_cast<void>(parent->ResetTransform());
   const Gdiplus::Status status = parent->GetVisibleClipBounds(&bounds);
   static_cast<void>(parent->Restore(query_state));
+  if (status == Gdiplus::Ok && ink_bounds != nullptr && bounds.Width > 0 && bounds.Height > 0) {
+    const Matrix transform = current_transform();
+    float min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+    bool finite = true;
+    for (int i = 0; i < 4; ++i) {
+      float x = 0.0f, y = 0.0f;
+      transform.transform_point(ink_bounds->x + ((i & 1) ? ink_bounds->w : 0.0f),
+                                ink_bounds->y + ((i & 2) ? ink_bounds->h : 0.0f), x, y);
+      finite = finite && std::isfinite(x) && std::isfinite(y);
+      min_x = i == 0 ? x : (std::min)(min_x, x);
+      min_y = i == 0 ? y : (std::min)(min_y, y);
+      max_x = i == 0 ? x : (std::max)(max_x, x);
+      max_y = i == 0 ? y : (std::max)(max_y, y);
+    }
+    if (finite) {
+      // Include two device pixels for antialias fringes and clamp before integer conversion.
+      const double left = (std::max)(static_cast<double>(bounds.X), std::floor(min_x - 2.0));
+      const double top = (std::max)(static_cast<double>(bounds.Y), std::floor(min_y - 2.0));
+      const double right = (std::min)(static_cast<double>(bounds.X) + bounds.Width, std::ceil(max_x + 2.0));
+      const double bottom = (std::min)(static_cast<double>(bounds.Y) + bounds.Height, std::ceil(max_y + 2.0));
+      if (right > left && bottom > top) {
+        bounds = Gdiplus::Rect(static_cast<INT>(left), static_cast<INT>(top),
+                               static_cast<INT>(right - left), static_cast<INT>(bottom - top));
+      }
+      // If disjoint, keep the parent clip: an unopened layer means drawing through to the parent.
+    }
+  }
   if (status != Gdiplus::Ok || bounds.Width <= 0 || bounds.Height <= 0) {
     // Nothing of the group could show: the clip keeps all of it out, so no surface is made and the
     // page draws through the layer.
@@ -816,7 +881,7 @@ void GdiPlusCanvas::save_layer(float alpha) {
   layer.opened = true;
   layer.parent_state = parent_state;
   layer.graphics = surface;
-  layer.surface = scratch_[layers_.size()].bitmap.get();
+  layer.surface = pool_->surfaces[layers_.size()].bitmap.get();
   layer.bounds = bounds;
   layers_.push_back(std::move(layer));
 }

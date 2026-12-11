@@ -485,6 +485,78 @@ TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_linear_ramp_is_continued_the_way_the_do
   CHECK(grey_of(bitmap, 190, 60) > 240);
 }
 
+TEST(gdiplus_group_surfaces_are_limited_to_known_ink_bounds) {
+  ensure_gdiplus();
+  Gdiplus::Bitmap page(kWidth, kHeight, PixelFormat32bppPARGB);
+  Gdiplus::Graphics graphics(&page);
+  GdiPlusCanvas::LayerPool pool;
+  {
+    GdiPlusCanvas canvas(graphics, nullptr, &pool);
+    canvas.save_layer(0.5f, Rect{20.0f, 30.0f, 10.0f, 15.0f});
+    const Paint fill = opaque_black();
+    canvas.draw_path(rect_path(20.0f, 30.0f, 30.0f, 45.0f), &fill, nullptr);
+    canvas.restore_layer();
+  }
+  REQUIRE(pool.surfaces.size() == 1u);
+  CHECK(pool.surfaces[0].width <= 14);
+  CHECK(pool.surfaces[0].height <= 19);
+}
+
+TEST(gdiplus_group_surface_budget_failure_leaves_the_canvas_usable) {
+  ensure_gdiplus();
+  Gdiplus::Bitmap page(kWidth, kHeight, PixelFormat32bppPARGB);
+  Gdiplus::Graphics graphics(&page);
+  GdiPlusCanvas::LayerPool pool;
+  pool.byte_budget = 4096;
+  GdiPlusCanvas canvas(graphics, nullptr, &pool);
+  CHECK(ofd::test::throws<ofd::render::RenderError>([&] { canvas.save_layer(0.5f); }));
+  canvas.save_layer(0.5f, Rect{20.0f, 30.0f, 10.0f, 15.0f});
+  const Paint fill = opaque_black();
+  canvas.draw_path(rect_path(20.0f, 30.0f, 30.0f, 45.0f), &fill, nullptr);
+  canvas.restore_layer();
+  REQUIRE(pool.surfaces[0].bitmap != nullptr);
+}
+
+TEST(gdiplus_group_surfaces_survive_between_canvases) {
+  ensure_gdiplus();
+  Gdiplus::Bitmap page(kWidth, kHeight, PixelFormat32bppPARGB);
+  Gdiplus::Graphics graphics(&page);
+  GdiPlusCanvas::LayerPool pool;
+  {
+    GdiPlusCanvas canvas(graphics, nullptr, &pool);
+    canvas.save_layer(0.5f);
+    canvas.restore_layer();
+  }
+  REQUIRE(pool.surfaces.size() == 1u);
+  auto* const first = pool.surfaces[0].bitmap.get();
+  REQUIRE(first != nullptr);
+  {
+    GdiPlusCanvas canvas(graphics, nullptr, &pool);
+    canvas.save_layer(0.5f);
+    canvas.restore_layer();
+  }
+  CHECK_EQ(pool.surfaces[0].bitmap.get(), first);
+}
+
+TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_axial_pad_preserves_exact_end_colours) {
+  Shader ramp;
+  ramp.kind = Shader::Kind::Axial;
+  ramp.x0 = 40.0f;
+  ramp.x1 = 160.0f;
+  ramp.y0 = ramp.y1 = 60.0f;
+  ramp.spread = ofd::render::Spread::Pad;
+  ramp.stops = {{0.0f, 0xFF000000u}, {0.0005f, 0xFFFFFFFFu},
+                {0.9995f, 0xFFFFFFFFu}, {1.0f, 0xFF000000u}};
+  Paint fill;
+  fill.shader = ramp;
+  const Bitmap bitmap = drawn([&](Canvas& canvas) {
+    canvas.draw_path(rect_path(0.0f, 0.0f, 200.0f, 120.0f), &fill, nullptr);
+  });
+  CHECK_EQ(grey_of(bitmap, 10, 60), 0);
+  CHECK(grey_of(bitmap, 100, 60) > 250);
+  CHECK_EQ(grey_of(bitmap, 190, 60), 0);
+}
+
 TEST_REQUIRES_BACKEND(GdiPlus, a_gdiplus_linear_ramp_repeats_when_the_document_asked) {
   Shader ramp;
   ramp.kind = Shader::Kind::Axial;

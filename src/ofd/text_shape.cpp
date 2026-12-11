@@ -20,6 +20,15 @@ using render::Typeface;
 // face for a character of it: the one the DirectWrite provider ended its own chain with.
 constexpr std::string_view kLastResortFamily = "Segoe UI";
 
+bool same_family(std::string_view first, std::string_view second) noexcept {
+  if (first.size() != second.size()) return false;
+  const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; };
+  for (std::size_t i = 0; i < first.size(); ++i) {
+    if (lower(first[i]) != lower(second[i])) return false;
+  }
+  return true;
+}
+
 // The run's text as code points, one per character. The advances and the vertical offsets the
 // document wrote are one per character and a face answers for a code point, so a character is a code
 // point here; a byte sequence that is not UTF-8 becomes one replacement character, which keeps a
@@ -95,7 +104,7 @@ void append_glyph(ShapedSegment& segment, std::uint16_t glyph, float advance, fl
 // there but is not a number: that glyph is dropped rather than measured, because a damaged advance
 // says nothing about where the next glyph belongs.
 bool advance_of(const GlyphRunItem& run, const Typeface& face, std::size_t character,
-                std::uint16_t glyph, float& advance) {
+                std::uint16_t glyph, float em_dip, float& advance) {
   if (character < run.advances_dip.size()) {
     const float written = run.advances_dip[character];
     if (!std::isfinite(written)) {
@@ -104,7 +113,7 @@ bool advance_of(const GlyphRunItem& run, const Typeface& face, std::size_t chara
     advance = written;
     return true;
   }
-  advance = run.advances_are_absolute ? 0.0f : face.advance(run.size_dip, glyph);
+  advance = run.advances_are_absolute ? 0.0f : face.advance(em_dip, glyph);
   return true;
 }
 
@@ -189,6 +198,8 @@ ShapedRun shape_run(const GlyphRunItem& run, FontLibrary& fonts) {
       const FontRequest last_resort{kLastResortFamily, run.bold, run.italic, run.weight, run.serif,
                                     run.fixed_width};
       requested = fonts.match(last_resort);
+    } else if (!same_family(requested->family(), request.family)) {
+      ++shaped.degraded;  // style matching can return a substitute without a null result
     }
   }
 
@@ -281,11 +292,16 @@ ShapedRun shape_run(const GlyphRunItem& run, FontLibrary& fonts) {
   for (std::size_t character = 0; character < characters.size(); ++character) {
     const std::uint32_t codepoint = characters[character];
     const Typeface* face = nullptr;
+    float em = run.size_dip;
     if (requested != nullptr && requested->has_glyph(codepoint)) {
       face = requested;
     } else {
-      face = fonts.fallback_for(codepoint, request);
-      if (face != nullptr && !face->has_glyph(codepoint)) {
+      const auto fallback = fonts.fallback_with_scale(codepoint, request);
+      face = fallback.face;
+      if (face != nullptr && face->has_glyph(codepoint)) {
+        const float scaled = run.size_dip * fallback.em_scale;
+        if (scaled > 0.0f && std::isfinite(scaled)) em = scaled;
+      } else {
         face = nullptr;
       }
       if (face == nullptr) {
@@ -303,17 +319,17 @@ ShapedRun shape_run(const GlyphRunItem& run, FontLibrary& fonts) {
       ++lost;
       continue;
     }
-    if (segment.face != face) {
+    if (segment.face != face || segment.em_dip != em) {
       push_segment(shaped, segment);
       segment.face = face;
-      read_metrics(segment, run.size_dip);
+      read_metrics(segment, em);
       if (face != requested) {
         ++shaped.degraded;  // a face has to stand in for the one the document asked for
       }
     }
     const std::uint16_t glyph = face->glyph_id(codepoint);
     float advance = 0.0f;
-    if (!advance_of(run, *face, character, glyph, advance)) {
+    if (!advance_of(run, *face, character, glyph, em, advance)) {
       ++shaped.degraded;  // a damaged advance costs the glyph, not the run
       continue;
     }

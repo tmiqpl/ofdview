@@ -29,6 +29,10 @@
 
 namespace ofd::render {
 
+// A test can model an older DirectWrite without replacing the installed system DLL.
+using DwriteInterfaceProbe = bool (*)(REFIID);
+void set_dwrite_interface_probe_for_testing(DwriteInterfaceProbe probe) noexcept;
+
 // One DirectWrite face, as the canvas asks about it. Every query is its own, so a glyph index means
 // something only together with the face that gave it; the character map and the advance table are
 // read once and kept, because the translator asks per glyph and a page is painted many times.
@@ -80,6 +84,7 @@ class D2dFontLibrary final : public FontLibrary {
   const Typeface* embedded(std::size_t index, const FontRequest& request) const override;
   const Typeface* match(const FontRequest& request) override;
   const Typeface* fallback_for(std::uint32_t codepoint, const FontRequest& request) override;
+  Fallback fallback_with_scale(std::uint32_t codepoint, const FontRequest& request) override;
   void reset() override;
 
  private:
@@ -122,13 +127,17 @@ class D2dFontLibrary final : public FontLibrary {
   // lookup no longer resolves is replaced, because an embedded position stands for "the file this
   // page offered there" and a different page may offer a different file at it.
   const Typeface* wrap(const FaceKey& key, const Microsoft::WRL::ComPtr<IDWriteFontFace>& face,
-                       std::string_view family) const;
+                       std::string_view family, float em_scale = 1.0f) const;
 
   // The DirectWrite plumbing: the factory, the in-memory loader, the embedded files and the
   // fallback chain. Defined beside this class's methods, so no header carries DirectWrite detail.
   class Provider;
   std::unique_ptr<Provider> provider_;
-  mutable std::unordered_map<FaceKey, std::unique_ptr<D2dTypeface>, FaceKeyHash> typefaces_;
+  struct CachedFace {
+    std::unique_ptr<D2dTypeface> typeface;
+    float em_scale{1.0f};
+  };
+  mutable std::unordered_map<FaceKey, CachedFace, FaceKeyHash> typefaces_;
 };
 
 }  // namespace ofd::render

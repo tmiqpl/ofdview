@@ -60,4 +60,7 @@ DisplayList lay_out_page(const Package& package, const ResourceSet& resources, c
 // names. `degraded` is the display list's own count.
 std::string font_fallback_report(int index0, int degraded);
 
+// Combine the parser's known missing fonts with the backend's actual substitution count.
+void merge_font_fallback_report(std::string& report, int index0, int layout_count, int backend_count);
+
 }  // namespace ofd

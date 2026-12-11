@@ -140,6 +140,7 @@ class GdiPlusFontLibrary final : public FontLibrary {
   const Typeface* embedded(std::size_t index, const FontRequest& request) const override;
   const Typeface* match(const FontRequest& request) override;
   const Typeface* fallback_for(std::uint32_t codepoint, const FontRequest& request) override;
+  Fallback fallback_with_scale(std::uint32_t codepoint, const FontRequest& request) override;
   void reset() override;
 
   // How many files have been offered and decided -- taken or refused. A file is decided once: GDI+
@@ -154,9 +155,8 @@ class GdiPlusFontLibrary final : public FontLibrary {
   struct EmbeddedFont {
     std::string requested;  // the name the document gave the file
     std::wstring resolved;  // the family name the file itself carries, which is how GDI+ knows it
-    // The size of the file as the document shipped it: what a second offer of the same file is
-    // recognised by. `bytes` may be a copy with a family name written into it, which is longer.
-    std::size_t source_size{0};
+    // Original file identity; only needed separately when bytes were renamed or rejected.
+    std::vector<std::byte> source;
     std::vector<std::byte> bytes;  // pinned: the collection and GDI read the font out of this
     // The one-file collection this registration lives in, so a face can be built from *this* file
     // even when another file reports the same family name. Null when GDI+ took no family from it.

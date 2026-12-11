@@ -186,7 +186,8 @@ TEST(append_transformed_scales_and_moves_every_item_kind) {
   CHECK_EQ(moved_path->transform[0], 2.0f);
   CHECK_EQ(moved_path->transform[4], 112.0f);
   CHECK_EQ(moved_path->transform[5], 214.0f);
-  CHECK_EQ(moved_path->stroke_width_dip, 4.0f);
+  // The later painter scales the local pen by the transformed matrix, not twice.
+  CHECK_EQ(moved_path->stroke_width_dip * moved_path->transform[0], 4.0f);
 
   // An image is the one item whose placement lives in its matrix rather than in its numbers:
   // the renderer draws the destination rectangle under that matrix, so the seal's scale and
@@ -209,6 +210,66 @@ TEST(append_transformed_scales_and_moves_every_item_kind) {
   CHECK_EQ(target.images[1].resource_id, std::string("res"));
   REQUIRE(target.embedded_fonts.size() == std::size_t{1});
   CHECK_EQ(target.embedded_fonts[0].family_name, std::string("family"));
+}
+
+TEST(append_transformed_remaps_the_mask_and_scales_strokes_once) {
+  ofd::DisplayList source;
+  source.images.resize(2);
+  ofd::ImageItem picture;
+  picture.image_index = 0;
+  picture.mask_index = 1;
+  source.items.emplace_back(picture);
+  ofd::PathItem path;
+  path.stroke_width_dip = 2.0f;
+  path.dash = {3.0f};
+  path.dash_offset_dip = 1.0f;
+  source.items.emplace_back(path);
+  ofd::GlyphRunItem text;
+  text.stroke_width_dip = 2.0f;
+  text.dash = {3.0f};
+  text.dash_offset_dip = 1.0f;
+  source.items.emplace_back(text);
+  ofd::DisplayList page;
+  page.images.resize(3);
+  ofd::append_transformed(page, source, 2.0f, 0.0f, 0.0f);
+  CHECK_EQ(std::get<ofd::ImageItem>(page.items[0]).mask_index, 4);
+  const auto& moved_path = std::get<ofd::PathItem>(page.items[1]);
+  CHECK_EQ(moved_path.stroke_width_dip * moved_path.transform[0], 4.0f);
+  CHECK_EQ(moved_path.dash[0] * moved_path.transform[0], 6.0f);
+  CHECK_EQ(moved_path.dash_offset_dip * moved_path.transform[0], 2.0f);
+  const auto& moved_text = std::get<ofd::GlyphRunItem>(page.items[2]);
+  CHECK_EQ(moved_text.stroke_width_dip, 4.0f);
+  CHECK_EQ(moved_text.dash[0], 6.0f);
+  CHECK_EQ(moved_text.dash_offset_dip, 2.0f);
+}
+
+TEST(append_transformed_shares_the_artworks_encoded_resources) {
+  ofd::DisplayList source;
+  source.images.push_back(ofd::ImageRequest{"picture", std::vector<std::byte>(4096, std::byte{7})});
+  source.embedded_fonts.push_back(ofd::EmbeddedFont{"font", std::vector<std::byte>(4096, std::byte{9})});
+  ofd::DisplayList target;
+  ofd::append_transformed(target, source, 1.0f, 0.0f, 0.0f);
+  ofd::append_transformed(target, source, 1.0f, 10.0f, 10.0f);
+  REQUIRE(target.images.size() == 2u);
+  REQUIRE(target.embedded_fonts.size() == 2u);
+  CHECK_EQ(target.images[0].bytes.data(), source.images[0].bytes.data());
+  CHECK_EQ(target.images[1].bytes.data(), source.images[0].bytes.data());
+  CHECK_EQ(target.embedded_fonts[0].bytes.data(), source.embedded_fonts[0].bytes.data());
+  CHECK_EQ(target.embedded_fonts[1].bytes.data(), source.embedded_fonts[0].bytes.data());
+  source = {};
+  CHECK_EQ(static_cast<int>(target.images[0].bytes[0]), 7);
+  CHECK_EQ(static_cast<int>(target.embedded_fonts[1].bytes[0]), 9);
+}
+
+TEST(embedded_artwork_resources_have_their_own_cache_namespace) {
+  constexpr char kImage[] = "<ofd:ImageObject ID=\"1\" ResourceID=\"42\" Boundary=\"0 0 10 10\"/>";
+  const auto artwork = ofd::test::make_page_ofd(std::string("<ofd:Layer>") + kImage + "</ofd:Layer>", 10.0f, 10.0f);
+  const auto package = ofd::Package::open_bytes(ofd::test::make_image_sealed_ofd("20 20 10 10", artwork, kImage));
+  const auto seals = ofd::load_seals(package);
+  const auto resources = ofd::load_resources(package);
+  const auto list = ofd::lay_out_page(package, resources, seals, 0, nullptr);
+  REQUIRE(list.images.size() == 2u);
+  CHECK(list.images[0].resource_id != list.images[1].resource_id);
 }
 
 // A merged package keeps the signing tree in a directory and writes both names relative to it:

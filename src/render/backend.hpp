@@ -59,6 +59,8 @@ inline constexpr unsigned kBaseDpi = 96;
 // measure that cannot be rounded -- not finite, or too large for an int -- is answered one pixel
 // too.
 int page_pixels(float dip, float scale) noexcept;
+// A bounded raster allocation, shared by the two export paths.
+bool raster_dimensions_supported(int width, int height) noexcept;
 
 // The argument check both render_page() implementations open with: clears `*error` and zeroes
 // `*out`, and answers false when there is no bitmap to fill or `scale` is not positive and finite,
@@ -85,6 +87,8 @@ class Backend {
  public:
   virtual ~Backend() = default;
   virtual BackendKind kind() const noexcept = 0;
+  // Font matching is independent of a window or image target.
+  virtual FontLibrary* font_library() noexcept { return nullptr; }
 
   // Makes the window surface for `hwnd`, `width_px` by `height_px` pixels, at `dpi`. Returns
   // false when the surface cannot be made; a surface that already exists is replaced. An empty

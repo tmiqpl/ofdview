@@ -896,6 +896,38 @@ TEST(view_fit_uses_the_content_box) {
   CHECK(painted.width < 800);
 }
 
+TEST(view_scroll_tracks_the_page_at_the_top_of_the_view) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(3, 210.0f, 297.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  view.use_96_dpi(800, 600);
+  REQUIRE(ofd_view_fit(view.get(), OFD_FIT_ACTUAL) == OFD_OK);
+  EventLog log;
+  log.install(view.get());
+  view.core()->scroll_to(view.core()->page_tops_dip[1] + 20.0f);
+  CHECK_EQ(ofd_view_current_page(view.get()), 1);
+  REQUIRE(log.entries.size() == 1u);
+  CHECK(log.entries[0].type == OFD_EVENT_PAGE_CHANGED);
+  view.core()->scroll_by(10.0f);
+  CHECK_EQ(log.entries.size(), 1u);
+}
+
+TEST(view_page_offsets_update_when_another_page_is_measured) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+  const TemporaryPackage package(make_pages_ofd({"", "", "", ""}, 210.0f, 297.0f, 210.0f, 200.0f));
+  REQUIRE(ofd_view_open(view.get(), package.path()) == OFD_OK);
+  static_cast<void>(view.core()->page_list(1));
+  CHECK(std::fabs(view.core()->page_tops_dip[2] - 1535.811f) < 0.02f);
+  static_cast<void>(view.core()->page_list(2));
+  static_cast<void>(view.core()->page_list(3));
+  view.core()->relayout();
+  CHECK(std::fabs(view.core()->page_tops_dip[3] - 2303.717f) < 0.02f);
+}
+
 TEST(view_close_returns_to_fit_width) {
   MessageWindow host;
   View view(host.get());
@@ -918,6 +950,16 @@ TEST(view_close_returns_to_fit_width) {
   view.resize(400, 300);
   const float expected = 400.0f / view.core()->page_list(0).width_dip;
   CHECK(std::abs(ofd_view_zoom(view.get()) - expected) < 0.001f);
+}
+
+TEST(view_claims_navigation_keys_from_dialog_hosts) {
+  MessageWindow host;
+  View view(host.get());
+  REQUIRE(view.get() != nullptr);
+  const LRESULT flags = ::SendMessageW(view.hwnd(), WM_GETDLGCODE, VK_DOWN, 0);
+  CHECK((flags & DLGC_WANTARROWS) != 0);
+  CHECK((::SendMessageW(view.hwnd(), WM_GETDLGCODE, VK_NEXT, 0) & DLGC_WANTMESSAGE) != 0);
+  CHECK((::SendMessageW(view.hwnd(), WM_GETDLGCODE, VK_TAB, 0) & DLGC_WANTTAB) == 0);
 }
 
 TEST(view_click_takes_the_focus) {

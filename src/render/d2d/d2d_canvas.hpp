@@ -77,6 +77,7 @@ class D2dCanvas final : public Canvas {
       Microsoft::WRL::ComPtr<ID2D1Bitmap>& holder);
 
   void apply_transform();
+  void pop_clip_or_layer() noexcept;
 
   ID2D1RenderTarget* target_;
   ID2D1Factory* factory_;
@@ -85,8 +86,8 @@ class D2dCanvas final : public Canvas {
   // Page DIP to device pixels: the page's matrix, then one concat() after another.
   Matrix matrix_;
   std::vector<State> saved_;
-  // The open layers, innermost last: a clip's mask and a group's alpha alike, because Direct2D has
-  // one layer stack and the calls nest in the order they arrive.
+  // The open layers and clips, innermost last. A null entry represents an axis-aligned clip;
+  // mask and opacity layers own a layer object. They must be popped in the order pushed.
   std::vector<Microsoft::WRL::ComPtr<ID2D1Layer>> layers_;
 };
 

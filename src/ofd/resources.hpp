@@ -89,6 +89,10 @@ struct DrawParamRes {
   // a colour, a width, or the pen's join, cap and miter limit -- comes from there, and that one
   // may stand on a third. A chain that loops finds nothing.
   std::string relative;
+  // Retain the unresolved colors so their spaces can be resolved against the final merged
+  // resource tables (including page-local overlays).
+  std::optional<schema::CT_Color> fill_model;
+  std::optional<schema::CT_Color> stroke_model;
 };
 
 // One `ofd:MultiMedia` entry. `media_file` is the package-relative entry name of the file
@@ -143,5 +147,10 @@ ResourceSet parse_resources(pugi::xml_node res_root, std::string_view res_dir = 
 // replace the public ones with the same ID. A resource pkg declares but does not ship, or ships
 // malformed, is skipped.
 ResourceSet load_resources(const Package& pkg, schema::Diagnostics* diagnostics = nullptr);
+
+// Overlay the PageRes documents relative to their page content file's directory.
+ResourceSet load_page_resources(const Package& pkg, const ResourceSet& base,
+                                std::string_view page_entry, const std::vector<std::string>& refs,
+                                schema::Diagnostics* diagnostics = nullptr);
 
 }  // namespace ofd

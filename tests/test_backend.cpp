@@ -13,11 +13,13 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
 
+#include "dwrite_baseline.hpp"
 #include "frame.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/paint_page.hpp"
@@ -324,6 +326,28 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_creates_direct2d) {
   REQUIRE(backend != nullptr);
   CHECK(error.empty());
   CHECK(backend->kind() == BackendKind::Direct2D);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, backend_win7_direct2d_paints_window_and_bitmap) {
+  const ofd::test::BaseDirectWrite base_only;
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  std::string error;
+  const auto backend = create(BackendKind::Direct2D, false, &error);
+  if (backend == nullptr) throw std::runtime_error(error);
+  REQUIRE(backend->kind() == BackendKind::Direct2D);
+  REQUIRE(backend->attach(host.get(), 200, 200, 96));
+  const DisplayList list = mixed_page();
+  PagePlacement placement;
+  const Frame frame = one_page_frame(list, &placement);
+  CHECK_EQ(paint_frame(*backend, frame, 200, 200), S_OK);
+
+  Bitmap bitmap;
+  REQUIRE(backend->render_page(list, 1.0f, 96, &bitmap, &error));
+  CHECK(count_ink(bitmap) > 50);  // black text; both other objects are red
+  const auto* image = pixel_at(bitmap, 120, 40);
+  REQUIRE(image != nullptr);
+  CHECK(image[2] > 200 && image[1] < 60 && image[0] < 60);
 }
 
 TEST(backend_probe_can_refuse_direct2d) {

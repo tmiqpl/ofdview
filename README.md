@@ -23,9 +23,9 @@ of backends that agree on every pixel. See [Known limitations](#known-limitation
 ## Requirements
 
 - Windows XP or newer, x86 (Win32). The binaries are linked for XP -- subsystem 5.01 -- and the
-  entry points XP does not have are thunked by YY-Thunks. PNG export needs WIC (Vista+); pictures
-  do not -- each backend decodes with its own codecs, so a page with an image shows on XP through
-  the GDI+ backend, which is what `OFD_BACKEND_AUTO` falls back to.
+  entry points XP does not have are thunked by YY-Thunks. The GDI+ backend decodes images without
+  WIC. PNG export uses WIC when available and the GDI+ encoder otherwise. The build checks the XP
+  load contract in the PE headers and imports; these checks are not an XP runtime test.
 - No runtime to install: the C runtime is linked in (`/MT`).
 - Visual Studio 2026 (MSVC toolset v145) with the Windows SDK, and CMake 3.28 or newer.
 
@@ -139,12 +139,21 @@ that names the other backend.
 `OFDVIEW_BACKEND` (`direct2d` or `gdiplus`) replaces the choice for AUTO only, for a test run or a
 diagnosis in the field. Direct2D is reached through `LoadLibrary` the first time a run builds it, so
 a GDI+ host never maps `d2d1.dll`; nothing here imports `d3d11.dll` or `dxgi.dll` either, because the
-Direct2D side is written against the 1.0 render targets. The two backends agree on geometry and
-layout, not on pixels, and they resolve a missing font differently: both split a run into stretches,
-one per face, and what differs is the chain each library walks -- GDI+ its own candidates, Direct2D
-`IDWriteFontFallback::MapCharacters`. Both honour the advances and the glyph indices the document
-itself wrote. Details in
-[`docs/ofd-semantics.md`](docs/ofd-semantics.md).
+Direct2D side is written against 1.0 render targets. The two backends agree on geometry and layout,
+not on pixels. GDI+ uses its own font fallback candidates. Direct2D uses DirectWrite's system fallback
+(`IDWriteFontFallback` when available, a base DirectWrite text layout otherwise). Both honour the
+advances and glyph indices the document wrote. See [`docs/ofd-semantics.md`](docs/ofd-semantics.md).
+
+The Direct2D compatibility baseline is **Windows 7 SP1 without KB2670838**. Initialization and
+embedded fonts require only the original `IDWriteFactory`. Tests on newer Windows can hide the
+newer factory interfaces and check window rendering and PNG output, but they do not replace a
+Windows 7 run. To check a release on Windows 7, open the document with `--backend direct2d` and
+check the rendered window; then run the command below and require the report `backend direct2d`
+and a valid PNG. Successful export alone can also mean GDI+ was used.
+
+```cmd
+ofdview_demo.exe --backend direct2d --report-modules --export-png fapiao.ofd win7.png
+```
 
 ### The API at a glance
 
@@ -159,7 +168,7 @@ itself wrote. Details in
 | `ofd_view_last_error` | the text of the most recent failure, in UTF-8 |
 | `ofd_view_set_event_callback` | backend selected, document opened, page changed, zoom changed, error -- synchronous, on the thread that raised it |
 | `ofd_view_render_to_bitmap` / `ofd_view_free_bitmap` | renders one page offscreen to premultiplied 32bpp BGRA over white, reporting the DPI; the buffer is freed with `CoTaskMemFree` underneath |
-| `ofd::View` / `ofd::Error` | the RAII wrapper and its exception in `ofdview.hpp`; `render_to_png` is the WIC PNG encoder over that export |
+| `ofd::View` / `ofd::Error` | the RAII wrapper and its exception in `ofdview.hpp`; `render_to_png` encodes that export through WIC or GDI+ |
 
 The header documents each call in full, including the failure classes of every `ofd_status` and what
 the exported pixels are.
@@ -235,7 +244,7 @@ for the document it shows.
 | `ofd_doc_open` / `ofd_doc_open_memory` / `ofd_doc_close` | opens a package from a UTF-16 path or from bytes, and closes it |
 | `ofd_doc_page_count` / `ofd_doc_page_size` / `ofd_doc_backend` | the pages, a page's size in points, and the rasteriser drawing them |
 | `ofd_doc_outline_first` / `ofd_doc_outline_count` / `ofd_doc_outline_at` | the document's outline as linked nodes, or numbered in document order |
-| `ofd_page_open` / `ofd_page_close` / `ofd_page_size` | one page, holding its own layout for every render through the handle |
+| `ofd_page_open` / `ofd_page_close` / `ofd_page_size` | one page, retaining a shared immutable layout for every render through the handle |
 | `ofd_page_report` | what the page has that was not read as the standard writes it |
 | `ofd_page_render` | draws the page into a caller's surface, into a box, turned and clipped |
 | `ofd_surface_init` / `ofd_surface_alloc` / `ofd_surface_free` | the caller's own buffer, or one the library allocates |

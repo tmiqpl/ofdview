@@ -142,6 +142,8 @@ class Package {
   // PackageError when the entry is missing or fails its size or CRC check. Always
   // decompresses: this is the primitive the rest of the layer reads through.
   std::vector<std::byte> read_entry(std::string_view name) const;
+  // Size declared by the validated directory, without inflating the entry.
+  std::optional<std::size_t> entry_size(std::string_view name) const noexcept;
 
   // The same bytes, from the cache when it holds them: what a page's layout reads its fonts
   // and images through, so laying the same page out again costs a copy rather than an

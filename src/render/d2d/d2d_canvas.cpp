@@ -23,6 +23,43 @@ D2D1::Matrix3x2F to_d2d(const Matrix& matrix) noexcept {
   return D2D1::Matrix3x2F(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
 }
 
+// A single closed rectangle whose four edges are horizontal/vertical, and whose current
+// transform preserves that property. Never use an AABB as a substitute for a general quad.
+bool axis_clip_rect(const Path& path, const Matrix& matrix, D2D1_RECT_F& rect) noexcept {
+  const auto segments = path.segments();
+  if (segments.size() != 5 || segments[0].kind != Path::Segment::Kind::MoveTo ||
+      segments[4].kind != Path::Segment::Kind::Close ||
+      !((matrix.b == 0.0f && matrix.c == 0.0f) || (matrix.a == 0.0f && matrix.d == 0.0f))) {
+    return false;
+  }
+  rect = D2D1::RectF(segments[0].x[0], segments[0].x[1], segments[0].x[0], segments[0].x[1]);
+  for (std::size_t i = 0; i < 4; ++i) {
+    const auto& point = segments[i];
+    const auto& next = segments[(i + 1) % 4];
+    if ((i != 0 && point.kind != Path::Segment::Kind::LineTo) ||
+        !std::isfinite(point.x[0]) || !std::isfinite(point.x[1]) ||
+        ((point.x[0] == next.x[0]) == (point.x[1] == next.x[1]))) {
+      return false;
+    }
+    rect.left = (std::min)(rect.left, point.x[0]);
+    rect.top = (std::min)(rect.top, point.x[1]);
+    rect.right = (std::max)(rect.right, point.x[0]);
+    rect.bottom = (std::max)(rect.bottom, point.x[1]);
+  }
+  bool seen[2][2] = {};
+  for (std::size_t i = 0; i < 4; ++i) {
+    const auto& point = segments[i];
+    if ((point.x[0] != rect.left && point.x[0] != rect.right) ||
+        (point.x[1] != rect.top && point.x[1] != rect.bottom)) {
+      return false;
+    }
+    bool& corner = seen[point.x[1] == rect.bottom][point.x[0] == rect.right];
+    if (corner) return false;
+    corner = true;
+  }
+  return rect.right > rect.left && rect.bottom > rect.top;
+}
+
 // Appends the path's segments to `sink`. The points are page DIP already -- the translator folded
 // each item's own matrix into them -- so nothing is transformed here. Figures the path leaves open
 // stay open: the fill rule closes them implicitly when filled, and a stroke correctly leaves them
@@ -190,9 +227,17 @@ D2dCanvas::~D2dCanvas() {
   // The layer stack is the target's, not this view's: a group or a clip the page never closed is
   // still open here, and leaving it would poison the target for every frame drawn after this one.
   while (!layers_.empty()) {
-    target_->PopLayer();
-    layers_.pop_back();
+    pop_clip_or_layer();
   }
+}
+
+void D2dCanvas::pop_clip_or_layer() noexcept {
+  if (layers_.back()) {
+    target_->PopLayer();
+  } else {
+    target_->PopAxisAlignedClip();
+  }
+  layers_.pop_back();
 }
 
 void D2dCanvas::apply_transform() { target_->SetTransform(to_d2d(matrix_)); }
@@ -209,8 +254,7 @@ void D2dCanvas::restore() {
   saved_.pop_back();
   // The clip this save opened, and any layer a group opened inside it, go with it.
   while (layers_.size() > state.layers) {
-    target_->PopLayer();
-    layers_.pop_back();
+    pop_clip_or_layer();
   }
   matrix_ = state.matrix;
   apply_transform();
@@ -231,6 +275,13 @@ void D2dCanvas::concat(const Matrix& local_to_current) {
 }
 
 void D2dCanvas::clip_path(const Path& region) {
+  D2D1_RECT_F rect{};
+  if (axis_clip_rect(region, matrix_, rect)) {
+    // Track the push before changing Direct2D state: allocation failure leaves no untracked clip.
+    layers_.emplace_back();
+    target_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    return;
+  }
   const ComPtr<ID2D1PathGeometry> mask = build_geometry(*factory_, region);
   ComPtr<ID2D1Layer> layer;
   check(target_->CreateLayer(layer.GetAddressOf()), "ID2D1RenderTarget::CreateLayer");
@@ -241,9 +292,9 @@ void D2dCanvas::clip_path(const Path& region) {
   parameters.geometricMask = mask.Get();
   parameters.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
   parameters.opacity = 1.0f;
-  // PushLayer reports nothing, so a failure here surfaces at the EndDraw the caller owns.
-  target_->PushLayer(parameters, layer.Get());
+  // Allocate bookkeeping before pushing. PushLayer itself reports failure at EndDraw.
   layers_.push_back(std::move(layer));
+  target_->PushLayer(parameters, layers_.back().Get());
 }
 
 ComPtr<ID2D1Brush> D2dCanvas::brush_for(const Paint& paint) {
@@ -266,7 +317,7 @@ ComPtr<ID2D1Brush> D2dCanvas::brush_for(const Paint& paint) {
     // sits at r0/r1 of the way to the circle, which is where the inner circle is.
     const float radius = shader.r1 > 0.0f ? shader.r1 : 1.0f;
     const bool radial = shader.kind == Shader::Kind::Radial;
-    const float inner = radial ? std::clamp(shader.r0 / radius, 0.0f, 0.9f) : 0.0f;
+    const float inner = radial ? std::clamp(shader.r0 / radius, 0.0f, 1.0f) : 0.0f;
     std::vector<D2D1_GRADIENT_STOP> stops;
     stops.reserve(shader.stops.size());
     for (const GradientStop& stop : shader.stops) {
@@ -535,16 +586,15 @@ void D2dCanvas::save_layer(float alpha) {
   // The group's alpha applies once to everything drawn into the layer, which is what an OFD
   // composite object means; nested groups save layers inside layers.
   parameters.opacity = std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 1.0f;
-  target_->PushLayer(parameters, layer.Get());
   layers_.push_back(std::move(layer));
+  target_->PushLayer(parameters, layers_.back().Get());
 }
 
 void D2dCanvas::restore_layer() {
   if (layers_.empty()) {
     return;
   }
-  target_->PopLayer();
-  layers_.pop_back();
+  pop_clip_or_layer();
 }
 
 }  // namespace ofd::render

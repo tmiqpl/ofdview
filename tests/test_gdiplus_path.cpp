@@ -291,6 +291,26 @@ TEST(gdiplus_begin_frame_rebuilds_a_surface_of_another_size) {
   CHECK_EQ(surface.height, 80);
 }
 
+TEST(gdiplus_empty_client_and_failed_rebuild_can_recover) {
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  GdiPlusBackend backend;
+  REQUIRE(backend.attach(host.get(), 80, 60, 96));
+  REQUIRE(backend.resize(0, 0, 96));
+  CHECK(backend.begin_frame(0, 0, 96, kGreen) == nullptr);
+  CHECK_EQ(backend.end_frame(), 0);
+  ofd::render::Bitmap surface;
+  CHECK(!backend.surface_bitmap_for_testing(&surface));
+  // This size is refused by the raster budget, without allocating a giant bitmap.
+  CHECK(backend.begin_frame(20000, 20000, 96, kGreen) == nullptr);
+  CHECK(backend.end_frame() != 0);
+  REQUIRE(backend.begin_frame(80, 60, 96, kGreen) != nullptr);
+  CHECK_EQ(backend.end_frame(), 0);
+  REQUIRE(backend.surface_bitmap_for_testing(&surface));
+  CHECK_EQ(surface.width, 80);
+  CHECK_EQ(surface.height, 60);
+}
+
 TEST(gdiplus_even_odd_fill_leaves_a_hole) {
   // One path with two clockwise subpaths: nonzero winds up solid, alternate leaves the middle of
   // the inner rectangle empty.

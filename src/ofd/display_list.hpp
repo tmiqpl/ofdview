@@ -6,8 +6,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -231,6 +235,32 @@ struct OpacityGroup {
   std::size_t item_count;  // number of following items belonging to this group
 };
 
+// Immutable encoded resource data. Copying a display list or placing an artwork shares its
+// payload instead of copying every encoded picture and font. The data stays alive until the
+// last list that references it is gone.
+class EncodedBytes {
+ public:
+  EncodedBytes() = default;
+  EncodedBytes(std::vector<std::byte> bytes) {
+    if (!bytes.empty()) {
+      bytes_ = std::make_shared<const std::vector<std::byte>>(std::move(bytes));
+    }
+  }
+  EncodedBytes(std::initializer_list<std::byte> bytes)
+      : EncodedBytes(std::vector<std::byte>(bytes)) {}
+  explicit EncodedBytes(std::shared_ptr<const std::vector<std::byte>> bytes)
+      : bytes_(std::move(bytes)) {}
+
+  std::size_t size() const noexcept { return bytes_ ? bytes_->size() : 0; }
+  bool empty() const noexcept { return size() == 0; }
+  const std::byte* data() const noexcept { return bytes_ ? bytes_->data() : nullptr; }
+  const std::byte& operator[](std::size_t index) const noexcept { return (*bytes_)[index]; }
+  operator std::span<const std::byte>() const noexcept { return {data(), size()}; }
+
+ private:
+  std::shared_ptr<const std::vector<std::byte>> bytes_;
+};
+
 // One image the renderer has to decode, named by the OFD MultiMedia resource the page
 // references; ImageItem::image_index indexes these. `bytes` is the encoded file (PNG,
 // JPEG, ...) as the layout pass read it out of the package, so the renderer never touches
@@ -238,18 +268,20 @@ struct OpacityGroup {
 // know, or one the package does not ship, and the image is then simply not painted.
 struct ImageRequest {
   std::string resource_id;
-  std::vector<std::byte> bytes;
+  EncodedBytes bytes;
   // A seal impression is a picture of a stamp on its paper, and the paper is not part of the
   // stamp: a renderer keys the near-white pixels out instead of laying a white box over whatever
   // the stamp was put on. Everything else -- a page's own artwork -- paints as it is stored.
   bool white_is_transparent{false};
+  // Resolved file identity, including its package scope. Empty for manually constructed lists.
+  std::string cache_key{};
 };
 
 // One embedded font file the renderer can register, indexed by
 // GlyphRunItem::embedded_font. `family_name` is the name to register it under.
 struct EmbeddedFont {
   std::string family_name;
-  std::vector<std::byte> bytes;
+  EncodedBytes bytes;
 };
 
 // One page ready to draw: the page box and the items in paint order.
@@ -269,6 +301,7 @@ struct DisplayList {
   // one, plus text whose font resource could not be resolved at all. 0 means every font
   // the page asked for was found.
   int degraded_font_count{0};
+  bool resource_limit_reached{false};
 };
 
 // Appends `source`'s items to `target`, scaled by `scale` about the origin and then moved by

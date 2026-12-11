@@ -150,10 +150,8 @@ std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode_picture(std::span<const st
   // the stream at reference count one and that reference is the caller's, so it is attached rather
   // than handed to the ComPtr constructor, which would take one of its own and leave the stream --
   // and the copy of the encoded file it holds -- alive past this function. Owning the reference
-  // here is what releases the stream at the end of the decode, after the read. Nothing asserts that
-  // release: a stream outliving the decode is invisible to a pixel test, so the ownership verifies by
-  // inspection. What this store's own tests do cover is an entry's place in the eviction order --
-  // gdiplus_image_cache_evicts_the_least_recently_used.
+  // here keeps it alive while the image is read into an independent raster. GDI+ may defer or
+  // repeat stream decoding, so the original Image must be destroyed before releasing the stream.
   ComPtr<IStream> stream;
   stream.Attach(::SHCreateMemStream(reinterpret_cast<const BYTE*>(encoded.data()),
                                     static_cast<UINT>(encoded.size())));
@@ -163,19 +161,17 @@ std::unique_ptr<Gdiplus::Image> GdiPlusImages::decode_picture(std::span<const st
   // The picture is decoded while the Image is being made. Bytes that are no image at all -- or one
   // of a format GDI+ does not know -- leave a failed object rather than an exception.
   std::unique_ptr<Gdiplus::Image> image = std::make_unique<Gdiplus::Image>(stream.Get());
-  if (image->GetLastStatus() != Gdiplus::Ok || image->GetWidth() == 0 ||
-      image->GetHeight() == 0) {
+  if (image->GetLastStatus() != Gdiplus::Ok ||
+      !image_dimensions_supported(image->GetWidth(), image->GetHeight())) {
     return nullptr;
   }
   // A picture with its own alpha already says which pixels are paper, and redrawing it to key its
   // white would round every edge: only a picture that carries no alpha -- a scan, an 8-bit bitmap,
   // a JPEG -- is keyed out.
-  if (!key_near_white || Gdiplus::IsAlphaPixelFormat(image->GetPixelFormat())) {
-    return image;
-  }
+  const bool key_paper = key_near_white && !Gdiplus::IsAlphaPixelFormat(image->GetPixelFormat());
   std::unique_ptr<Gdiplus::Bitmap> pixels = as_argb_bitmap(image.get());
-  if (pixels == nullptr) {
-    return nullptr;
+  if (pixels == nullptr || !key_paper) {
+    return pixels;
   }
   const UINT width = static_cast<UINT>(pixels->GetWidth());
   const UINT height = static_cast<UINT>(pixels->GetHeight());

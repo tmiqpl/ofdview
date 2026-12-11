@@ -120,7 +120,15 @@ DisplayList layout_page(const LayoutInput& in) {
       if (template_page.slot != slot || template_page.content == nullptr) {
         continue;
       }
-      painter.paint_page(*template_page.content, std::nullopt);
+      if (template_page.resources != nullptr && template_page.resources != in.res) {
+        LayoutInput scoped;
+        scoped.res = template_page.resources;
+        scoped.fetch_entry = in.fetch_entry;
+        PagePainter template_painter(scoped, list);
+        template_painter.paint_page(*template_page.content, std::nullopt);
+      } else {
+        painter.paint_page(*template_page.content, std::nullopt);
+      }
     }
     painter.paint_page(*in.content, slot);
   }

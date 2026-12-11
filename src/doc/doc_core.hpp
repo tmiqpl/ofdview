@@ -14,6 +14,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "doc/outline.hpp"
@@ -93,10 +94,12 @@ class DocCore {
   // which is what makes it one report per page rather than one per frame.
   const DisplayList& page_list(int index0, std::string* report = nullptr,
                                bool* laid_out_now = nullptr);
+  // A stable immutable page for a frame or open page handle, independent of cache eviction.
+  std::shared_ptr<const DisplayList> page_snapshot(int index0, std::string* report = nullptr,
+                                                   bool* laid_out_now = nullptr);
 
-  // The page's box in DIP without laying anything out: the laid-out box when the page is cached,
-  // the `PageArea` Document.xml declares otherwise. Throws std::out_of_range for an index the
-  // document does not have.
+  // The page's box in DIP without laying anything out: measured dimensions survive layout
+  // eviction; unmeasured dimensions use Document.xml. Throws std::out_of_range for an invalid page.
   void page_box_dip(int index0, float* width_dip, float* height_dip) const;
 
   // Whether the page is among the ones laid out and kept (the cache holds the last three).
@@ -110,7 +113,7 @@ class DocCore {
   struct CachedPage {
     int index{-1};
     std::string report;
-    DisplayList list;
+    std::shared_ptr<const DisplayList> list;
   };
   // The reference page_list() may hand back for the newest page is the one this points at.
   const CachedPage* cached_page(int index0) const noexcept;
@@ -120,6 +123,8 @@ class DocCore {
   SealSet seals_;
   Outline outline_;
   int layout_count_{0};
+  // Geometry metadata is document-wide, not part of the evictable layout cache.
+  std::vector<std::pair<float, float>> page_boxes_;
   // The last few laid-out pages, newest last, the way the control keeps them: a host that renders
   // one page many times, or asks its size after drawing it, pays for the layout once.
   std::vector<CachedPage> cache_;
@@ -131,11 +136,9 @@ class DocCore {
 struct PageCore {
   DocCore* document{nullptr};
   int index0{0};
-  // The page's own layout, taken when the handle opened, so that every render through the handle
-  // reuses it whatever else the document lays out in between. A handle costs one page's worth of
-  // display list, which is what an open page handle is for; a handle whose document laid the page
-  // out already copies that rather than laying it out again.
-  std::optional<DisplayList> list;
+  // The immutable layout taken when the handle opened; other handles and the cache can share it.
+  // Cache eviction does not invalidate a page handle.
+  std::shared_ptr<const DisplayList> list;
   // The page's one message, kept here so the C API can answer a pointer that outlives the call.
   std::string report;
 };

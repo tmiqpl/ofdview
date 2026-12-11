@@ -5,8 +5,6 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
-#include <filesystem>
-#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -31,8 +29,7 @@ constexpr UINT kBaseDpi = 96;
 // How far one line of scroll is, in DIP. The control has no text size of its own to measure, so
 // the line the system's wheel setting counts in is the nominal one every document viewer picks.
 constexpr float kScrollLineDip = 16.0f;
-// One wheel notch when the system asks for no line count at all -- no wheel settings read, or a
-// line count of zero, which a mouse driver that scrolls nothing reports.
+// One wheel notch when the system cannot report a setting. An explicit zero disables scrolling.
 constexpr float kScrollNotchDip = 120.0f;
 // One notch of the ctrl+wheel: enough of a step to see, small enough to stay on the same part of
 // the page.
@@ -75,9 +72,7 @@ float notch_scroll_dip(float client_dip_height) noexcept {
     if (lines == WHEEL_PAGESCROLL) {
       return client_dip_height > 0.0f ? client_dip_height : kScrollNotchDip;
     }
-    if (lines > 0) {
-      return static_cast<float>(lines) * kScrollLineDip;
-    }
+    return static_cast<float>(lines) * kScrollLineDip;
   }
   return kScrollNotchDip;
 }
@@ -109,36 +104,6 @@ bool register_window_class() {
 
 ViewCore* core_of_window(HWND hwnd) noexcept {
   return reinterpret_cast<ViewCore*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-}
-
-// The document's bytes, because Package::open_file reports "cannot read the file" and "read
-// it, and it is not a package" with the same exception, and the C API reports those two with
-// different statuses. The bytes read here are exactly the bytes parsed.
-std::vector<std::byte> read_document(const std::wstring& path) {
-  const std::filesystem::path file_path(path);
-  // The path in the message is UTF-8, like the C API's last error: the ANSI conversion
-  // std::filesystem::path::string() does throws for a name outside the host's code page, and a
-  // message about a file that could not be read is no place to throw.
-  const std::string name = ofd::detail::utf8_path(file_path);
-  std::ifstream file(file_path, std::ios::binary);
-  if (!file) {
-    throw OpenError("the document could not be opened: \"" + name + '"');
-  }
-  file.seekg(0, std::ios::end);
-  const std::streamoff size = file.tellg();
-  if (size < 0) {
-    throw OpenError("the size of the document could not be determined: \"" + name + '"');
-  }
-  file.seekg(0, std::ios::beg);
-
-  std::vector<std::byte> bytes(static_cast<std::size_t>(size));
-  if (size > 0) {
-    file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
-    if (!file) {
-      throw OpenError("the document could not be read: \"" + name + '"');
-    }
-  }
-  return bytes;
 }
 
 }  // namespace
@@ -284,13 +249,29 @@ float ViewCore::max_scroll_dip() const noexcept {
   return furthest > 0.0f ? furthest : 0.0f;
 }
 
-void ViewCore::scroll_to(float y) {
+void ViewCore::scroll_to(float y, bool update_current) {
   const float clamped = std::clamp(y, 0.0f, max_scroll_dip());
   if (clamped == scroll_y_dip) {
     return;
   }
   scroll_y_dip = clamped;
   invalidate();
+  if (!update_current || document == nullptr || page_tops_dip.empty() || page_count() == 0) {
+    return;
+  }
+  // Select the page at the top of the viewport, or the next page when the top is in a gap.
+  // Explicit navigation retains the requested page when its top cannot scroll all the way up.
+  const auto next = std::upper_bound(page_tops_dip.begin(), page_tops_dip.end(), clamped);
+  int visible = static_cast<int>(next - page_tops_dip.begin()) - 1;
+  visible = std::clamp(visible, 0, page_count() - 1);
+  if (visible + 1 < page_count() &&
+      clamped >= page_tops_dip[static_cast<std::size_t>(visible)] + page_height_dip(visible)) {
+    ++visible;
+  }
+  if (visible != current_page) {
+    current_page = visible;
+    emit(OFD_EVENT_PAGE_CHANGED);
+  }
 }
 
 void ViewCore::scroll_by(float dy) { scroll_to(scroll_y_dip + dy); }
@@ -326,7 +307,8 @@ void ViewCore::on_wheel(int delta, int client_y, bool control_down) {
     return;
   }
   // A delta towards the user is negative and scrolls down the document, which is a later row.
-  scroll_by(-notches * notch_scroll_dip(static_cast<float>(client_height) / dpi_scale()));
+  // The system's scroll distance is in client DIP; document DIP also divides by zoom.
+  scroll_by(-notches * notch_scroll_dip(static_cast<float>(client_height) / dpi_scale()) / zoom);
 }
 
 bool ViewCore::on_key(int virtual_key) {
@@ -399,7 +381,7 @@ void ViewCore::open(const std::wstring& path) {
   // The bytes first, then the model: the package, the resources, the seals and the outline are
   // what a document is, and all of it is read before anything is replaced -- a file that is not a
   // package leaves the document on show alone.
-  std::unique_ptr<ofd::doc::DocCore> opened = ofd::doc::DocCore::open_memory(read_document(path));
+  std::unique_ptr<ofd::doc::DocCore> opened = ofd::doc::DocCore::open_path(path);
   // What the backend built for the previous document goes now (see its reset_document): it does
   // not survive a document change.
   backend->reset_document();
@@ -466,7 +448,7 @@ void ViewCore::go_to_page(int index) {
   relayout();
   scroll_to(index < static_cast<int>(page_tops_dip.size())
                 ? page_tops_dip[static_cast<std::size_t>(index)]
-                : 0.0f);
+                : 0.0f, false);
   invalidate();
   // Only another page is a change; showing the one already on show leaves the host's picture of
   // the view right, and a page key held down at an end must not flood the callback.
@@ -483,7 +465,7 @@ void ViewCore::set_zoom(float value) {
   fit_mode = FitMode::Manual;
   // Zooming out fits more of the page into the client area, which may leave the view scrolled
   // past the new end.
-  scroll_to(scroll_y_dip);
+  scroll_to(scroll_y_dip, false);
   invalidate();
   if (zoom != previous) {
     emit(OFD_EVENT_ZOOM_CHANGED);
@@ -511,7 +493,7 @@ void ViewCore::fit(ofd_fit_mode mode) {
   }
   // The fit the mode just chose shows a different amount of the page, so the old scroll may be
   // past the new end.
-  scroll_to(scroll_y_dip);
+  scroll_to(scroll_y_dip, false);
   invalidate();
   // A fit is the host asking for another zoom, so it is one change whichever way it arrived.
   if (zoom != previous) {
@@ -542,21 +524,25 @@ void ViewCore::relayout() {
         // A closed document has cleared the offsets, the zoom and the scroll itself.
         return;
       }
-      const int pages = page_count();
-      std::vector<float> tops;
-      tops.reserve(static_cast<std::size_t>(pages));
-      float top = 0.0f;
-      for (int index = 0; index < pages; ++index) {
-        tops.push_back(top);
-        top += page_height_dip(index) + options.page_gap_dip;
-      }
-      page_tops_dip = std::move(tops);
+      rebuild_page_tops();
     }
   }
   apply_fit();
   // A smaller client area, or a zoom that fits more of the page into one, can leave the view
   // scrolled past the end of the document.
-  scroll_to(scroll_y_dip);
+  scroll_to(scroll_y_dip, false);
+}
+
+void ViewCore::rebuild_page_tops() {
+  const int count = page_count();
+  std::vector<float> tops;
+  tops.reserve(static_cast<std::size_t>(count));
+  float top = 0.0f;
+  for (int index = 0; index < count; ++index) {
+    tops.push_back(top);
+    top += page_height_dip(index) + options.page_gap_dip;
+  }
+  page_tops_dip = std::move(tops);
 }
 
 void ViewCore::apply_fit() {
@@ -585,6 +571,10 @@ void ViewCore::apply_fit() {
 }
 
 const ofd::DisplayList& ViewCore::page_list(int index) {
+  return *page_snapshot(index);
+}
+
+std::shared_ptr<const ofd::DisplayList> ViewCore::page_snapshot(int index) {
   if (document == nullptr) {
     throw std::logic_error("no document is open");
   }
@@ -601,14 +591,25 @@ const ofd::DisplayList& ViewCore::page_list(int index) {
   // the list lives in. What comes back after it is the page of the document that is open now.
   std::string report;
   bool laid_out_now = false;
-  document->page_list(index, &report, &laid_out_now);
+  const float previous_height = page_height_dip(index);
+  const auto snapshot = document->page_snapshot(index, &report, &laid_out_now);
+  if (laid_out_now && backend != nullptr) {
+    if (auto* fonts = backend->font_library()) {
+      ofd::merge_font_fallback_report(report, index, snapshot->degraded_font_count,
+                                     ofd::count_degraded_text_runs(*snapshot, *fonts));
+    }
+  }
+  if (page_height_dip(index) != previous_height) {
+    rebuild_page_tops();
+    invalidate();
+  }
   if (laid_out_now && !report.empty()) {
     report_error(std::move(report));
   }
   if (document == nullptr) {
     throw std::logic_error("no document is open");
   }
-  return document->page_list(index);
+  return document->page_snapshot(index);
 }
 
 void ViewCore::ensure_backend() {
@@ -704,6 +705,8 @@ void ViewCore::on_paint() {
 }
 
 std::int32_t ViewCore::paint_frame() {
+  // Every frame owns its error state. A successful retry must not retain an older failure.
+  last_error.clear();
   if (hwnd == nullptr || client_width <= 0 || client_height <= 0) {
     return S_OK;
   }
@@ -727,12 +730,9 @@ std::int32_t ViewCore::paint_frame() {
   const float view_top = scroll_y_dip;
   const float view_bottom = view_top + static_cast<float>(client_height) / scale;
   std::vector<ofd::PagePlacement> pages;
-  // The frame's pages are owned here rather than borrowed from the page cache: laying out one page
-  // reallocates the cache, and a cache at its limit drops the oldest page and moves the rest down,
-  // so a reference taken for an earlier page is freed -- or points at another page's list -- by the
-  // time the frame paints it. reserve() keeps the addresses of the pages already collected stable,
-  // which is what the placements below point at.
-  std::vector<ofd::DisplayList> frame_pages;
+  // Immutable snapshots keep layouts alive across cache eviction and callback reentry,
+  // without copying the page's entire display list on each repaint.
+  std::vector<std::shared_ptr<const ofd::DisplayList>> frame_pages;
   bool page_failed = false;
   try {
     // Read once: laying a page out can re-enter the host -- a callback that opens a larger
@@ -757,9 +757,7 @@ std::int32_t ViewCore::paint_frame() {
       }
 
       try {
-        // A copy, because of the reallocation above; the page's layout is the expensive part and
-        // it stays cached, so the frame's copy is the cost of the visible pages and nothing more.
-        frame_pages.push_back(page_list(index));
+        frame_pages.push_back(page_snapshot(index));
       } catch (const std::exception& error) {
         // One page the package cannot read must not cost the pages around it.
         last_error = "page " + std::to_string(index + 1) + ": " + error.what();
@@ -770,7 +768,7 @@ std::int32_t ViewCore::paint_frame() {
       // dpi / 96, so handing it `zoom * dpi_scale()` here would scale a 150% display's pages
       // twice. The offset is passed in document DIP, and the device scales it with the page's own
       // coordinates -- the control does not pre-scale it.
-      pages.push_back(ofd::PagePlacement{&frame_pages.back(), 0.0f, top - view_top, zoom});
+      pages.push_back(ofd::PagePlacement{frame_pages.back().get(), 0.0f, top - view_top, zoom});
     }
   } catch (const std::exception& error) {
     // Collecting the pages failed -- a layout that could not lay the document out at all, or the
@@ -783,6 +781,19 @@ std::int32_t ViewCore::paint_frame() {
   // the control with. The backend hands back the target to paint them through, or nothing when
   // there is no window or no client area to present to -- a frame with nothing to say, not one
   // that failed.
+  struct FrameEnd {
+    render::Backend& backend;
+    bool ended{false};
+    ~FrameEnd() {
+      if (!ended) {
+        try { static_cast<void>(backend.end_frame()); } catch (...) {}
+      }
+    }
+    std::int32_t finish() {
+      ended = true;
+      return backend.end_frame();
+    }
+  } frame{*backend};
   render::Device* const device =
       backend->begin_frame(client_width, client_height, dpi, options.background_argb);
   std::string paint_error;
@@ -801,7 +812,7 @@ std::int32_t ViewCore::paint_frame() {
   }
   // Exactly one end per begin, whatever happened between them: a Direct2D target that began a frame
   // and never ended it answers D2DERR_WRONG_STATE for that frame and every one after it.
-  std::int32_t status = backend->end_frame();
+  std::int32_t status = frame.finish();
   if (!paint_error.empty()) {
     if (!page_failed) {
       last_error = paint_error;
@@ -836,13 +847,14 @@ bool ViewCore::render_page_bitmap(int page0, float zoom_factor, render::Bitmap* 
   // The backend says why it could not make the bitmap -- there is no device, or the rasteriser
   // refused the page -- and that reason is the one the host is told, the way a page that could not
   // be laid out says which page and what was wrong with it.
+  last_error.clear();
   std::string reason;
   try {
-    const ofd::DisplayList& list = page_list(page0);
+    const auto list = page_snapshot(page0);
     // The control's DPI is folded into the scale here, because the backend rasterises at the scale
     // it is given: `dpi` only says what that scale was measured at, so a backend working in DIP
     // knows what to report and none of them scales a second time.
-    if (backend->render_page(list, zoom_factor * dpi_scale(), dpi, out, &reason)) {
+    if (backend->render_page(*list, zoom_factor * dpi_scale(), dpi, out, &reason)) {
       return true;
     }
   } catch (const std::exception& error) {
@@ -873,12 +885,17 @@ LRESULT CALLBACK view_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM
         // whose messages have nowhere to go.
         return core != nullptr ? TRUE : FALSE;
       case WM_PAINT: {
-        PAINTSTRUCT paint{};
-        ::BeginPaint(hwnd, &paint);
-        if (core != nullptr) {
-          core->on_paint();
+        {
+          struct PaintScope {
+            HWND window;
+            PAINTSTRUCT paint{};
+            explicit PaintScope(HWND hwnd) : window(hwnd) { ::BeginPaint(window, &paint); }
+            ~PaintScope() { ::EndPaint(window, &paint); }
+          } painting(hwnd);
+          if (core != nullptr) {
+            core->on_paint();
+          }
         }
-        ::EndPaint(hwnd, &paint);
         // EndPaint validates the region the frame was handed, and with it any invalidation the
         // frame itself made, so a failed frame can only be asked for again from here.
         if (core != nullptr && core->paint_retry_requested) {
@@ -901,6 +918,17 @@ LRESULT CALLBACK view_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM
                          (GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL) != 0);
         }
         return 0;
+      case WM_GETDLGCODE:
+        // IsDialogMessage must let our navigation keys reach this child, without taking Tab.
+        switch (wparam) {
+          case VK_NEXT:
+          case VK_PRIOR:
+          case VK_HOME:
+          case VK_END:
+            return DLGC_WANTARROWS | DLGC_WANTMESSAGE;
+          default:
+            return DLGC_WANTARROWS;
+        }
       case WM_KEYDOWN:
         // A key the control does not answer is left to the system, so a host that gave it the
         // focus keeps its own keyboard handling.

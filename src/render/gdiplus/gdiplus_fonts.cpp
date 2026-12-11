@@ -576,12 +576,11 @@ const Typeface* GdiPlusFontLibrary::from_memory(std::span<const std::byte> file,
       file.size() > static_cast<std::size_t>((std::numeric_limits<INT>::max)())) {
     return nullptr;
   }
-  // A page hands its fonts over on every draw, so the same file offered again has to be free: the
-  // name and the file size identify it, and neither costs a read of the bytes. Two different files
-  // sharing a family name and a size would be taken for one another, which is the price of not
-  // re-parsing megabytes per frame.
+  // Compare source bytes rather than size alone: equal-size subsets can differ in glyphs.
   for (const std::unique_ptr<EmbeddedFont>& held : embedded_) {
-    if (held->source_size == file.size() && equals_icase(held->requested, name)) {
+    const auto& source = held->source.empty() ? held->bytes : held->source;
+    if (equals_icase(held->requested, name) &&
+        std::equal(source.begin(), source.end(), file.begin(), file.end())) {
       slots_[index] = held.get();
       return embedded(index, FontRequest{});
     }
@@ -589,7 +588,6 @@ const Typeface* GdiPlusFontLibrary::from_memory(std::span<const std::byte> file,
 
   auto loaded = std::make_unique<EmbeddedFont>();
   loaded->requested = std::string(name);
-  loaded->source_size = file.size();
   // A subset can be stripped of its `name` table as well as its `cmap`, and then no text engine
   // can look it up: `AddMemoryFont` answers Ok and adds no family, and every GDI+ text call needs
   // a family to build a `Font` from. GDI+ draws such a file by glyph index happily -- the outlines
@@ -607,11 +605,13 @@ const Typeface* GdiPlusFontLibrary::from_memory(std::span<const std::byte> file,
   if (named.empty() && ofd::render::font_family_name(file).empty()) {
     // Refused, and recorded as decided: a damaged file is not offered again either, so the page
     // does not change its mind about it on the next paint.
+    loaded->source.assign(file.begin(), file.end());
     embedded_.push_back(std::move(loaded));
     slots_[index] = embedded_.back().get();
     return nullptr;
   }
   if (!named.empty()) {
+    loaded->source.assign(file.begin(), file.end());
     loaded->bytes = named;
   } else {
     loaded->bytes.assign(file.begin(), file.end());
@@ -754,6 +754,19 @@ const Typeface* GdiPlusFontLibrary::fallback_for(std::uint32_t codepoint,
     }
   }
   return nullptr;
+}
+
+FontLibrary::Fallback GdiPlusFontLibrary::fallback_with_scale(std::uint32_t codepoint,
+                                                               const FontRequest& request) {
+  const Typeface* face = fallback_for(codepoint, request);
+  if (face == nullptr) return {};
+  const Typeface* reference = match(request);
+  if (reference == nullptr || reference == face) return {face, 1.0f};
+  // GDI+ supplies no fallback scale. Match the baseline-to-top height of the original face.
+  const float original = reference->metrics(1.0f).ascent;
+  const float replacement = face->metrics(1.0f).ascent;
+  const float scale = (original > 0.0f && replacement > 0.0f) ? original / replacement : 1.0f;
+  return {face, std::isfinite(scale) ? std::clamp(scale, 0.5f, 2.0f) : 1.0f};
 }
 
 void GdiPlusFontLibrary::reset() {
