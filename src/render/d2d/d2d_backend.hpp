@@ -34,6 +34,7 @@ class D2dBackend final : public Backend {
   D2dBackend();
 
   BackendKind kind() const noexcept override;
+  FontLibrary* font_library() noexcept override { return fonts_.get(); }
 
   bool attach(HWND hwnd, int width_px, int height_px, unsigned dpi) override;
   void detach() noexcept override;

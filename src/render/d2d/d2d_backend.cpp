@@ -300,6 +300,9 @@ bool D2dBackend::render_page(const ofd::DisplayList& list, float scale, unsigned
   try {
     const int width = page_pixels(list.width_dip, scale);
     const int height = page_pixels(list.height_dip, scale);
+    if (!raster_dimensions_supported(width, height)) {
+      throw RenderError("the page raster exceeds the supported memory budget");
+    }
 
     // The page is rasterised into a WIC bitmap: software rendering, no graphics device, and the
     // pixels are readable by the CPU without a second copy through a staging bitmap.

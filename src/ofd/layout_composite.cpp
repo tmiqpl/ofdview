@@ -161,7 +161,13 @@ bool covers_page(const DisplayList& list, const ClipItem& clip) {
 
 void PagePainter::paint_objects(const std::vector<schema::PageObject>& objects, const Frame& frame,
                                 const DrawParamRes* inherited, int depth) {
+  constexpr std::size_t kMaxObjectVisits = 250000;
   for (const schema::PageObject& object : objects) {
+    if (list_.resource_limit_reached || visited_objects_ >= kMaxObjectVisits) {
+      list_.resource_limit_reached = true;
+      break;
+    }
+    ++visited_objects_;
     paint_object(object, frame, inherited, depth);
   }
 }

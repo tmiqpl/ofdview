@@ -29,6 +29,7 @@
 #include "pixel.hpp"
 #include "render/backend.hpp"
 #include "render/fonts.hpp"
+#include "render/font_name.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
 #include "render/gdiplus/gdiplus_fonts.hpp"
 #include "test_framework.hpp"
@@ -462,18 +463,15 @@ TEST(gdiplus_text_stands_in_a_fixed_width_face_for_a_missing_family) {
   // library answers the request with a face of that shape, and the run is drawn in that face rather
   // than in whatever lies further down the chain.
   //
-  // A stand-in chosen for the shape a resource declares is not a degradation the shaper counts: the
-  // library picks it in `match` (render/fonts.hpp -- the caller decides what a run in a family this
-  // machine does not have falls back to), so the shaper never walks its chain for such a run. The
-  // old store reported `fell_back` here because that walk was its own; the shaper's own answer is
-  // what pins the same thing now.
+  // A shape-compatible substitute still differs from the requested family. Report the real
+  // substitution even though match() found a usable face without the per-character chain.
   const Typeface* const face = library.match(request_of(run));
   REQUIRE(face != nullptr);
   const std::string family(face->family());
   CHECK(family == "Consolas" || family == "Courier New" || family == "Lucida Console");
   const ShapedRun shaped = ofd::shape_run(run, library);
   CHECK(first_face_of(shaped) == face);
-  CHECK_EQ(shaped.degraded, 0);
+  CHECK_EQ(shaped.degraded, 1);
 }
 
 TEST(gdiplus_text_dashes_the_pen_a_hollow_run_asks_for) {
@@ -621,6 +619,25 @@ TEST(gdiplus_text_size_scales_height) {
   CHECK(std::abs(large_box.bottom - small_box.bottom) <= 2);
 }
 
+TEST(gdiplus_distinguishes_same_size_embedded_fonts) {
+  // Equal-size subsets that carry distinct internal family names must not share a cache entry.
+  GdiPlusBackend backend;
+  GdiPlusFontLibrary fonts;
+  const auto nameless = ofd::test::make_minimal_ttf_without_name();
+  const auto first_file = ofd::render::font_with_family_name(nameless, "Alpha Sans");
+  const auto second_file = ofd::render::font_with_family_name(nameless, "Bravo Sans");
+  REQUIRE(!first_file.empty());
+  REQUIRE(first_file.size() == second_file.size());
+  REQUIRE(first_file != second_file);
+  const auto* first = fonts.from_memory(first_file, "Subset", 0);
+  REQUIRE(first != nullptr);
+  const auto* second = fonts.from_memory(second_file, "Subset", 1);
+  // GDI+ can report a reused internal family name even for separate registrations. The
+  // collection cache must still decide both file payloads independently.
+  CHECK_EQ(fonts.decided_files_for_testing(), 2u);
+  CHECK(first != second);
+}
+
 TEST(gdiplus_text_embedded_font_renders) {
   // A page whose font ships inside it. The bytes are an installed font renamed to a family name no
   // system font carries, so the run can only be answered by the collection the renderer filled from
@@ -645,7 +662,8 @@ TEST(gdiplus_text_embedded_font_renders) {
   list.embedded_fonts.push_back(ofd::EmbeddedFont{family, font});
   list.items.push_back(run);
 
-  const Bitmap bitmap = render_page_with(BackendKind::GdiPlus, list, 1.0f);
+  GdiPlusBackend backend;
+  const Bitmap bitmap = render_with(backend, list, 1.0f);
   CHECK(count_ink(bitmap) > 200);
   const Bounds box = ink_bounds(bitmap);
   REQUIRE(!box.empty());
@@ -669,7 +687,9 @@ TEST(gdiplus_text_embedded_font_renders) {
 
   // Repainting the same page registers the same font again, which must leave the same picture
   // instead of stacking up a second collection.
-  const Bitmap repaint = render_page_with(BackendKind::GdiPlus, list, 1.0f);
+  // Keep the same backend: a new backend would register a new collection rather than test
+  // that an actual repaint reuses the existing one.
+  const Bitmap repaint = render_with(backend, list, 1.0f);
   const Bounds repaint_box = ink_bounds(repaint);
   CHECK_EQ(count_ink(repaint), count_ink(bitmap));
   CHECK_EQ(repaint_box.left, box.left);
@@ -712,17 +732,12 @@ TEST(gdiplus_text_covered_embedded_face_is_used) {
   list.items.push_back(run);
   CHECK(count_ink(render_page_with(BackendKind::GdiPlus, list, 1.0f)) > 200);
 
-  // And the answer came from the registration rather than from a system font that happened to match:
-  // with the registration dropped, the same family is unknown and the chain answers for it. The
-  // face itself goes with the registration -- a reset drops the Typefaces the library owned -- so
-  // what is compared is the family it reported, and never its address, which a face made afterwards
-  // can reuse.
-  const std::string embedded_family(face->family());
+  // After reset, the exact slot must be gone and shaping must report substitution. The system
+  // can still report the same family spelling via its process-wide cache; that is not a slot hit.
   library->reset();
   CHECK(library->embedded(0, request_of(run)) == nullptr);
   const ShapedRun after_reset = ofd::shape_run(run, *library);
   REQUIRE(first_face_of(after_reset) != nullptr);
-  CHECK(std::string(first_face_of(after_reset)->family()) != embedded_family);
   CHECK(after_reset.degraded > 0);
 }
 

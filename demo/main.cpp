@@ -44,6 +44,7 @@
 #include <cstdio>
 #include <cstddef>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -117,6 +118,18 @@ const wchar_t* backend_label(ofd_backend backend) {
     default:
       return L"auto";
   }
+}
+
+// A positive, one-based page number, consumed in full without allowing integer overflow.
+std::optional<int> parse_export_page(std::wstring_view argument) noexcept {
+  int value = 0;
+  for (wchar_t ch : argument) {
+    if (ch < L'0' || ch > L'9') return std::nullopt;
+    const int digit = static_cast<int>(ch - L'0');
+    if (value > ((std::numeric_limits<int>::max)() - digit) / 10) return std::nullopt;
+    value = value * 10 + digit;
+  }
+  return value > 0 ? std::optional<int>(value - 1) : std::nullopt;
 }
 
 // The same names the API's event carries, so a script can match the run's report.
@@ -954,7 +967,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
 
   std::wstring input;
   std::wstring output;
-  int export_page = 0;
+  int export_page0 = 0;
   bool export_mode = false;
   bool report_modules = false;
   ofd_backend requested = OFD_BACKEND_AUTO;
@@ -983,7 +996,12 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
       index += 2;
       // An optional 1-based page number, so any page of a long document can be inspected.
       if (index + 1 < arguments.size() && !arguments[index + 1].starts_with(L"--")) {
-        export_page = ::_wtoi(arguments[index + 1].c_str());
+        const auto page = parse_export_page(arguments[index + 1]);
+        if (!page) {
+          ::fwprintf(stderr, L"ofdview_demo: --export-png page must be a positive integer\n");
+          return 2;
+        }
+        export_page0 = *page;
         ++index;
       }
     } else if (input.empty()) {
@@ -995,7 +1013,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_command) {
     if (input.empty() || output.empty()) {
       return 2;
     }
-    return export_png(input, output, export_page - 1, requested, report_modules);
+    return export_png(input, output, export_page0, requested, report_modules);
   }
 
   DemoApp app(instance, requested);

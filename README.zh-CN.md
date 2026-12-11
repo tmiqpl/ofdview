@@ -22,9 +22,8 @@ Win32 子窗口控件（附 header-only 的 C++ 包装 `ofdview.h`／`ofdview.hp
 ## 环境要求
 
 - Windows XP 或更新版本，x86（Win32）。二进制按 XP 链接 —— 子系统 5.01 —— XP 没有的入口点由
-  YY-Thunks 转发。PNG 导出需要 WIC（Vista 及更新版本）；图片不需要 —— 图像由各后端用自己的编解码器
-  解码，所以带图像的页面在 XP 上经 GDI+ 后端也能显示，而 `OFD_BACKEND_AUTO` 在 Direct2D 建不起来时
-  回退到的正是它。
+  YY-Thunks 转发。GDI+ 后端不依赖 WIC 解码图片；PNG 导出优先用 WIC，不可用时改用 GDI+。
+  构建会检查 XP 所需的 PE 头和导入表，但这些检查不能替代真实 XP 环境验证。
 - 无需安装运行时：C 运行时被静态链接（`/MT`）。
 - Visual Studio 2026（MSVC 工具集 v145）及 Windows SDK，CMake 3.28 或更新版本。
 
@@ -130,10 +129,18 @@ DLL）：即使指名了它，文档照样通过 GDI+ 显示，`ofd_view_backend
 `OFDVIEW_BACKEND`（`direct2d` 或 `gdiplus`）只为 AUTO 替换这一选择，用于测试运行或现场诊断。
 Direct2D 是在某次运行真的要建立它时才第一次通过 `LoadLibrary` 解析的，所以用 GDI+ 的宿主根本
 不会映射 `d2d1.dll`；本项目也不导入 `d3d11.dll` 或 `dxgi.dll`，因为 Direct2D 一侧是针对 1.0 的
-render target 写的。两个后端在几何和排版上一致，不在像素上一致；它们对缺失字体的解析也不同：
-两者都把一段文字按字体切成若干段，不同之处在于各自走的字体链 —— GDI+ 用自己的候选列表，Direct2D
-用 `IDWriteFontFallback::MapCharacters`。两者都尊重文档自己写出的步进和字形索引。细节见
-[`docs/ofd-semantics.zh-CN.md`](docs/ofd-semantics.zh-CN.md)。
+渲染目标写的。两个后端在几何和排版上一致，不保证像素相同。缺字时，GDI+ 用自己的候选列表，
+Direct2D 用 DirectWrite 的系统回退（优先 `IDWriteFontFallback`，不可用时用基础文本布局取得替代字体）。
+两者都保留文档写出的步进和字形索引。细节见 [`docs/ofd-semantics.zh-CN.md`](docs/ofd-semantics.zh-CN.md)。
+
+Direct2D 的兼容基线是 **Windows 7 SP1（无需 KB2670838）**。初始化和内嵌字体只要求基础的 `IDWriteFactory`。
+在新版 Windows 上屏蔽高版本接口能测试窗口绘制和 PNG 导出，但不能代替 Win7 实机验证。现场验收时，
+先用 `--backend direct2d` 打开文档检查窗口绘制，再运行下列命令，确认日志报告 `backend direct2d` 且生成有效 PNG。
+只看到导出成功并不够，因为也可能实际使用了 GDI+。
+
+```cmd
+ofdview_demo.exe --backend direct2d --report-modules --export-png fapiao.ofd win7.png
+```
 
 ### API 一览
 
@@ -148,7 +155,7 @@ render target 写的。两个后端在几何和排版上一致，不在像素上
 | `ofd_view_last_error` | 最近一次失败的文本，UTF-8 编码 |
 | `ofd_view_set_event_callback` | 后端已选定、文档已打开、页面改变、缩放改变、错误 —— 同步，在触发它的线程上 |
 | `ofd_view_render_to_bitmap` / `ofd_view_free_bitmap` | 把一页离屏渲染到白底上的预乘 32bpp BGRA 并报告 DPI；缓冲区底层用 `CoTaskMemFree` 释放 |
-| `ofd::View` / `ofd::Error` | `ofdview.hpp` 中的 RAII 包装及其异常；`render_to_png` 是在该导出之上的 WIC PNG 编码器 |
+| `ofd::View` / `ofd::Error` | `ofdview.hpp` 中的 RAII 包装及其异常；`render_to_png` 通过 WIC 或 GDI+ 将该导出编码为 PNG |
 
 头文件完整记录了每个调用的约定，包括每个 `ofd_status` 的失败类别以及导出的像素是什么。
 
@@ -221,7 +228,7 @@ ofd_shutdown();
 | `ofd_doc_open` / `ofd_doc_open_memory` / `ofd_doc_close` | 从 UTF-16 路径或从字节打开一个包，并关闭它 |
 | `ofd_doc_page_count` / `ofd_doc_page_size` / `ofd_doc_backend` | 页数、某页以点计的尺寸，以及绘制它们的光栅化器 |
 | `ofd_doc_outline_first` / `ofd_doc_outline_count` / `ofd_doc_outline_at` | 文档大纲，以链表节点交出，或按文档顺序编号访问 |
-| `ofd_page_open` / `ofd_page_close` / `ofd_page_size` | 单个页面，通过句柄为每次渲染持有自己的排版 |
+| `ofd_page_open` / `ofd_page_close` / `ofd_page_size` | 单个页面，句柄保留共享的不可变排版结果 |
 | `ofd_page_report` | 页面中存在、但未按标准所写的方式读到的内容 |
 | `ofd_page_render` | 把页面画进调用者的表面，落入一个框内，可旋转、可裁剪 |
 | `ofd_surface_init` / `ofd_surface_alloc` / `ofd_surface_free` | 调用者自己的缓冲区，或由库分配的一个 |

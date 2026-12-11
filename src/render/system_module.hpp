@@ -17,7 +17,7 @@ namespace ofd::render {
 // The address of `name` in `module`, or null when the DLL is not installed or does not export that
 // symbol. Never throws: a machine without Direct2D is a backend that cannot be created, which the
 // caller reports as an error the host can fall back from.
-void* system_proc(const wchar_t* module, const char* name) noexcept;
+void* system_proc(const wchar_t* module, const char* name);
 
 // Test seam: return true to make `system_proc` report `module` as not installed, which is the only
 // way to see the fallback to the other backend on a machine that has both. Null clears it; unset is

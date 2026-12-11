@@ -45,6 +45,7 @@ class GdiPlusBackend final : public Backend {
   GdiPlusBackend& operator=(const GdiPlusBackend&) = delete;
 
   BackendKind kind() const noexcept override;
+  FontLibrary* font_library() noexcept override { return &fonts_; }
 
   bool attach(HWND hwnd, int width_px, int height_px, unsigned dpi) override;
   void detach() noexcept override;
@@ -108,6 +109,7 @@ class GdiPlusBackend final : public Backend {
   // still there to blend into. Declared last, so both are gone before the surface they belong to.
   // `drawing_` is whether a frame was begun and has not been ended: it is what tells end_frame() to
   // present the surface rather than answer for a frame that was never opened.
+  GdiPlusCanvas::LayerPool layer_pool_;
   std::unique_ptr<GdiPlusCanvas> canvas_;
   std::unique_ptr<GdiPlusDevice> device_;
   bool drawing_{false};

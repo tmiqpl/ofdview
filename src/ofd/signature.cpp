@@ -1,5 +1,6 @@
 #include "ofd/signature.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -101,7 +102,7 @@ bool looks_like_local_header(std::span<const std::byte> bytes, std::size_t at) {
   if (name_length == 0 || name_length > 255 || extra_length > 4096) {
     return false;
   }
-  if (at + 30 + name_length > bytes.size()) {
+  if (name_length + extra_length > bytes.size() - at - 30) {
     return false;
   }
   for (std::size_t index = 0; index < name_length; ++index) {
@@ -303,6 +304,14 @@ void append_signature(const Package& package, std::string_view entry, std::vecto
     return;
   }
 
+  // A signature without a place to draw contributes no work or artwork budget.
+  const bool has_stamp = std::any_of(signature_model.signed_info.stamp_annots.begin(),
+                                     signature_model.signed_info.stamp_annots.end(),
+                                     [](const schema::StampAnnot& stamp) {
+    return !stamp.page_ref.empty() && stamp.boundary.w > 0.0f && stamp.boundary.h > 0.0f;
+  });
+  if (!has_stamp) return;
+
   // The artwork is one package -- or one picture -- for the whole signature, shared by every
   // stamp it declares. The signed value is where GB/T 33190 puts it; a generator that keeps the
   // impression in `Seal@BaseLoc` instead is read from there, and whichever entry yields an
@@ -325,10 +334,13 @@ void append_signature(const Package& package, std::string_view entry, std::vecto
     }
   }
   for (const std::string& source : sources) {
-    if (!seal.empty() || !image.empty()) {
+    if (artwork_budget == 0 || !seal.empty() || !image.empty()) {
       break;
     }
     try {
+      constexpr std::size_t kMaxSignedValueBytes = 16u * 1024 * 1024;
+      const auto size = package.entry_size(source);
+      if (!size || *size > kMaxSignedValueBytes) continue;
       const std::vector<std::byte> bytes = package.read_entry_cached(source);
       seal = embedded_package(bytes);
       if (seal.empty()) {
@@ -365,7 +377,7 @@ void append_signature(const Package& package, std::string_view entry, std::vecto
     stamp.page_id = annot.page_ref;
     stamp.boundary = annot.boundary;
     stamp.clip = annot.clip;
-    if (!(stamp.boundary.w > 0.0f) || !(stamp.boundary.h > 0.0f)) {
+    if (stamp.page_id.empty() || !(stamp.boundary.w > 0.0f) || !(stamp.boundary.h > 0.0f)) {
       continue;
     }
     stamp.package = package_blob;
@@ -410,6 +422,7 @@ std::vector<SealStamp> read_seals(const Package& package) {
   // absolute spelling is resolved from the package root, as everywhere else.
   const std::string signatures_dir = parent_dir(signatures_entry);
   for (const schema::SignatureEntry& signature : signatures_model.signatures) {
+    if (stamps.size() >= kMaxSealStamps) break;
     if (signature.base_loc.empty()) {
       continue;
     }

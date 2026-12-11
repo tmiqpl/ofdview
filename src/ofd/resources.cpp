@@ -61,6 +61,8 @@ DrawParamRes to_draw_param(const schema::CT_DrawParam& param,
   out.cap = param.cap;
   out.join = param.join;
   out.relative = param.relative.value_or("");
+  out.fill_model = param.fill_color;
+  out.stroke_model = param.stroke_color;
   const auto color_space_of = [&color_spaces](const std::optional<schema::CT_Color>& color)
       -> const ColorSpaceRes* {
     if (!color || !color->color_space) {
@@ -76,6 +78,21 @@ DrawParamRes to_draw_param(const schema::CT_DrawParam& param,
     out.stroke_color = paint_from_color(*param.stroke_color, color_space_of(param.stroke_color));
   }
   return out;
+}
+
+void resolve_draw_param_colors(ResourceSet& resources) {
+  for (auto& [id, param] : resources.draw_params) {
+    static_cast<void>(id);
+    const auto resolve = [&resources](const schema::CT_Color& color) {
+      return paint_from_color(color, color.color_space ? resources.color_space(*color.color_space) : nullptr);
+    };
+    if (param.fill_model) {
+      param.fill_color = resolve(*param.fill_model);
+    }
+    if (param.stroke_model) {
+      param.stroke_color = resolve(*param.stroke_model);
+    }
+  }
 }
 
 }  // namespace
@@ -237,6 +254,19 @@ ResourceSet load_resources(const Package& pkg, schema::Diagnostics* diagnostics)
   for (const std::string& entry : pkg.document_res_entries()) {
     merge(merged, load_res(pkg, entry, diagnostics));
   }
+  resolve_draw_param_colors(merged);
+  return merged;
+}
+
+ResourceSet load_page_resources(const Package& pkg, const ResourceSet& base,
+                                std::string_view page_entry, const std::vector<std::string>& refs,
+                                schema::Diagnostics* diagnostics) {
+  ResourceSet merged = base;
+  const std::string directory = parent_dir(page_entry);
+  for (const std::string& ref : refs) {
+    merge(merged, load_res(pkg, package_path(directory, ref), diagnostics));
+  }
+  resolve_draw_param_colors(merged);
   return merged;
 }
 

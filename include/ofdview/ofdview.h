@@ -194,7 +194,9 @@ const ofd_outline_info* OFD_API ofd_view_outline_at(ofd_view* view, int index);
 // leaves the current page alone.
 ofd_status OFD_API ofd_view_go_to_page(ofd_view* view, int index0);
 
-// The page being shown, counted from 0; 0 when no document is open.
+// The current page, counted from 0; 0 when no document is open. Scrolling selects the
+// page at the viewport's top (or the next page in a gap); explicit navigation selects its
+// requested page even when the viewport cannot scroll that page's top all the way up.
 int OFD_API ofd_view_current_page(ofd_view* view);
 
 // Sets the zoom, 1.0 meaning 100%. The value is clamped to [0.1, 8.0], and setting it stops
@@ -220,8 +222,8 @@ const char* OFD_API ofd_view_last_error(ofd_view* view);
 //   * OFD_EVENT_BACKEND_SELECTED, then OFD_EVENT_DOC_OPENED and an OFD_EVENT_PAGE_CHANGED for the
 //     first page, from ofd_view_open(); the backend was chosen when the control was created and is
 //     announced on every open, because a host registers its callback after creating the control;
-//   * OFD_EVENT_PAGE_CHANGED when another page starts being shown: ofd_view_go_to_page(), the
-//     page keys. Going to the page already shown changes nothing and raises nothing;
+//   * OFD_EVENT_PAGE_CHANGED when navigation or scrolling selects another current page.
+//     Going to the page already selected raises no page-change event;
 //   * OFD_EVENT_ZOOM_CHANGED when the zoom changes: ofd_view_set_zoom(), ofd_view_fit(), the
 //     ctrl+wheel zoom;
 //   * OFD_EVENT_ERROR when a frame could not be painted, when a page could not be laid out or

@@ -47,4 +47,7 @@ struct PagePlacement {
 std::size_t paint_page(const DisplayList& list, render::Device& device,
                        const PagePlacement& placement);
 
+// Resolve the page's fonts without drawing so its API report describes actual substitutes.
+int count_degraded_text_runs(const DisplayList& list, render::FontLibrary& fonts);
+
 }  // namespace ofd

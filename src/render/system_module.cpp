@@ -38,7 +38,7 @@ void set_missing_module_probe_for_testing(MissingModuleProbe probe) noexcept {
   missing_module_probe = probe;
 }
 
-void* system_proc(const wchar_t* module, const char* name) noexcept {
+void* system_proc(const wchar_t* module, const char* name) {
   if (module == nullptr || name == nullptr) {
     return nullptr;
   }

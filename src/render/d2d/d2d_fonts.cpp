@@ -10,14 +10,25 @@
 #include <string>
 #include <utility>
 
+#include <wrl/implements.h>
+
+#include "render/d2d/dwrite_memory_fonts.hpp"
+#include "render/font_name.hpp"
 #include "render/font_style.hpp"
-#include "render/system_module.hpp"
 #include "render/render_error.hpp"
+#include "render/system_module.hpp"
 
 namespace ofd::render {
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+std::atomic<DwriteInterfaceProbe> dwrite_interface_probe{nullptr};
+
+bool dwrite_interface_available(REFIID iid) {
+  const auto probe = dwrite_interface_probe.load(std::memory_order_relaxed);
+  return probe == nullptr || probe(iid);
+}
 
 float units_per_em(const DWRITE_FONT_METRICS& metrics) noexcept {
   return metrics.designUnitsPerEm > 0 ? static_cast<float>(metrics.designUnitsPerEm) : 0.0f;
@@ -273,6 +284,51 @@ class TextSource final : public IDWriteTextAnalysisSource {
   const std::wstring& text_;
 };
 
+// Before IDWriteFontFallback was exposed, DirectWrite's text layout already did system
+// fallback. Ask it which face can draw one scalar, without using its positioning or advances.
+class FallbackCapture final
+    : public Microsoft::WRL::RuntimeClass<
+          Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDWriteTextRenderer> {
+ public:
+  explicit FallbackCapture(UINT32 codepoint) noexcept : codepoint_(codepoint) {}
+
+  HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void*, BOOL* disabled) override {
+    *disabled = TRUE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetCurrentTransform(void*, DWRITE_MATRIX* transform) override {
+    *transform = DWRITE_MATRIX{1, 0, 0, 1, 0, 0};
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void*, FLOAT* pixels_per_dip) override {
+    *pixels_per_dip = 1.0f;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE DrawGlyphRun(void*, FLOAT, FLOAT, DWRITE_MEASURING_MODE,
+                                          const DWRITE_GLYPH_RUN* run,
+                                          const DWRITE_GLYPH_RUN_DESCRIPTION*, IUnknown*) override {
+    UINT16 glyph = 0;
+    if (face == nullptr && run->fontFace != nullptr &&
+        SUCCEEDED(run->fontFace->GetGlyphIndices(&codepoint_, 1, &glyph)) && glyph != 0) {
+      face = run->fontFace;
+      em = run->fontEmSize;
+    }
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*,
+                                           IUnknown*) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE DrawStrikethrough(void*, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH*,
+                                               IUnknown*) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE DrawInlineObject(void*, FLOAT, FLOAT, IDWriteInlineObject*, BOOL, BOOL,
+                                              IUnknown*) override { return S_OK; }
+
+  ComPtr<IDWriteFontFace> face;
+  float em{0.0f};
+
+ private:
+  UINT32 codepoint_;
+};
+
 // The family name a font family reports, preferred in the UI locale's spelling and in the
 // first spelling the font carries when it has none.
 std::string family_name_of(IDWriteFontFamily* family) {
@@ -348,6 +404,10 @@ ComPtr<IDWriteFontFace> find_face(IDWriteFontCollection* collection, std::string
 
 }  // namespace
 
+void set_dwrite_interface_probe_for_testing(DwriteInterfaceProbe probe) noexcept {
+  dwrite_interface_probe.store(probe, std::memory_order_relaxed);
+}
+
 // The DirectWrite plumbing behind D2dFontLibrary: the factory, the in-memory loader and the
 // embedded files registered on it, the system collection and the fallback chain. It is declared
 // here rather than in the header so a canvas sees only the questions fonts.hpp asks, and it is
@@ -372,11 +432,11 @@ class D2dFontLibrary::Provider {
     // by: a file's own name rather than the name the document registered it under, and the requested
     // name when the file carries none at all (a nameless subset).
     std::string family;
+    float em_scale{1.0f};
   };
 
   // Registers `ttf` under `family_name`, the name the document asked for, at the display list's
-  // position `index`. Registering a family already registered under the same name and file size is
-  // a no-op. Never throws for bad font data.
+  // position `index`. Identical name and bytes reuse the registration. Bad fonts get no face.
   void add_embedded_font(std::string family_name, std::span<const std::byte> ttf,
                          std::size_t index);
 
@@ -400,35 +460,25 @@ class D2dFontLibrary::Provider {
   void reset_embedded_fonts();
 
  private:
-  // One font the provider refused, remembered by the name the document asked for and the size
-  // of the file it offered.
+  // Remember the exact file, not only the length: another subset can have the same name/size.
   struct RejectedFont {
     std::string requested;
-    std::size_t byte_size{0};
+    std::vector<std::byte> source;
   };
 
   // One font registered from memory, with the family name the font itself reports.
   struct LoadedFont {
     std::string requested;
     std::string family;
-    // The size of the file it was built from, so the same font offered again is recognised
-    // without reading a byte of it.
-    std::size_t byte_size{0};
-    // False for a subset that lost its `cmap`. Such a file can still draw, but only by glyph
-    // index: a run that hands the glyphs over may use it, while a run that asks it to map
-    // characters must not find it, or every character would come out as a box.
+    // False for a subset that lost its `cmap`: it can still draw by glyph index.
     bool has_cmap{false};
-    ComPtr<IDWriteFontCollection1> collection;
-    // The face built straight from the file, when DirectWrite could make one. A subset can be
-    // stripped of its `name` table as well as its `cmap`, and then the collection holds a family
-    // with no name for `FindFamilyName` to find: the glyph path asks the file for its face instead,
-    // because a glyph index addresses the file and needs nothing named.
-    ComPtr<IDWriteFontFace> face;
+    DwriteMemoryFonts::Font font;
   };
 
   struct FallbackFont {
     ComPtr<IDWriteFontFace> face;
     std::string family;
+    float em_scale{1.0f};
   };
 
   // The embedded font registered under `family`, or null when none is.
@@ -442,7 +492,7 @@ class D2dFontLibrary::Provider {
 
   // Remembers a font that could not be used, so the same one is neither parsed nor counted again on
   // the next draw.
-  void reject(std::string_view family_name, std::size_t byte_size);
+  void reject(std::string_view family_name, std::span<const std::byte> source);
 
   // The first font the system fallback chain offers for `text`, starting from `base_family`. Its
   // face is null when no installed font claims the text.
@@ -450,8 +500,8 @@ class D2dFontLibrary::Provider {
                              IDWriteFontCollection* base_collection, bool bold,
                              bool italic) const;
 
-  ComPtr<IDWriteFactory5> factory_;
-  ComPtr<IDWriteInMemoryFontFileLoader> loader_;
+  ComPtr<IDWriteFactory> factory_;
+  std::unique_ptr<DwriteMemoryFonts> memory_fonts_;
   ComPtr<IDWriteFontCollection> system_;
   ComPtr<IDWriteFontFallback> fallback_;
   std::vector<LoadedFont> embedded_;
@@ -472,39 +522,27 @@ D2dFontLibrary::Provider::Provider() {
   if (create_factory == nullptr) {
     throw SystemLibraryMissing("DirectWrite is not available (DWrite.dll could not be loaded)");
   }
-  check(create_factory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
-                       reinterpret_cast<IUnknown**>(factory_.GetAddressOf())),
+  REFIID iid = __uuidof(IDWriteFactory);
+  check(dwrite_interface_available(iid)
+            ? create_factory(DWRITE_FACTORY_TYPE_SHARED, iid,
+                             reinterpret_cast<IUnknown**>(factory_.GetAddressOf()))
+            : E_NOINTERFACE,
         "DWriteCreateFactory");
   check(factory_->GetSystemFontCollection(system_.GetAddressOf(), TRUE),
         "IDWriteFactory::GetSystemFontCollection");
 
   ComPtr<IDWriteFactory2> factory2;
-  check(factory_.As(&factory2), "IDWriteFactory5 as IDWriteFactory2");
-  check(factory2->GetSystemFontFallback(fallback_.GetAddressOf()),
-        "IDWriteFactory2::GetSystemFontFallback");
-
-  check(factory_->CreateInMemoryFontFileLoader(loader_.GetAddressOf()),
-        "IDWriteFactory5::CreateInMemoryFontFileLoader");
-  // The loader has to be registered with the factory: the font collection resolves its file
-  // references by reaching back into the registry, not through the font set that named them.
-  check(factory_->RegisterFontFileLoader(loader_.Get()), "IDWriteFactory::RegisterFontFileLoader");
-}
-
-D2dFontLibrary::Provider::~Provider() {
-  // A collection's font-file references stay valid only while the loader that served them is
-  // registered, so everything built on top of the loader is released before it goes away.
-  embedded_.clear();
-  fallback_.Reset();
-  system_.Reset();
-  if (factory_ != nullptr && loader_ != nullptr) {
-    factory_->UnregisterFontFileLoader(loader_.Get());
+  if (dwrite_interface_available(__uuidof(IDWriteFactory2)) && SUCCEEDED(factory_.As(&factory2))) {
+    static_cast<void>(factory2->GetSystemFontFallback(fallback_.GetAddressOf()));
   }
+
+  memory_fonts_ = std::make_unique<DwriteMemoryFonts>(factory_.Get());
 }
 
-void D2dFontLibrary::Provider::reject(std::string_view family_name, std::size_t byte_size) {
-  // One string per distinct font the document gets wrong -- a handful in a real document, and
-  // the list is a diagnosis of the document, not of how often it was painted.
-  rejected_.push_back(RejectedFont{std::string(family_name), byte_size});
+D2dFontLibrary::Provider::~Provider() = default;
+
+void D2dFontLibrary::Provider::reject(std::string_view family_name, std::span<const std::byte> source) {
+  rejected_.push_back(RejectedFont{std::string(family_name), {source.begin(), source.end()}});
 }
 
 void D2dFontLibrary::Provider::add_embedded_font(std::string family_name,
@@ -527,67 +565,39 @@ int D2dFontLibrary::Provider::load_embedded(std::string family_name,
   // is refused from memory: re-parsing a corrupt font every frame would cost more than the
   // drawing.
   for (const RejectedFont& rejected : rejected_) {
-    if (rejected.byte_size == ttf.size() && equals_icase(rejected.requested, family_name)) {
+    if (equals_icase(rejected.requested, family_name) &&
+        std::equal(rejected.source.begin(), rejected.source.end(), ttf.begin(), ttf.end())) {
       return -1;
     }
   }
 
   // Every way this can go wrong ends the same way: the font is remembered and dropped, so a run
   // that names it falls through to the system chain and the page still draws.
-  if (family_name.empty() || ttf.empty() || ttf.size() > (std::numeric_limits<UINT32>::max)() ||
-      factory_ == nullptr || loader_ == nullptr) {
-    reject(family_name, ttf.size());
+  if (family_name.empty() || ttf.empty() || ttf.size() > (std::numeric_limits<UINT32>::max)()) {
+    // Invalid size/name cannot be registered; do not retain an oversized file just to reject it.
     return -1;
   }
 
-  // A library hands a page's fonts over on every draw, so the same font offered again has to
-  // be free: the name and the file size identify it, and neither costs a read of the bytes.
-  // Two different files sharing a family name and a size would be taken for one another;
-  // that is the price of not re-parsing megabytes per frame.
+  // Compare the exact bytes on a cache hit; avoid re-registering identical files, but never
+  // mistake a different subset for the same font just because its length matches.
   const auto known = std::find_if(
       embedded_.begin(), embedded_.end(), [&](const LoadedFont& loaded) {
-        return loaded.byte_size == ttf.size() && equals_icase(loaded.requested, family_name);
+        return equals_icase(loaded.requested, family_name) &&
+               std::equal(loaded.font.source->begin(), loaded.font.source->end(),
+                          ttf.begin(), ttf.end());
       });
   if (known != embedded_.end()) {
     return static_cast<int>(known - embedded_.begin());
   }
 
-  ComPtr<IDWriteFontFile> file;
-  if (FAILED(loader_->CreateInMemoryFontFileReference(
-          factory_.Get(), ttf.data(), static_cast<UINT32>(ttf.size()), nullptr,
-          file.GetAddressOf()))) {
-    reject(family_name, ttf.size());
+  DwriteMemoryFonts::Font font = memory_fonts_->load(ttf);
+  if (font.face == nullptr) {
+    reject(family_name, ttf);
     return -1;
   }
-
-  // One collection per embedded font: a document's fonts are looked up by family name, and a
-  // single-font set makes that lookup exact.
-  ComPtr<IDWriteFontSetBuilder1> builder;
-  if (FAILED(factory_->CreateFontSetBuilder(builder.GetAddressOf())) ||
-      FAILED(builder->AddFontFile(file.Get()))) {
-    reject(family_name, ttf.size());
-    return -1;
-  }
-  ComPtr<IDWriteFontSet> set;
-  if (FAILED(builder->CreateFontSet(set.GetAddressOf()))) {
-    reject(family_name, ttf.size());
-    return -1;
-  }
-  ComPtr<IDWriteFontCollection1> collection;
-  if (FAILED(factory_->CreateFontCollectionFromFontSet(set.Get(), collection.GetAddressOf())) ||
-      collection->GetFontFamilyCount() == 0) {
-    reject(family_name, ttf.size());
-    return -1;
-  }
-
   ComPtr<IDWriteFontFamily> family;
-  ComPtr<IDWriteFont> font;
-  ComPtr<IDWriteFontFace> face;
-  if (FAILED(collection->GetFontFamily(0, family.GetAddressOf())) ||
-      FAILED(family->GetFont(0, font.GetAddressOf())) ||
-      FAILED(font->CreateFontFace(face.GetAddressOf()))) {
-    reject(family_name, ttf.size());
-    return -1;
+  if (font.collection != nullptr && font.collection->GetFontFamilyCount() > 0) {
+    static_cast<void>(font.collection->GetFontFamily(0, family.GetAddressOf()));
   }
 
   // A subset that lost its `cmap` table still loads -- DirectWrite only refuses a font whose
@@ -601,42 +611,19 @@ int D2dFontLibrary::Provider::load_embedded(std::string family_name,
   void* table_context = nullptr;
   BOOL has_cmap = FALSE;
   const HRESULT cmap_hr =
-      face->TryGetFontTable(DWRITE_MAKE_OPENTYPE_TAG('c', 'm', 'a', 'p'), &cmap, &cmap_size,
-                            &table_context, &has_cmap);
+      font.face->TryGetFontTable(DWRITE_MAKE_OPENTYPE_TAG('c', 'm', 'a', 'p'), &cmap, &cmap_size,
+                                 &table_context, &has_cmap);
   if (table_context != nullptr) {
-    face->ReleaseFontTable(table_context);
-  }
-  const bool maps_characters = SUCCEEDED(cmap_hr) && has_cmap != FALSE;
-
-  // The face comes from the file as well as from the collection: a subset can be stripped of its
-  // `name` table, and then the collection holds a family that `FindFamilyName` can never find. The
-  // glyph path -- the only way such a file draws at all -- needs the face itself, and a face
-  // reference names a file and a face index, so no family and no name is involved.
-  ComPtr<IDWriteFontFace> own_face;
-  ComPtr<IDWriteFactory3> factory3;
-  if (SUCCEEDED(factory_.As(&factory3))) {
-    ComPtr<IDWriteFontFaceReference> reference;
-    if (SUCCEEDED(factory3->CreateFontFaceReference(file.Get(), 0, DWRITE_FONT_SIMULATIONS_NONE,
-                                                    reference.GetAddressOf()))) {
-      // The reference hands back the face by its own interface; the drawing side asks for the one
-      // a render target takes.
-      ComPtr<IDWriteFontFace3> made;
-      if (SUCCEEDED(reference->CreateFontFace(made.GetAddressOf())) && made != nullptr) {
-        made.As(&own_face);
-      }
-    }
+    font.face->ReleaseFontTable(table_context);
   }
 
   LoadedFont loaded;
   loaded.requested = std::move(family_name);
   loaded.family = family_name_of(family.Get());
-  if (loaded.family.empty()) {
-    loaded.family = loaded.requested;
-  }
-  loaded.byte_size = ttf.size();
-  loaded.has_cmap = maps_characters;
-  loaded.collection = std::move(collection);
-  loaded.face = std::move(own_face);
+  if (loaded.family.empty()) loaded.family = font_family_name(ttf);
+  if (loaded.family.empty()) loaded.family = loaded.requested;
+  loaded.has_cmap = SUCCEEDED(cmap_hr) && has_cmap != FALSE;
+  loaded.font = std::move(font);
   embedded_.push_back(std::move(loaded));
   return static_cast<int>(embedded_.size()) - 1;
 }
@@ -679,11 +666,11 @@ D2dFontLibrary::Provider::NamedFace D2dFontLibrary::Provider::named_face(
   }
   // The file the document embedded under this name comes first.
   if (const LoadedFont* loaded = loaded_font_for(family)) {
-    answer.face = find_face(loaded->collection.Get(), loaded->family, weight, italic);
+    answer.face = find_face(loaded->font.collection.Get(), loaded->family, weight, italic);
     // A subset can be stripped of its `name` table, and then no collection lookup finds it: the face
     // built straight from the file is the one its glyph indices address.
     if (answer.face == nullptr) {
-      answer.face = loaded->face;
+      answer.face = loaded->font.face;
     }
     if (answer.face != nullptr) {
       answer.family = loaded->family;
@@ -719,19 +706,10 @@ D2dFontLibrary::Provider::NamedFace D2dFontLibrary::Provider::embedded_face(
   // face still draws slanted through DirectWrite's simulation -- the answer the old provider gave an
   // exact file. A subset stripped of its `name` table cannot be found by name, and its own face is
   // the only reference it has; that face is upright, but it is the file the run wrote.
-  answer.face = find_face(loaded->collection.Get(), loaded->family, request.weight, request.italic);
+  answer.face = find_face(loaded->font.collection.Get(), loaded->family, request.weight,
+                          request.italic);
   if (answer.face == nullptr) {
-    answer.face = loaded->face;
-  }
-  // Nothing named answered: the first face of the collection the file was loaded into.
-  if (answer.face == nullptr) {
-    ComPtr<IDWriteFontFamily> family;
-    ComPtr<IDWriteFont> font;
-    if (loaded->collection != nullptr &&
-        SUCCEEDED(loaded->collection->GetFontFamily(0, family.GetAddressOf())) &&
-        SUCCEEDED(family->GetFont(0, font.GetAddressOf()))) {
-      static_cast<void>(font->CreateFontFace(answer.face.GetAddressOf()));
-    }
+    answer.face = loaded->font.face;
   }
   return answer;
 }
@@ -746,19 +724,47 @@ D2dFontLibrary::Provider::NamedFace D2dFontLibrary::Provider::fallback_face(
     const std::uint32_t pair = codepoint - 0x10000;
     text.push_back(static_cast<wchar_t>(0xD800 + (pair >> 10)));
     text.push_back(static_cast<wchar_t>(0xDC00 + (pair & 0x3FF)));
-  } else if (codepoint <= 0xFFFF) {
+  } else if (codepoint <= 0xFFFF && !(codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
     text.push_back(static_cast<wchar_t>(codepoint));
   } else {
     return answer;
   }
-  const FallbackFont mapped = fallback_font(text, family, system_.Get(), bold, italic);
-  answer.face = mapped.face;
-  answer.family = mapped.family;
+  FallbackFont mapped = fallback_font(text, family, system_.Get(), bold, italic);
+  if (mapped.face != nullptr) {
+    return {std::move(mapped.face), std::move(mapped.family), mapped.em_scale};
+  }
+
+  const std::wstring base = family.empty() ? L"Segoe UI" : widen(family);
+  constexpr float kProbeEm = 16.0f;
+  ComPtr<IDWriteTextFormat> format;
+  ComPtr<IDWriteTextLayout> layout;
+  if (FAILED(factory_->CreateTextFormat(
+          base.c_str(), system_.Get(), bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+          italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+          kProbeEm, L"en-us", format.GetAddressOf())) ||
+      FAILED(factory_->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.Get(),
+                                        256.0f, 256.0f, layout.GetAddressOf()))) {
+    return answer;
+  }
+  auto capture = Microsoft::WRL::Make<FallbackCapture>(codepoint);
+  if (capture == nullptr || FAILED(layout->Draw(nullptr, capture.Get(), 0.0f, 0.0f)) ||
+      capture->face == nullptr) {
+    return answer;
+  }
+  answer.face = std::move(capture->face);
+  if (std::isfinite(capture->em) && capture->em > 0.0f) answer.em_scale = capture->em / kProbeEm;
+  ComPtr<IDWriteFont> font;
+  ComPtr<IDWriteFontFamily> fallback_family;
+  if (SUCCEEDED(system_->GetFontFromFontFace(answer.face.Get(), font.GetAddressOf())) &&
+      SUCCEEDED(font->GetFontFamily(fallback_family.GetAddressOf()))) {
+    answer.family = family_name_of(fallback_family.Get());
+  }
   return answer;
 }
 
 void D2dFontLibrary::Provider::reset_embedded_fonts() {
   embedded_.clear();
+  memory_fonts_->clear();
   embedded_slots_.clear();
   rejected_.clear();
 }
@@ -789,6 +795,7 @@ D2dFontLibrary::Provider::FallbackFont D2dFontLibrary::Provider::fallback_font(
     result.face.Reset();
     return result;
   }
+  if (std::isfinite(scale) && scale > 0.0f) result.em_scale = scale;
   ComPtr<IDWriteFontFamily> family;
   if (SUCCEEDED(mapped->GetFontFamily(family.GetAddressOf()))) {
     result.family = family_name_of(family.Get());
@@ -876,13 +883,13 @@ D2dFontLibrary::D2dFontLibrary() : provider_(std::make_unique<Provider>()) {}
 D2dFontLibrary::~D2dFontLibrary() = default;
 
 const Typeface* D2dFontLibrary::wrap(const FaceKey& key, const ComPtr<IDWriteFontFace>& face,
-                                     std::string_view family) const {
+                                     std::string_view family, float em_scale) const {
   if (face == nullptr) {
     return nullptr;
   }
   const auto known = typefaces_.find(key);
-  if (known != typefaces_.end() && known->second->font_face() == face.Get()) {
-    return known->second.get();
+  if (known != typefaces_.end() && known->second.typeface->font_face() == face.Get()) {
+    return known->second.typeface.get();
   }
   // The key says what was asked, not which file answered: a position can be re-bound to another
   // page's file, and a family can go from a system face to the document's own. A wrapper over the
@@ -890,9 +897,9 @@ const Typeface* D2dFontLibrary::wrap(const FaceKey& key, const ComPtr<IDWriteFon
   auto made = std::make_unique<D2dTypeface>(face, std::string(family));
   const Typeface* const answer = made.get();
   if (known != typefaces_.end()) {
-    known->second = std::move(made);
+    known->second = CachedFace{std::move(made), em_scale};
   } else {
-    typefaces_.emplace(key, std::move(made));
+    typefaces_.emplace(key, CachedFace{std::move(made), em_scale});
   }
   return answer;
 }
@@ -927,8 +934,7 @@ std::size_t D2dFontLibrary::FaceKeyHash::operator()(const FaceKey& key) const no
 
 const Typeface* D2dFontLibrary::from_memory(std::span<const std::byte> file,
                                             std::string_view name, std::size_t index) {
-  // Registering is idempotent by name and file size, so a page that offers the same file on every
-  // frame pays a comparison rather than a parse.
+  // An identical source and name reuse their registration across pages and frames.
   provider_->add_embedded_font(std::string(name), file, index);
   return embedded(index, FontRequest{});
 }
@@ -954,20 +960,29 @@ const Typeface* D2dFontLibrary::match(const FontRequest& request) {
 
 const Typeface* D2dFontLibrary::fallback_for(std::uint32_t codepoint,
                                              const FontRequest& request) {
-  const Provider::NamedFace face =
-      provider_->fallback_face(codepoint, request.family, request.bold, request.italic);
+  return fallback_with_scale(codepoint, request).face;
+}
+
+FontLibrary::Fallback D2dFontLibrary::fallback_with_scale(std::uint32_t codepoint,
+                                                        const FontRequest& request) {
   FaceKey key = key_of(request);
   key.question = FaceKey::Question::Fallback;
   key.codepoint = codepoint;
-  return wrap(key, face.face, face.family);
+  // In particular, the legacy path must not build a text layout for every repeated glyph.
+  if (const auto known = typefaces_.find(key); known != typefaces_.end()) {
+    return {known->second.typeface.get(), known->second.em_scale};
+  }
+  const Provider::NamedFace face =
+      provider_->fallback_face(codepoint, request.family, request.bold, request.italic);
+  return {wrap(key, face.face, face.family, face.em_scale), face.em_scale};
 }
 
 void D2dFontLibrary::reset() {
   // A document's files go with it: the next one's glyph indices address its own files, and a
   // Typeface made from a file that is no longer registered would answer with outlines nothing
   // names.
-  provider_->reset_embedded_fonts();
   typefaces_.clear();
+  provider_->reset_embedded_fonts();
 }
 
 }  // namespace ofd::render

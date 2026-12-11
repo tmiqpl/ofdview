@@ -20,6 +20,7 @@
 #include "ofdview/ofdview.h"
 #include "ofd/page_layout.hpp"
 #include "ofd/units.hpp"
+#include "ofd/file_io.hpp"
 #include "ofd/package.hpp"
 #include "ofd/resources.hpp"
 #include "ofd_fixture.hpp"
@@ -27,6 +28,7 @@
 #include "test_framework.hpp"
 #include "view/view_internal.hpp"
 #include "window_host.hpp"
+#include <objbase.h>
 
 namespace {
 
@@ -421,7 +423,7 @@ TEST(doc_render_matches_the_control_export) {
       ofd::doc::DocCore::open_path(file.path_object().wstring());
   REQUIRE(document != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
-  page.list = document->page_list(0, &page.report);
+  page.list = document->page_snapshot(0, &page.report);
   OwnedSurface owned =
       make_surface(static_cast<int>(exported.width), static_cast<int>(exported.height), 0);
   std::string error;
@@ -784,6 +786,30 @@ TEST(doc_api_second_thread_gets_its_own_com_apartment) {
   CHECK(opened);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, doc_api_releases_its_com_references_after_close) {
+  const auto bytes = ofd::test::make_minimal_ofd(1, 100.0f, 100.0f);
+  HRESULT result = E_FAIL;
+  bool opened = false;
+  std::thread thread([&] {
+    ofd_init_options options{};
+    options.struct_size = sizeof options;
+    options.backend = OFD_BACKEND_DIRECT2D;
+    if (ofd_init(&options) == OFD_OK) {
+      ofd_doc* document = nullptr;
+      opened = ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK;
+      ofd_doc_close(document);
+      ofd_shutdown();
+      result = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+      if (SUCCEEDED(result)) {
+        ::CoUninitialize();
+      }
+    }
+  });
+  thread.join();
+  REQUIRE(opened);
+  CHECK_EQ(result, S_OK);
+}
+
 TEST(doc_api_handle_survives_its_document_but_not_its_life) {
   // The promises of ofd_doc.h: a page whose document closed is refused, closing a document twice
   // does nothing, and a stale document handle cannot reach the document that reuses its memory.
@@ -839,7 +865,7 @@ TEST(doc_page_handle_holds_its_own_layout) {
   std::vector<ofd::doc::PageCore> pages;
   for (int index = 0; index < 4; ++index) {
     ofd::doc::PageCore page{document.get(), index};
-    page.list = document->page_list(index, &page.report);
+    page.list = document->page_snapshot(index, &page.report);
     pages.push_back(std::move(page));
   }
   CHECK_EQ(document->layout_count(), 4);
@@ -854,6 +880,39 @@ TEST(doc_page_handle_holds_its_own_layout) {
   }
   // Twelve renders later, still four layouts: the document's cache is not what a handle draws from.
   CHECK_EQ(document->layout_count(), 4);
+}
+
+TEST(document_reader_respects_a_declared_byte_budget) {
+  const std::vector<std::byte> bytes(32, std::byte{7});
+  const ofd::test::TemporaryFile file(bytes, "byte_budget");
+  CHECK(ofd::test::throws<ofd::doc::DocOpenError>([&] {
+    static_cast<void>(ofd::detail::read_file_bytes<ofd::doc::DocOpenError>(file.path_object(), 16));
+  }));
+  CHECK(ofd::detail::read_file_bytes<ofd::doc::DocOpenError>(file.path_object(), 32) == bytes);
+}
+
+TEST(doc_api_negative_stride_is_rejected_without_changing_surface) {
+  std::vector<std::uint8_t> pixels(16, 0);
+  ofd_surface surface{};
+  REQUIRE(ofd_surface_init(&surface, pixels.data(), 2, 2, 8) == OFD_OK);
+  CHECK_EQ(ofd_surface_init(&surface, pixels.data(), 2, 2, -8), OFD_E_INVALID_ARG);
+  CHECK_EQ(surface.stride, 8);
+  CHECK_EQ(surface.width, 2);
+  CHECK_EQ(surface.pixels, pixels.data());
+}
+
+TEST(doc_api_successful_queries_clear_the_previous_error) {
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  const auto package = ofd::test::make_minimal_ofd(1, 100.0f, 100.0f);
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(package.data(), package.size(), &document) == OFD_OK);
+  double width = 0, height = 0;
+  CHECK_EQ(ofd_doc_page_size(document, 1, &width, &height), OFD_E_INVALID_ARG);
+  CHECK_EQ(ofd_doc_page_count(document), 1);
+  CHECK_EQ(ofd_last_error(), OFD_OK);
+  CHECK_EQ(ofd_last_error_message(), "");
+  ofd_doc_close(document);
+  ofd_shutdown();
 }
 
 TEST(doc_api_surface_free_leaves_a_callers_buffer_alone) {
@@ -942,6 +1001,65 @@ TEST(doc_api_page_report_names_a_system_font_fallback) {
   ofd_page_close(page);
   ofd_doc_close(document);
   ofd_shutdown();
+}
+
+TEST(doc_api_reports_a_font_that_the_backend_had_to_substitute) {
+  const auto bytes = ofd::test::make_page_ofd(
+      "<ofd:Layer ID=\"1\"><ofd:TextObject ID=\"2\" Font=\"10\" Size=\"10\" Boundary=\"0 0 50 20\"><ofd:TextCode X=\"0\" Y=\"10\">A</ofd:TextCode></ofd:TextObject></ofd:Layer>",
+      100.0f, 100.0f, ofd::test::ofd_res_xml("<ofd:Fonts><ofd:Font ID=\"10\" FontName=\"OfdView Missing Family 739184\"/></ofd:Fonts>"));
+  REQUIRE(ofd_init(nullptr) == OFD_OK);
+  ofd_doc* document = nullptr;
+  REQUIRE(ofd_doc_open_memory(bytes.data(), bytes.size(), &document) == OFD_OK);
+  ofd_page* page = nullptr;
+  REQUIRE(ofd_page_open(document, 0, &page) == OFD_OK);
+  CHECK(std::string(ofd_page_report(page)).find("fell back to a system font") != std::string::npos);
+  ofd_page_close(page);
+  ofd_doc_close(document);
+  ofd_shutdown();
+}
+
+TEST(doc_model_resolves_a_page_local_palette) {
+  const std::string ns = " xmlns:ofd=\"http://www.ofdspec.org/2016\"";
+  ofd::test::ZipWriter writer;
+  writer.add("OFD.xml", "<ofd:OFD" + ns + " DocType=\"OFD\" Version=\"1.0\"><ofd:DocBody><ofd:DocRoot>Doc/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>");
+  writer.add("Doc/Document.xml", "<ofd:Document" + ns + "><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 100 100</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages><ofd:Page ID=\"1\" BaseLoc=\"Pages/Content.xml\"/></ofd:Pages></ofd:Document>");
+  writer.add("Doc/Pages/Content.xml", "<ofd:Page" + ns + "><ofd:PageRes>Res.xml</ofd:PageRes><ofd:Content><ofd:Layer ID=\"2\"><ofd:PathObject ID=\"3\" Boundary=\"0 0 10 10\" Fill=\"true\" Stroke=\"false\"><ofd:FillColor ColorSpace=\"5\" Index=\"1\"/><ofd:AbbreviatedData>M 0 0 L 10 0 L 10 10 Z</ofd:AbbreviatedData></ofd:PathObject></ofd:Layer></ofd:Content></ofd:Page>");
+  writer.add("Doc/Pages/Res.xml", ofd::test::ofd_res_xml("<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\"><ofd:Palette><ofd:CV>0 0 0</ofd:CV><ofd:CV>255 0 0</ofd:CV></ofd:Palette></ofd:ColorSpace></ofd:ColorSpaces>"));
+  const auto document = ofd::doc::DocCore::open_memory(writer.finish());
+  const auto& list = document->page_list(0);
+  bool found = false;
+  for (const auto& item : list.items) {
+    if (const auto* path = std::get_if<ofd::PathItem>(&item)) {
+      found = true;
+      REQUIRE(path->fill.has_value());
+      CHECK_EQ(*path->fill, 0xFFFF0000u);
+    }
+  }
+  CHECK(found);
+}
+
+TEST(doc_model_keeps_measured_geometry_after_layout_eviction) {
+  auto document = ofd::doc::DocCore::open_memory(page_ofd("0 0 210 297", "0 0 100 200", ""));
+  double width = 0.0, height = 0.0;
+  document->page_size_pt(0, &width, &height);
+  REQUIRE(document->holds_layout(0));
+  document->drop_cached_layouts();
+  REQUIRE(!document->holds_layout(0));
+  float width_dip = 0.0f, height_dip = 0.0f;
+  document->page_box_dip(0, &width_dip, &height_dip);
+  CHECK(std::fabs(width_dip - 377.95276f) < 0.01f);
+  CHECK(std::fabs(height_dip - 755.90552f) < 0.01f);
+}
+
+TEST(doc_model_snapshot_stays_alive_when_cache_evicts_it) {
+  auto document = ofd::doc::DocCore::open_memory(page_ofd("0 0 210 297", "0 0 100 200", kLeftHalfPage));
+  const auto first = document->page_snapshot(0);
+  REQUIRE(first != nullptr);
+  CHECK(first == document->page_snapshot(0));
+  document->drop_cached_layouts();
+  CHECK(!document->holds_layout(0));
+  CHECK(!first->items.empty());
+  CHECK(std::fabs(first->width_dip - 377.95276f) < 0.01f);
 }
 
 TEST(doc_model_lays_pages_out_without_a_rasteriser) {

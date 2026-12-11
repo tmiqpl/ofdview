@@ -17,11 +17,13 @@
 
 #include <dwrite_3.h>
 
+#include "dwrite_baseline.hpp"
 #include "ofd/display_list.hpp"
 #include "ofd/text_shape.hpp"
 #include "ofd_fixture.hpp"
 #include "render/d2d/d2d_fonts.hpp"
 #include "render/font_style.hpp"
+#include "render/font_name.hpp"
 #include "render/fonts.hpp"
 #include "test_framework.hpp"
 
@@ -242,6 +244,23 @@ TEST_REQUIRES_BACKEND(Direct2D, a_rebound_embedded_position_answers_the_new_file
   CHECK(embedded_at(fonts, 0) == second);
 }
 
+TEST_REQUIRES_BACKEND(Direct2D, d2d_distinguishes_same_size_embedded_fonts) {
+  const auto nameless = ofd::test::make_minimal_ttf_without_name();
+  const auto first_file = ofd::render::font_with_family_name(nameless, "Alpha Sans");
+  const auto second_file = ofd::render::font_with_family_name(nameless, "Bravo Sans");
+  REQUIRE(!first_file.empty());
+  REQUIRE(first_file.size() == second_file.size());
+  REQUIRE(first_file != second_file);
+  D2dFontLibrary fonts;
+  const auto* first = fonts.from_memory(first_file, "Subset", 0);
+  REQUIRE(first != nullptr);
+  const auto* second = fonts.from_memory(second_file, "Subset", 1);
+  REQUIRE(second != nullptr);
+  CHECK(first != second);
+  CHECK_EQ(first->family(), std::string("Alpha Sans"));
+  CHECK_EQ(second->family(), std::string("Bravo Sans"));
+}
+
 TEST_REQUIRES_BACKEND(Direct2D, a_same_named_file_registered_later_takes_over) {
   // The system's answer for a family is not the answer for good: a document may embed a file under
   // that same name, and from then on match() has to answer with the file.
@@ -349,6 +368,62 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_stands_in_a_face_of_the_shape_a_font_d
   // name nothing answers goes back to the caller, whose chain -- the shaper's -- ends at its own
   // last resort.
   CHECK(fonts.match(request_of("NoSuchFontXYZ")) == nullptr);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_win7_preserves_the_exact_embedded_subset) {
+  const ofd::test::BaseDirectWrite base_only;
+  D2dFontLibrary fonts;
+  const auto installed = ofd::test::read_installed_font(L"segoeui.ttf");
+  REQUIRE(!installed.empty());  // In-box on Windows 7 and later.
+  REQUIRE(fonts.from_memory(installed, "Document Sans", 0) != nullptr);
+  const auto* named = fonts.match(request_of("Document Sans"));
+  REQUIRE(named != nullptr);
+  CHECK(draws_something(*named));
+
+  const auto subset = ofd::test::make_minimal_ttf_without_name();
+  REQUIRE(fonts.from_memory(subset, "Document Sans", 1) != nullptr);
+  GlyphRunItem run = letter_run("Document Sans");
+  run.embedded_font = 1;
+  run.glyph_ids = {0};
+  const auto shaped = ofd::shape_run(run, fonts);
+  REQUIRE(shaped.segments.size() == 1u);
+  const auto* subset_face = shaped.segments.front().face;
+  REQUIRE(subset_face != nullptr);
+  CHECK(font_face_of(*subset_face) != font_face_of(*embedded_at(fonts, 0)));
+  REQUIRE(shaped.segments.front().glyphs.size() == 1u);
+  CHECK_EQ(shaped.segments.front().glyphs.front(), 0);
+  CHECK_EQ(shaped.degraded, 0);
+  fonts.reset();
+  CHECK(embedded_at(fonts, 1) == nullptr);
+  REQUIRE(fonts.from_memory(installed, "Document Sans", 1) != nullptr);
+  CHECK(draws_something(*embedded_at(fonts, 1)));
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_win7_fallback_provides_a_covered_face) {
+  const ofd::test::BaseDirectWrite base_only;
+  D2dFontLibrary fonts;
+  const auto request = request_of("Arial");
+  constexpr std::uint32_t kCodepoint = 0x4E2D;  // 中, absent from Arial.
+  const auto* arial = fonts.match(request);
+  REQUIRE(arial != nullptr);
+  REQUIRE(!arial->has_glyph(kCodepoint));
+  const auto* cjk = fonts.match(request_of("SimSun"));
+  if (cjk == nullptr || !cjk->has_glyph(kCodepoint)) {
+    SKIP("SimSun is not installed; this case needs an installed CJK font");
+  }
+  const auto fallback = fonts.fallback_with_scale(kCodepoint, request);
+  REQUIRE(fallback.face != nullptr);
+  CHECK(fallback.face->has_glyph(kCodepoint));
+  CHECK(fallback.em_scale > 0.0f);
+  GlyphRunItem run = letter_run("Arial");
+  run.utf8 = "\xE4\xB8\xAD";
+  run.advances_dip = {31.0f};
+  run.advances_are_absolute = true;
+  const auto shaped = ofd::shape_run(run, fonts);
+  REQUIRE(shaped.segments.size() == 1u);
+  REQUIRE(shaped.segments.front().glyphs.size() == 1u);
+  CHECK(shaped.segments.front().glyphs.front() != 0);
+  CHECK_EQ(shaped.advance_total, 31.0f);
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_loads_embedded_ttf_from_memory) {

@@ -906,6 +906,23 @@ TEST(a_ramp_with_a_non_finite_radius_paints_the_solid_colour) {
   CHECK(shader.stops.empty());
 }
 
+TEST(gradient_text_fills_placed_outlines_in_page_space) {
+  GlyphRunItem run = text_run_of("AB", 20.0f, 40.0f);
+  run.gradient = 0;
+  DisplayList list = page_of({run});
+  list.gradients.push_back(ramp_of(2));
+  RecordingDevice device;
+  FakeTypeface latin("Latin");
+  latin.map('A', 1, 2.0f).map('B', 2, 2.0f);
+  device.fonts_.installed.push_back(&latin);
+  ofd::paint_page(list, device, placement_of(0, 0, 1));
+  CHECK_EQ(count_of(device, Kind::DrawGlyphs), 0u);
+  const auto& path = draw(device);
+  CHECK(path.fill.shader.kind == ofd::render::Shader::Kind::Radial);
+  CHECK_EQ(path.fill.shader.x0, 12.0f);
+  CHECK_EQ(path.fill.shader.x1, 60.0f);
+}
+
 TEST(a_gradient_stroke_carries_the_ramp_and_the_scaled_width) {
   // A pen whose colour is a ramp is painted exactly as a solid one: the width scaled by the CTM,
   // and the ramp in place of the colour. The kind travels one to one, so an axial ramp stays axial.

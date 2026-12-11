@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -47,7 +48,32 @@ class GdiPlusCanvas final : public Canvas {
   // `graphics` is what everything is drawn on and `fonts` what a glyph run is drawn through -- both
   // borrowed, and both must outlive the canvas. Throws RenderError when the graphics is missing,
   // which is a device that cannot draw at all.
-  explicit GdiPlusCanvas(Gdiplus::Graphics& graphics, GdiPlusFontLibrary* fonts);
+  // The pool may outlive a frame; only one canvas can use a pool at a time.
+  struct Scratch {
+    std::unique_ptr<Gdiplus::Bitmap> bitmap;
+    std::unique_ptr<Gdiplus::Graphics> graphics;
+    int width{0};
+    int height{0};
+    Scratch() = default;
+    Scratch(Scratch&&) noexcept = default;
+    Scratch& operator=(Scratch&& other) noexcept {
+      if (this != &other) {
+        graphics.reset();
+        bitmap.reset();
+        bitmap = std::move(other.bitmap);
+        graphics = std::move(other.graphics);
+        width = other.width;
+        height = other.height;
+      }
+      return *this;
+    }
+  };
+  struct LayerPool {
+    std::vector<Scratch> surfaces;
+    std::uint64_t byte_budget{256ull * 1024 * 1024};
+  };
+  explicit GdiPlusCanvas(Gdiplus::Graphics& graphics, GdiPlusFontLibrary* fonts,
+                         LayerPool* pool = nullptr);
   // Closes every group the canvas still holds, so a page that ended with one open -- or threw
   // partway through one -- leaves the graphics the state the page's caller lent it: GDI+ keeps a
   // save per group, and an unbalanced one is a state the next frame's Restore would put back.
@@ -70,6 +96,8 @@ class GdiPlusCanvas final : public Canvas {
                    std::span<const GlyphPlacement> placements, const Paint& paint) override;
 
   void save_layer(float alpha) override;
+  void save_layer(float alpha, const Rect& bounds) override;
+  bool wants_layer_bounds() const noexcept override { return true; }
   void restore_layer() override;
 
  private:
@@ -98,15 +126,6 @@ class GdiPlusCanvas final : public Canvas {
     float alpha{1.0f};
   };
 
-  // One reused drawing surface for the groups at one depth: a bitmap and the graphics over it,
-  // grown to the largest group's clip and cleared before every use.
-  struct Scratch {
-    std::unique_ptr<Gdiplus::Bitmap> bitmap;
-    std::unique_ptr<Gdiplus::Graphics> graphics;
-    int width{0};
-    int height{0};
-  };
-
   // The graphics the next call draws on: the surface the page was given, or the group opened
   // innermost.
   Gdiplus::Graphics* current() noexcept;
@@ -121,6 +140,7 @@ class GdiPlusCanvas final : public Canvas {
   // Blends the innermost open group back at its alpha and puts the graphics it was drawn over back
   // the way it was. Does nothing when no group is open.
   void close_layer();
+  void open_layer(float alpha, const Rect* ink_bounds);
   // Blends that group, or nothing when there is no area to blend.
   void blend(const Layer& layer);
 
@@ -158,7 +178,8 @@ class GdiPlusCanvas final : public Canvas {
   Matrix matrix_;
   std::vector<State> saved_;
   std::vector<Layer> layers_;
-  std::vector<Scratch> scratch_;
+  LayerPool local_pool_;
+  LayerPool* pool_;
   // The bitmap behind the last texture brush brush_for() returned; see axial_texture().
   mutable std::unique_ptr<Gdiplus::Bitmap> texture_pixels_;
 };

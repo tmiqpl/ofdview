@@ -814,6 +814,7 @@ TEST_REQUIRES_BACKEND(Direct2D, view_failed_paint_asks_for_another_frame) {
   ::SendMessage(view.core()->hwnd, WM_PAINT, 0, 0);
   CHECK(!view.core()->paint_retry_pending);
   CHECK(!view.core()->paint_retry_requested);
+  CHECK(view.core()->last_error.empty());
   CHECK(::GetUpdateRect(view.core()->hwnd, &dirty, FALSE) == FALSE);
 }
 

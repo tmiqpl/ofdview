@@ -274,7 +274,7 @@ TEST(demo_backend_flag_picks_the_backend) {
   REQUIRE(!demo.empty());
   TemporaryFile package(L".ofd");
   package.write(ofd::test::make_page_ofd(kBlueRectPage));
-  const std::filesystem::path here = std::filesystem::temp_directory_path();
+  TemporaryFile error_log(L".err");
 
   struct Case {
     const wchar_t* flag;
@@ -291,7 +291,7 @@ TEST(demo_backend_flag_picks_the_backend) {
     const std::wstring arguments = std::wstring(one.flag) + L" --export-png \"" +
                                    package.path().wstring() + L"\" \"" +
                                    png.path().wstring() + L"\"";
-    const DemoRun run = run_demo(demo, arguments, here / "ofdview_demo_backend.err");
+    const DemoRun run = run_demo(demo, arguments, error_log.path());
     CHECK_EQ(run.exit_code, 0u);
     CHECK(std::filesystem::exists(png.path()));
     // "ofdview_demo: backend gdiplus", on the run that asked for it.
@@ -316,7 +316,7 @@ TEST(demo_reports_the_modules_it_loaded) {
   REQUIRE(!demo.empty());
   TemporaryFile package(L".ofd");
   package.write(ofd::test::make_page_ofd(kBlueRectPage));
-  const std::filesystem::path here = std::filesystem::temp_directory_path();
+  TemporaryFile error_log(L".err");
 
   struct Case {
     const wchar_t* flag;
@@ -337,7 +337,7 @@ TEST(demo_reports_the_modules_it_loaded) {
     const std::wstring arguments = std::wstring(one.flag) + L" --report-modules --export-png \"" +
                                    package.path().wstring() + L"\" \"" + png.path().wstring() +
                                    L"\"";
-    const DemoRun run = run_demo(demo, arguments, here / "ofdview_demo_modules.err");
+    const DemoRun run = run_demo(demo, arguments, error_log.path());
     CHECK_EQ(run.exit_code, 0u);
     for (const wchar_t* wanted : one.expected) {
       CHECK(run.error_output.find(wanted) != std::wstring::npos);
@@ -351,11 +351,26 @@ TEST(demo_unknown_backend_is_a_usage_error) {
   // backend choice must never do.
   const std::filesystem::path demo = demo_binary();
   REQUIRE(!demo.empty());
-  const std::filesystem::path here = std::filesystem::temp_directory_path();
+  TemporaryFile error_log(L".err");
   const DemoRun run = run_demo(demo, L"--backend metal --export-png nowhere.ofd nowhere.png",
-                               here / "ofdview_demo_backend.err");
+                               error_log.path());
   CHECK_EQ(run.exit_code, 2u);
   CHECK(run.error_output.find(L"--backend") != std::wstring::npos);
+}
+
+TEST(demo_rejects_invalid_export_page_numbers) {
+  const std::filesystem::path demo = demo_binary();
+  REQUIRE(!demo.empty());
+  TemporaryFile package(L".ofd");
+  package.write(ofd::test::make_minimal_ofd(1, 50.0f, 50.0f));
+  TemporaryFile png(L".png");
+  TemporaryFile log(L".err");
+  for (const wchar_t* invalid : {L"0", L"-2", L"1x", L"9999999999999999999"}) {
+    const std::wstring arguments = L"--export-png \"" + package.path().wstring() + L"\" \"" +
+                                  png.path().wstring() + L"\" " + invalid;
+    const DemoRun run = run_demo(demo, arguments, log.path());
+    CHECK_EQ(run.exit_code, 2u);
+  }
 }
 
 TEST(demo_binary_exists) {

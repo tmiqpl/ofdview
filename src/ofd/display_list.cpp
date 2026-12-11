@@ -35,6 +35,13 @@ void place_run(GlyphRunItem& run, const Placement& place, int font_base, int gra
   run.origin_x = place.map_x(run.origin_x);
   run.origin_y = place.map_y(run.origin_y);
   run.size_dip *= place.scale;
+  // Glyph transforms retain the original residual linear transform; the new scale is in the
+  // em size and placement, so the pen lengths must grow with it as well.
+  run.stroke_width_dip *= place.scale;
+  for (float& length : run.dash) {
+    length *= place.scale;
+  }
+  run.dash_offset_dip *= place.scale;
   for (float& advance : run.advances_dip) {
     advance *= place.scale;
   }
@@ -56,12 +63,9 @@ void append_glyphs(DisplayList& target, GlyphRunItem run, const Placement& place
 }
 
 void append_path(DisplayList& target, PathItem path, const Placement& place, int gradient_base) {
+  // The painter scales the local pen lengths by this composed transform, so do not scale
+  // the same lengths here as well.
   place.compose(path.transform);
-  path.stroke_width_dip *= place.scale;
-  for (float& length : path.dash) {
-    length *= place.scale;
-  }
-  path.dash_offset_dip *= place.scale;
   if (path.fill_gradient >= 0) {
     path.fill_gradient += gradient_base;
   }
@@ -90,6 +94,9 @@ void append_image(DisplayList& target, ImageItem image, const Placement& place, 
   place.compose(image.transform);
   if (image.image_index >= 0) {
     image.image_index += image_base;
+  }
+  if (image.mask_index >= 0) {
+    image.mask_index += image_base;
   }
   target.items.emplace_back(std::move(image));
 }
@@ -133,6 +140,7 @@ void append_transformed(DisplayList& target, const DisplayList& source, float sc
     target.gradients.push_back(placed_gradient(gradient, place));
   }
   target.degraded_font_count += source.degraded_font_count;
+  target.resource_limit_reached = target.resource_limit_reached || source.resource_limit_reached;
 
   for (const auto& item : source.items) {
     if (const auto* run = std::get_if<GlyphRunItem>(&item)) {

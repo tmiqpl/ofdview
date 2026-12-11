@@ -353,6 +353,16 @@ TEST(resources_document_overrides_public) {
   CHECK(resources.color_space("7") != nullptr);
 }
 
+TEST(resources_resolve_draw_param_colours_after_merging_tables) {
+  const auto zip = make_resource_ofd("Res/PublicRes.xml", "Res/DocumentRes.xml", {
+      {"Doc_0/Res/PublicRes.xml", ofd_res_xml("<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\"><ofd:Palette><ofd:CV>0 0 0</ofd:CV><ofd:CV>255 0 0</ofd:CV></ofd:Palette></ofd:ColorSpace></ofd:ColorSpaces>")},
+      {"Doc_0/Res/DocumentRes.xml", ofd_res_xml("<ofd:DrawParams><ofd:DrawParam ID=\"8\"><ofd:FillColor ColorSpace=\"5\" Index=\"1\"/></ofd:DrawParam></ofd:DrawParams>")}});
+  const auto resources = load(zip);
+  const auto& paint = resources.draw_params.at("8").fill_color;
+  REQUIRE(paint.has_value());
+  CHECK_EQ(ofd::to_bgra(paint->color), 0xFFFF0000u);
+}
+
 TEST(resources_document_res_resolves_against_nested_doc_root) {
   // The DocRoot is nested, so both resource references are relative to a document
   // directory that is not the package root and not one level deep.

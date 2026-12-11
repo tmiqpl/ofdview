@@ -19,13 +19,24 @@
 #endif
 
 #include <cstdio>
+#include <cstdint>
+#include <cwchar>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <windows.h>
+#include <objidl.h>
+#include <propidl.h>
+#include <gdiplus.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+
+#ifdef _MSC_VER
+#pragma comment(lib, "gdiplus.lib")
+#endif
 
 #include "ofdview/ofdview.h"
 
@@ -71,20 +82,19 @@ class Error : public std::runtime_error {
 
 namespace detail {
 
-// WIC needs COM on the calling thread. The control's own Direct2D factory initialises it too, but
-// the wrapper must not depend on that order: a host that exports before it ever showed the control
-// still has to work. Once per thread, as the factory's is, because an apartment is per thread; it
-// is held for the thread's life, and an apartment the host already established -- of either model
-// -- is not an error.
-inline void initialise_com() {
-  struct Once {
-    Once() {
-      static_cast<void>(
-          ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+// The encoder's COM reference lasts exactly as long as its WIC objects. A host apartment
+// of either model remains valid, and the encoder only balances a successful reference it took.
+struct ScopedCom {
+  const HRESULT result = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+  ~ScopedCom() {
+    if (SUCCEEDED(result)) {
+      ::CoUninitialize();
     }
-  };
-  thread_local Once once;
-}
+  }
+  ScopedCom() = default;
+  ScopedCom(const ScopedCom&) = delete;
+  ScopedCom& operator=(const ScopedCom&) = delete;
+};
 
 [[noreturn]] inline void throw_wic(const char* what, HRESULT hr) {
   char code[16];
@@ -100,6 +110,51 @@ inline void check_wic(HRESULT hr, const char* what) {
   }
 }
 
+// GDI+ has a PNG encoder on XP, where WIC may not be installed. The source pixels remain
+// owned by the caller until Save returns; the bitmap and startup token are scoped to this call.
+inline void write_png_gdiplus(const wchar_t* path, const ofd_bitmap& bitmap) {
+  const auto max_int = static_cast<std::uint32_t>((std::numeric_limits<INT>::max)());
+  if (path == nullptr || bitmap.pixels == nullptr || bitmap.width == 0 || bitmap.height == 0 ||
+      bitmap.width > max_int / 4u || bitmap.height > max_int || bitmap.stride > max_int ||
+      bitmap.stride < bitmap.width * 4u || bitmap.dpi == 0) {
+    throw Error(OFD_E_INVALID_ARG, "writing the PNG: invalid bitmap");
+  }
+  struct Session {
+    ULONG_PTR token{0};
+    Session() {
+      Gdiplus::GdiplusStartupInput input;
+      if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) {
+        throw Error(OFD_E_RENDER_FAILED, "writing the PNG: GDI+ could not start");
+      }
+    }
+    ~Session() { Gdiplus::GdiplusShutdown(token); }
+  } session;
+  Gdiplus::Bitmap image(static_cast<INT>(bitmap.width), static_cast<INT>(bitmap.height),
+                        static_cast<INT>(bitmap.stride), PixelFormat32bppARGB, bitmap.pixels);
+  if (image.GetLastStatus() != Gdiplus::Ok ||
+      image.SetResolution(static_cast<float>(bitmap.dpi), static_cast<float>(bitmap.dpi)) != Gdiplus::Ok) {
+    throw Error(OFD_E_RENDER_FAILED, "writing the PNG: GDI+ could not create the bitmap");
+  }
+  UINT count = 0, bytes = 0;
+  if (Gdiplus::GetImageEncodersSize(&count, &bytes) != Gdiplus::Ok || count == 0 || bytes == 0) {
+    throw Error(OFD_E_RENDER_FAILED, "writing the PNG: no GDI+ encoders");
+  }
+  std::vector<std::uint8_t> storage(bytes);
+  auto* codecs = reinterpret_cast<Gdiplus::ImageCodecInfo*>(storage.data());
+  if (Gdiplus::GetImageEncoders(count, bytes, codecs) != Gdiplus::Ok) {
+    throw Error(OFD_E_RENDER_FAILED, "writing the PNG: GDI+ could not enumerate encoders");
+  }
+  for (UINT i = 0; i < count; ++i) {
+    if (codecs[i].MimeType != nullptr && std::wcscmp(codecs[i].MimeType, L"image/png") == 0) {
+      if (image.Save(path, &codecs[i].Clsid, nullptr) != Gdiplus::Ok) {
+        throw Error(OFD_E_RENDER_FAILED, "writing the PNG: GDI+ encoding failed");
+      }
+      return;
+    }
+  }
+  throw Error(OFD_E_RENDER_FAILED, "writing the PNG: GDI+ PNG encoder is unavailable");
+}
+
 // Writes the page ofd_view_render_to_bitmap() produced to `utf16_path` as a PNG. The pixels are
 // premultiplied BGRA and every one of them is opaque -- the export is drawn over white -- so the
 // straight-alpha buffer the encoder is handed carries the same bytes. The density the bitmap
@@ -108,11 +163,18 @@ inline void check_wic(HRESULT hr, const char* what) {
 inline void write_png(const wchar_t* utf16_path, const ofd_bitmap& bitmap) {
   using Microsoft::WRL::ComPtr;
 
-  initialise_com();
+  ScopedCom apartment;
+  if (FAILED(apartment.result) && apartment.result != RPC_E_CHANGED_MODE) {
+    write_png_gdiplus(utf16_path, bitmap);
+    return;
+  }
   ComPtr<IWICImagingFactory> factory;
-  check_wic(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                               IID_PPV_ARGS(factory.GetAddressOf())),
-            "CoCreateInstance(CLSID_WICImagingFactory)");
+  const HRESULT created = ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                             IID_PPV_ARGS(factory.GetAddressOf()));
+  if (FAILED(created)) {
+    write_png_gdiplus(utf16_path, bitmap);
+    return;
+  }
 
   ComPtr<IWICStream> stream;
   check_wic(factory->CreateStream(stream.GetAddressOf()), "IWICImagingFactory::CreateStream");

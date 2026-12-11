@@ -94,6 +94,13 @@ class FontLibrary {
   virtual const Typeface* match(const FontRequest& request) = 0;
   // The installed face that can draw `codepoint` when the requested family cannot.
   virtual const Typeface* fallback_for(std::uint32_t codepoint, const FontRequest& request) = 0;
+  struct Fallback {
+    const Typeface* face{nullptr};
+    float em_scale{1.0f};
+  };
+  virtual Fallback fallback_with_scale(std::uint32_t codepoint, const FontRequest& request) {
+    return {fallback_for(codepoint, request), 1.0f};
+  }
   // Drops the embedded faces and the lookups cached for the last document.
   virtual void reset() = 0;
 };

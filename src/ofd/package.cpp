@@ -1,12 +1,12 @@
 #include "ofd/package.hpp"
 
-#include <fstream>
 #include <map>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "ofd/file_io.hpp"
 #include "ofd/path.hpp"
 #include "ofd/schema/document.hpp"
 #include "ofd/schema/ofd.hpp"
@@ -53,29 +53,13 @@ Package::Package(std::unique_ptr<std::vector<std::byte>> bytes)
     : bytes_(std::move(bytes)), archive_(ZipArchive::open(*bytes_)) {}
 
 Package Package::open_file(const std::filesystem::path& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
-    throw PackageError("OFD package: cannot open \"" + detail::utf8_path(path) + "\"");
-  }
-  in.seekg(0, std::ios::end);
-  const std::streamoff size = in.tellg();
-  if (size < 0) {
-    throw PackageError("OFD package: cannot determine the size of \"" +
-                       detail::utf8_path(path) + "\"");
-  }
-  in.seekg(0, std::ios::beg);
-
-  std::vector<std::byte> bytes(static_cast<std::size_t>(size));
-  if (size > 0) {
-    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
-    if (!in) {
-      throw PackageError("OFD package: cannot read \"" + detail::utf8_path(path) + "\"");
-    }
-  }
-  return open_bytes(std::move(bytes));
+  return open_bytes(detail::read_file_bytes<PackageError>(path));
 }
 
 Package Package::open_bytes(std::vector<std::byte> bytes) {
+  if (bytes.size() > detail::kMaxDocumentBytes) {
+    throw PackageError("OFD package: document exceeds the supported byte budget");
+  }
   std::unique_ptr<std::vector<std::byte>> owned =
       std::make_unique<std::vector<std::byte>>(std::move(bytes));
   try {
@@ -173,6 +157,12 @@ pugi::xml_document& Package::content_document(std::string_view entry_name) const
       page_docs_.emplace(name, std::move(doc)).first;
   page_doc_order_.push_back(name);
   return inserted->second;
+}
+
+std::optional<std::size_t> Package::entry_size(std::string_view name) const noexcept {
+  const ZipEntry* entry = archive_.find(name);
+  return entry != nullptr ? std::optional<std::size_t>(static_cast<std::size_t>(entry->uncompressed_size))
+                          : std::nullopt;
 }
 
 std::vector<std::byte> Package::read_entry(std::string_view name) const {

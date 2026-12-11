@@ -158,8 +158,8 @@ const ofd_outline_info* OFD_API ofd_doc_outline_at(const ofd_doc* doc, int index
 // is undefined.
 ofd_backend OFD_API ofd_doc_backend(const ofd_doc* doc);
 
-// Opens page `index0` of `doc`. The page holds the layout of that page -- its own copy, taken here
-// -- so every render through the handle reuses it, whatever else the document lays out in between,
+// Opens page `index0` of `doc`. The page holds an immutable layout shared with the document's cache
+// so every render through the handle reuses it, whatever else the document lays out in between,
 // and a page the package cannot read is refused at this call rather than at the first render. It
 // does not extend the document's own life: it must be closed before its document.
 ofd_status OFD_API ofd_page_open(ofd_doc* doc, int index0, ofd_page** out);

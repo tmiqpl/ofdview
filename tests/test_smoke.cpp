@@ -57,6 +57,18 @@ TEST(harness_counts_a_runtime_skip_and_does_not_call_it_a_failure) {
   CHECK_EQ(failing.runtime_skips(), 1);
 }
 
+TEST(harness_rejects_a_filter_that_matches_no_cases) {
+  ofd::test::Registry probe;
+  probe.set_quiet(true);
+  probe.add("ordinary_case", [] {}, nullptr);
+  CHECK_EQ(probe.run_all("missing", nullptr), 2);
+  CHECK_EQ(probe.run_count(), 0);
+  CHECK_EQ(probe.run_all("ordinary", nullptr), 0);
+  CHECK_EQ(probe.run_count(), 1);
+  CHECK_EQ(probe.run_all("ordinary", nullptr), 0);
+  CHECK_EQ(probe.run_count(), 1);
+}
+
 TEST(harness_compares_c_strings_by_text) {
   // Two separate buffers holding the same text are the same string. Comparing the two pointers
   // instead is how a CHECK_EQ on C strings reports a false failure -- or, when the compiler

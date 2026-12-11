@@ -27,6 +27,12 @@ inline constexpr std::uint8_t kPaperThreshold = 245;
 // The most encoded bytes a decode is handed: IWICStream::InitializeFromMemory and SHCreateMemStream
 // both take the length as a 32-bit count.
 inline constexpr std::size_t kMaxEncodedBytes = 0xFFFFFFFFu;
+// Check decoded dimensions before making a pixel buffer; encoded length alone is not a budget.
+inline bool image_dimensions_supported(std::uint64_t width, std::uint64_t height) noexcept {
+  constexpr std::uint64_t kMaxPixels = 64ull * 1024 * 1024;
+  return width > 0 && height > 0 && width <= 32768 && height <= 32768 &&
+         width <= kMaxPixels / height;
+}
 
 // The cache key: two decodes of the same file -- keyed and not, cut out by one mask or another --
 // are two different pictures, so they cannot share an entry. A mask is part of the key because the

@@ -25,6 +25,15 @@ class D2dFactory {
   IWICImagingFactory* wic() const noexcept { return wic_.Get(); }
 
  private:
+  // Declared before the COM objects so they are released before this apartment reference.
+  struct Apartment {
+    Apartment();
+    ~Apartment();
+    Apartment(Apartment&& other) noexcept;
+    Apartment(const Apartment&) = delete;
+    Apartment& operator=(const Apartment&) = delete;
+    bool owned{false};
+  } apartment_;
   Microsoft::WRL::ComPtr<ID2D1Factory> factory_;
   Microsoft::WRL::ComPtr<IWICImagingFactory> wic_;
 };

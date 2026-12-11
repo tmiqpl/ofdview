@@ -22,6 +22,8 @@
 
 #include "doc/doc_core.hpp"
 #include "ofd/units.hpp"
+#include "ofd/file_io.hpp"
+#include "ofd/paint_page.hpp"
 #include "ofd/schema/read.hpp"
 #include "ofdview/ofd_doc.h"
 #include "render/backend.hpp"
@@ -272,9 +274,11 @@ void OFD_API ofd_shutdown(void) {
       ::CoUninitialize();
     }
   }
+  success();
 }
 
 ofd_backend OFD_API ofd_init_backend(void) {
+  success();
   if (g_thread.references <= 0) {
     return OFD_BACKEND_AUTO;
   }
@@ -305,6 +309,9 @@ ofd_status OFD_API ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc
   if (bytes == nullptr) {
     return failure(OFD_E_INVALID_ARG, "the document bytes are null");
   }
+  if (length > ofd::detail::kMaxDocumentBytes) {
+    return failure(OFD_E_OPEN_FAILED, "the document exceeds the supported byte budget");
+  }
   if (g_thread.references <= 0) {
     return failure(OFD_E_INVALID_ARG, "ofd_init() has not been called on this thread");
   }
@@ -320,6 +327,7 @@ ofd_status OFD_API ofd_doc_open_memory(const void* bytes, size_t length, ofd_doc
 
 void OFD_API ofd_doc_close(ofd_doc* doc) {
   auto* const handle = reinterpret_cast<DocHandle*>(doc);
+  success();
   if (handle == nullptr) {
     return;
   }
@@ -337,6 +345,7 @@ void OFD_API ofd_doc_close(ofd_doc* doc) {
 
 int OFD_API ofd_doc_page_count(const ofd_doc* doc) {
   DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  success();
   return handle != nullptr ? handle->document->page_count() : 0;
 }
 
@@ -358,6 +367,7 @@ ofd_status OFD_API ofd_doc_page_size(const ofd_doc* doc, int index0, double* wid
 
 int OFD_API ofd_doc_outline_count(const ofd_doc* doc) {
   DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  success();
   return handle != nullptr ? handle->document->outline_count() : 0;
 }
 
@@ -390,6 +400,7 @@ const ofd_outline_info* OFD_API ofd_doc_outline_at(const ofd_doc* doc, int index
 
 ofd_backend OFD_API ofd_doc_backend(const ofd_doc* doc) {
   DocHandle* const handle = doc_handle_of(const_cast<ofd_doc*>(doc));
+  success();
   if (handle == nullptr) {
     return OFD_BACKEND_AUTO;
   }
@@ -417,14 +428,21 @@ ofd_status OFD_API ofd_page_open(ofd_doc* doc, int index0, ofd_page** out) {
     // The page's own layout and message, taken here: a page the package cannot read is refused at
     // the open rather than at the first render, and every render through the handle reuses what it
     // holds instead of asking the document again.
-    page->page.list = document->page_list(index0, &page->page.report);
+    page->page.list = document->page_snapshot(index0, &page->page.report);
     page->backend = handle->backend.get();
+    if (auto* fonts = page->backend->font_library()) {
+      ofd::merge_font_fallback_report(page->page.report, index0, page->page.list->degraded_font_count,
+                                      ofd::count_degraded_text_runs(*page->page.list, *fonts));
+    }
     *out = reinterpret_cast<ofd_page*>(page.release());
     return success();
   });
 }
 
-void OFD_API ofd_page_close(ofd_page* page) { delete reinterpret_cast<PageHandle*>(page); }
+void OFD_API ofd_page_close(ofd_page* page) {
+  delete reinterpret_cast<PageHandle*>(page);
+  success();
+}
 
 ofd_status OFD_API ofd_page_size(const ofd_page* page, double* width_pt, double* height_pt) {
   PageHandle* const opened = page_handle_of(const_cast<ofd_page*>(page));
@@ -486,13 +504,18 @@ ofd_status OFD_API ofd_surface_init(ofd_surface* surface, void* pixels, int widt
   if (row_bytes > static_cast<std::uint64_t>((std::numeric_limits<int>::max)())) {
     return failure(OFD_E_INVALID_ARG, "the surface row is longer than an int can measure");
   }
-  if (stride > 0 && static_cast<std::uint64_t>(stride) < row_bytes) {
+  if (stride < 0 || (stride > 0 && static_cast<std::uint64_t>(stride) < row_bytes)) {
     return failure(OFD_E_INVALID_ARG, "the surface stride is shorter than a row");
+  }
+  const int effective_stride = stride > 0 ? stride : static_cast<int>(row_bytes);
+  if (static_cast<std::uint64_t>(effective_stride) * static_cast<std::uint64_t>(height) >
+      (std::numeric_limits<std::size_t>::max)()) {
+    return failure(OFD_E_INVALID_ARG, "the surface is larger than the addressable buffer size");
   }
   surface->pixels = static_cast<std::uint8_t*>(pixels);
   surface->width = width;
   surface->height = height;
-  surface->stride = stride > 0 ? stride : static_cast<int>(row_bytes);
+  surface->stride = effective_stride;
   return success();
 }
 
@@ -536,15 +559,20 @@ ofd_status OFD_API ofd_surface_alloc(ofd_surface* surface, int width, int height
 
 void OFD_API ofd_surface_free(ofd_surface* surface) {
   if (surface == nullptr) {
+    success();
     return;
   }
-  // Only the pixels ofd_surface_alloc() made are this function's to free. A surface of a caller's
-  // own buffer -- what ofd_surface_init() points at -- is released by the caller, and all this does
-  // is forget it.
-  if (surface->pixels != nullptr && forget_pixels(surface->pixels)) {
-    ::CoTaskMemFree(surface->pixels);
+  // Only the allocator's own pixels are released. Keep the original surface if the registry
+  // unexpectedly cannot be accessed, and never let an exception escape the C boundary.
+  try {
+    if (surface->pixels != nullptr && forget_pixels(surface->pixels)) {
+      ::CoTaskMemFree(surface->pixels);
+    }
+    *surface = ofd_surface{};
+    success();
+  } catch (...) {
+    failure(OFD_E_RENDER_FAILED, "the surface could not be released");
   }
-  *surface = ofd_surface{};
 }
 
 ofd_status OFD_API ofd_last_error(void) { return g_thread.last_status; }

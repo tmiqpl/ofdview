@@ -122,11 +122,15 @@ inline void Registry::record_failure(const std::string& message, const char* fil
 inline int Registry::run_all(const char* filter, const char* skip_backend) {
   skipped_count_ = 0;
   runtime_skips_ = 0;
+  run_count_ = 0;
+  total_failures_ = 0;
+  int matched_count = 0;
   const bool filter_active = filter != nullptr && filter[0] != '\0';
   for (const Case& test_case : cases_) {
     if (filter_active && std::strstr(test_case.name, filter) == nullptr) {
       continue;
     }
+    ++matched_count;
     if (test_case.backend != nullptr && skip_backend != nullptr &&
         std::strcmp(test_case.backend, skip_backend) == 0) {
       ++skipped_count_;
@@ -177,6 +181,12 @@ inline int Registry::run_all(const char* filter, const char* skip_backend) {
       std::printf("%d tests skipped: this run is not the %s backend's\n", skipped_count_,
                   skip_backend);
     }
+  }
+  if (matched_count == 0) {
+    if (!quiet_) {
+      std::fprintf(stderr, "no tests matched the requested filter\n");
+    }
+    return 2;
   }
   return total_failures_ == 0 ? 0 : 1;
 }

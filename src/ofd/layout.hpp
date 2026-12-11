@@ -42,6 +42,7 @@ namespace ofd {
 struct TemplatePage {
   const schema::Page* content{nullptr};
   PaintOrder slot{PaintOrder::Background};
+  const ResourceSet* resources{nullptr};
 };
 
 // 表 12's `ZOrder` as the slot it paints in. `Background` is the default for an absent attribute,

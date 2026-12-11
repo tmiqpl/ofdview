@@ -173,6 +173,9 @@ std::vector<ZipEntry> parse_central_directory(std::span<const std::byte> bytes) 
 
   std::vector<ZipEntry> entries;
   entries.reserve(total_entries);
+  // Bound the declared expanded workload across the archive as well as each entry.
+  constexpr std::uint64_t kExpandedBudget = 1024ull * 1024 * 1024;
+  std::uint64_t expanded_bytes = 0;
   std::uint64_t offset = directory_offset;
   for (std::uint16_t index = 0; index < total_entries; ++index) {
     if (offset + kCentralHeaderSize > directory_end) {
@@ -215,6 +218,10 @@ std::vector<ZipEntry> parse_central_directory(std::span<const std::byte> bytes) 
     if (uncompressed_size > kInflateMaxOutput) {
       throw_over_limit(name, uncompressed_size);
     }
+    if (uncompressed_size > kExpandedBudget - expanded_bytes) {
+      throw ZipError("zip: archive exceeds the expanded data budget");
+    }
+    expanded_bytes += uncompressed_size;
     // A stored entry carries the bytes verbatim, so the two sizes cannot differ.
     if (method == kMethodStored && compressed_size != uncompressed_size) {
       throw ZipError("zip: stored entry " + quoted(name) +

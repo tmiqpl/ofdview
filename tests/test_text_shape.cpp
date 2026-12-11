@@ -120,6 +120,28 @@ TEST(a_character_the_face_cannot_draw_is_taken_from_the_fallback_chain) {
   CHECK(shaped.degraded >= 1);
 }
 
+TEST(fallback_scales_the_glyph_without_changing_a_written_advance) {
+  FakeTypeface latin("Latin");
+  latin.map('a', 1, 0.5f);
+  FakeTypeface replacement("Replacement");
+  replacement.map('b', 7, 0.5f);
+  RecordingFontLibrary fonts;
+  fonts.installed.push_back(&latin);
+  fonts.fallbacks.push_back(&replacement);
+  fonts.fallback_scale = 0.75f;
+  auto run = run_of("Latin", "ab");
+  run.advances_dip = {4.0f, 6.0f};
+  const auto shaped = ofd::shape_run(run, fonts);
+  REQUIRE(shaped.segments.size() == 2u);
+  CHECK_EQ(shaped.segments[0].em_dip, 10.0f);
+  CHECK_EQ(shaped.segments[1].em_dip, 7.5f);
+  CHECK_EQ(shaped.segments[1].advance_dip, 6.0f);
+  run.advances_dip.clear();
+  const auto measured = ofd::shape_run(run, fonts);
+  REQUIRE(measured.segments.size() == 2u);
+  CHECK_EQ(measured.segments[1].advance_dip, 3.75f);
+}
+
 TEST(explicit_glyph_ids_address_the_named_file_and_are_not_remapped) {
   // The file's own glyph indices, with no character map on the face at all: what a subset that lost
   // its `cmap` ships. They come through unchanged, and the face is never asked to map a character.

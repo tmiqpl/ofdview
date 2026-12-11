@@ -152,6 +152,15 @@ TEST(a_radial_ramp_reflects_past_its_outer_circle) {
   CHECK(near(radial_position(ramp, 17.5f, 0.0f), 0.25f, 1e-4f));
 }
 
+TEST(an_offset_radial_ramp_uses_the_nonnegative_radius_branch) {
+  Shader ramp = ramp_of(0.0f, 0.0f, 0.0f, 5.0f, 0.0f, 10.0f);
+  // At x=-9, the circle with t=1.8 has centre 9 and radius 18. The other root has negative radius.
+  ramp.spread = ofd::render::Spread::Repeat;
+  CHECK(near(radial_position(ramp, -9.0f, 0.0f), 0.8f, 1e-4f));
+  ramp.spread = ofd::render::Spread::Reflect;
+  CHECK(near(radial_position(ramp, -9.0f, 0.0f), 0.2f, 1e-4f));
+}
+
 TEST(a_pad_radial_ramp_still_holds_its_end_colours) {
   Shader ramp = ramp_of(0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 10.0f);
   // Inside the start circle the first stop holds; past the end circle the last one does.

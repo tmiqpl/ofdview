@@ -18,6 +18,7 @@
 #include <system_error>
 #include <vector>
 
+#include "dwrite_baseline.hpp"
 #include "ofd_fixture.hpp"
 #include "ofdview/ofdview.h"
 #include "ofdview/ofdview.hpp"
@@ -499,6 +500,44 @@ TEST(cpp_wrapper_exception_on_bad_path) {
   // A failed open leaves the view usable and empty, with the reason readable.
   CHECK_EQ(view.page_count(), 0);
   CHECK(std::strlen(view.last_error()) > 0);
+}
+
+TEST_REQUIRES_BACKEND(Direct2D, export_win7_direct2d_writes_png_with_the_base_factory) {
+  const ofd::test::BaseDirectWrite base_only;
+  MessageWindow host;
+  REQUIRE(host.get() != nullptr);
+  ofd_view_options options{};
+  options.struct_size = sizeof options;
+  options.backend = OFD_BACKEND_DIRECT2D;
+  ofd::View view(host.get(), &options);
+  REQUIRE(view.backend() == OFD_BACKEND_DIRECT2D);
+
+  const TemporaryPackage package(ofd::test::make_minimal_ofd(1, 100.0f, 100.0f));
+  view.open(package.path());
+  const TemporaryPng png;
+  view.render_to_png(png.path());
+  const auto density = png.phys();
+  REQUIRE(density.has_value());
+  CHECK((*density)[0] > 0);
+  CHECK_EQ((*density)[0], (*density)[1]);
+  CHECK_EQ((*density)[2], 1u);
+}
+
+TEST(export_gdiplus_png_carries_the_density_without_wic) {
+  const TemporaryPng png;
+  std::vector<std::uint8_t> pixels(16, 255);
+  ofd_bitmap bitmap{};
+  bitmap.width = 2;
+  bitmap.height = 2;
+  bitmap.stride = 8;
+  bitmap.dpi = 150;
+  bitmap.pixels = pixels.data();
+  ofd::detail::write_png_gdiplus(png.path(), bitmap);
+  const auto density = png.phys();
+  REQUIRE(density.has_value());
+  CHECK((*density)[0] == 5905u || (*density)[0] == 5906u);
+  CHECK_EQ((*density)[0], (*density)[1]);
+  CHECK_EQ((*density)[2], 1u);
 }
 
 TEST(export_png_carries_the_density_as_phys) {

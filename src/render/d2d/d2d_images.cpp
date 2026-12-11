@@ -145,10 +145,11 @@ const Image* D2dImages::masked(const Image& base, const Image& mask) {
   UINT available = 0;
   if (FAILED(pixels->Lock(&whole, WICBitmapLockWrite, write.GetAddressOf())) ||
       FAILED(write->GetStride(&stride)) || FAILED(write->GetDataPointer(&available, &data)) ||
-      data == nullptr || stride < width * 4u) {
+      data == nullptr || stride < width * 4u ||
+      static_cast<std::uint64_t>(stride) * (height - 1u) + width * 4u > available) {
     return nullptr;
   }
-  if (FAILED(picture->pixels()->CopyPixels(&whole, stride, stride * height, data))) {
+  if (FAILED(picture->pixels()->CopyPixels(&whole, stride, available, data))) {
     return nullptr;
   }
 
@@ -257,7 +258,7 @@ ComPtr<IWICBitmap> D2dImages::decode_pixels(std::span<const std::byte> encoded,
 
   UINT width = 0;
   UINT height = 0;
-  if (FAILED(converter->GetSize(&width, &height)) || width == 0 || height == 0) {
+  if (FAILED(converter->GetSize(&width, &height)) || !image_dimensions_supported(width, height)) {
     return pixels;
   }
 
@@ -282,10 +283,11 @@ ComPtr<IWICBitmap> D2dImages::decode_pixels(std::span<const std::byte> encoded,
     return ComPtr<IWICBitmap>{};
   }
   const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
-  if (data == nullptr || stride < row_bytes) {
+  if (data == nullptr || stride < row_bytes ||
+      static_cast<std::uint64_t>(stride) * (height - 1u) + row_bytes > available) {
     return ComPtr<IWICBitmap>{};
   }
-  if (FAILED(converter->CopyPixels(&whole, stride, stride * height, data))) {
+  if (FAILED(converter->CopyPixels(&whole, stride, available, data))) {
     return ComPtr<IWICBitmap>{};
   }
 

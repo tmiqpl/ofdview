@@ -78,10 +78,20 @@ float radial_position(const Shader& ramp, float x, float y) noexcept {
   // Two roots: the point lies on two circles of the cone, one on the part of the ramp it is over and
   // one on the branch that runs backwards past the start. The root nearest the ramp is the answer,
   // which is the one inside it when there is one, and the end the point lies beyond when not.
+  // Squaring the circle equation also admits roots on a negative-radius branch, which
+  // cannot describe the circle through this pixel. Do not let that branch win merely because
+  // it is closer to the nominal ramp (in particular before folding a repeated/reflecting ramp).
+  const bool first_valid = r0 + first * dr >= 0.0;
+  const bool second_valid = r0 + second * dr >= 0.0;
+  if (!first_valid && !second_valid) {
+    return 0.0f;
+  }
+  if (first_valid != second_valid) {
+    return fold_spread(first_valid ? first : second, ramp.spread);
+  }
   const auto distance_outside = [](double t) { return t < 0.0 ? -t : (t > 1.0 ? t - 1.0 : 0.0); };
-  const double t =
-      distance_outside(first) <= distance_outside(second) ? first : second;
-  return fold_spread(t, ramp.spread);
+  return fold_spread(distance_outside(first) <= distance_outside(second) ? first : second,
+                     ramp.spread);
 }
 
 bool needs_software_ramp(const Shader& ramp) noexcept {
@@ -124,13 +134,25 @@ bool rasterise_ramp(const Shader& ramp, const RampBounds& bounds, float scale, i
   const int rows = std::clamp(static_cast<int>(std::ceil(bounds.height * usable)), 1, kMaxSideRamp);
   pixels.resize(static_cast<std::size_t>(columns) * static_cast<std::size_t>(rows));
   // The ramp's geometry is page DIP, so a sample is already in the space the shader is written in.
+  const double axis_x = static_cast<double>(ramp.x1) - ramp.x0;
+  const double axis_y = static_cast<double>(ramp.y1) - ramp.y0;
+  const double axis_squared = axis_x * axis_x + axis_y * axis_y;
   for (int row = 0; row < rows; ++row) {
     for (int column = 0; column < columns; ++column) {
       const float sample_x = bounds.x + (static_cast<float>(column) + 0.5f) / usable;
       const float sample_y = bounds.y + (static_cast<float>(row) + 0.5f) / usable;
+      float position = 0.0f;
+      if (ramp.kind == Shader::Kind::Axial) {
+        if (axis_squared > 0.0 && std::isfinite(axis_squared)) {
+          position = fold_spread(((static_cast<double>(sample_x) - ramp.x0) * axis_x +
+                                  (static_cast<double>(sample_y) - ramp.y0) * axis_y) / axis_squared,
+                                 ramp.spread);
+        }
+      } else {
+        position = radial_position(ramp, sample_x, sample_y);
+      }
       pixels[static_cast<std::size_t>(row) * static_cast<std::size_t>(columns) +
-             static_cast<std::size_t>(column)] =
-          ramp_colour(ramp, radial_position(ramp, sample_x, sample_y));
+             static_cast<std::size_t>(column)] = ramp_colour(ramp, position);
     }
   }
   width = columns;

@@ -177,6 +177,20 @@ TEST(gdiplus_image_decodes_png_from_memory) {
   CHECK_EQ(images.used_bytes(), 4u * 4u * kBytesPerPixel + 8u * 8u * kBytesPerPixel);
 }
 
+TEST(gdiplus_image_keeps_independent_pixels_after_decode) {
+  ensure_gdiplus_started();
+  GdiPlusImages images;
+  const Image* const image = images.decode("owned", encode_png_red_4x4(), DecodeOptions{});
+  const auto* const stored = dynamic_cast<const ofd::render::GdiPlusImage*>(image);
+  REQUIRE(stored != nullptr);
+  // The decoder's temporary stream has gone; the cache owns a separately allocated raster.
+  auto* const raster = dynamic_cast<Gdiplus::Bitmap*>(stored->image());
+  REQUIRE(raster != nullptr);
+  Gdiplus::Color pixel;
+  REQUIRE(raster->GetPixel(1, 1, &pixel) == Gdiplus::Ok);
+  CHECK_EQ(pixel.GetValue(), 0xFFFF0000u);
+}
+
 TEST(gdiplus_image_draws_into_the_boundary) {
   // The 8 x 8 picture stretched over the 40 x 20 DIP boundary at (10, 10): each quadrant lands in
   // one corner of the rectangle. The sides are deliberately different, because swapping the two

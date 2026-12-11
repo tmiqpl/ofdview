@@ -68,7 +68,8 @@ void fill_seal_lists(SealSet& seals) {
       // Two artworks are two pictures, so each needs a cache entry of its own; the stamps of one
       // artwork share the entry this list makes.
       request.resource_id = "seal " + std::to_string(index);
-      request.bytes = *seal.image;
+      request.cache_key = std::string(1, '\0') + request.resource_id;
+      request.bytes = EncodedBytes(seal.image);
       request.white_is_transparent = true;
       picture.images.push_back(std::move(request));
       ImageItem item;
@@ -82,25 +83,27 @@ void fill_seal_lists(SealSet& seals) {
     try {
       Package stamp = Package::open_bytes(*seal.package);
       if (stamp.pages().empty()) {
+        keep(DisplayList{});
         continue;
       }
       const ResourceSet stamp_resources = load_resources(stamp);
-      const schema::Page stamp_content = schema::parse_page(stamp.page_content_xml(0));
-      Package* const source = &stamp;
-      LayoutInput seal_input;
-      seal_input.content = &stamp_content;
-      seal_input.page = &stamp.pages()[0];
-      seal_input.res = &stamp_resources;
-      seal_input.fetch_entry = [source](std::string_view entry) {
-        return source->read_entry_cached(entry);
-      };
-      DisplayList list = layout_page(seal_input);
+      // Use the shared page path so local resources and templates in the artwork resolve too.
+      DisplayList list = lay_out_page(stamp, stamp_resources, SealSet{}, 0, nullptr);
+      // Resource IDs are local to each embedded package. A scope marker that cannot occur in
+      // an XML ID keeps both renderers' document-wide caches from mixing the body and seals.
+      const std::string scope = std::string(1, '\0') + "seal " + std::to_string(index) + ':';
+      for (ImageRequest& request : list.images) {
+        request.cache_key = scope + (request.cache_key.empty() ? request.resource_id : request.cache_key);
+        request.resource_id = scope + request.resource_id;
+      }
       // The package must outlive the layout's node references, so it moves in only after the
       // list has been built from it.
       seals.packages[index] = std::move(stamp);
       keep(std::move(list));
-    } catch (...) {
-      seals.lists[index] = std::make_shared<const DisplayList>();
+    } catch (const PackageError&) {
+      keep(DisplayList{});
+    } catch (const schema::SchemaError&) {
+      keep(DisplayList{});
     }
   }
 }
@@ -183,6 +186,13 @@ void append_seals(DisplayList& list, const Package& package, const SealSet& seal
     if (seal.page_id != page_id || seal_list.items.empty()) {
       continue;
     }
+    // Though the artwork's resource bytes are shared, its placed drawing operations are not.
+    constexpr std::size_t kPlacedItemBudget = 1000000;
+    if (list.items.size() >= kPlacedItemBudget ||
+        seal_list.items.size() > kPlacedItemBudget - list.items.size()) {
+      list.resource_limit_reached = true;
+      break;
+    }
     if (!(seal_list.width_dip > 0.0f) || !(seal_list.height_dip > 0.0f)) {
       continue;
     }
@@ -247,6 +257,12 @@ DisplayList lay_out_page(const Package& package, const ResourceSet& resources,
   // ship costs that template and nothing else. The parsed pages live in a deque for the duration
   // of the layout: the input points at them, and a vector would move them out from under it.
   std::deque<schema::Page> template_pages;
+  std::deque<ResourceSet> template_resources;
+  std::optional<ResourceSet> page_resources;
+  if (!content.page_res.empty()) {
+    page_resources = load_page_resources(package, resources, pages[page0].base_loc,
+                                         content.page_res, &diagnostics);
+  }
   std::vector<TemplatePage> templates;
   for (const schema::PageTemplateRef& reference : content.templates) {
     pugi::xml_node template_root;
@@ -259,25 +275,45 @@ DisplayList lay_out_page(const Package& package, const ResourceSet& resources,
       continue;
     }
     template_pages.push_back(schema::parse_page(template_root, &diagnostics));
-    templates.push_back(TemplatePage{&template_pages.back(), paint_order_of(reference.z_order)});
+    const ResourceSet* resolved = &resources;
+    if (!template_pages.back().page_res.empty()) {
+      template_resources.push_back(load_page_resources(
+          package, resources, package.template_page_entry(reference.template_id),
+          template_pages.back().page_res, &diagnostics));
+      resolved = &template_resources.back();
+    }
+    templates.push_back(TemplatePage{&template_pages.back(), paint_order_of(reference.z_order), resolved});
   }
 
   const Package* const document = &package;
+  // Layout retains the encoded images/fonts; apply a combined per-page budget before inflating
+  // them, independently of the package's cache and the decoder's pixel budget.
+  std::size_t resources_remaining = 128u * 1024u * 1024u;
+  bool resources_limited = false;
   LayoutInput input;
   input.content = &content;
   input.templates = std::move(templates);
   input.page = &pages[page0];
-  input.res = &resources;
-  input.fetch_entry = [document](std::string_view entry) {
-    // Through the package's cache: a page is laid out again every time it comes back on show,
-    // and its images and fonts must not be inflated out of the archive again for it.
-    return document->read_entry_cached(entry);
+  input.res = page_resources ? &*page_resources : &resources;
+  input.fetch_entry = [document, &resources_remaining, &resources_limited](std::string_view entry) {
+    if (const auto size = document->entry_size(entry); size && *size > resources_remaining) {
+      resources_limited = true;
+      return std::vector<std::byte>{};
+    }
+    auto bytes = document->read_entry_cached(entry);
+    resources_remaining -= bytes.size();
+    return bytes;
   };
 
   DisplayList laid_out = layout_page(input);
+  laid_out.resource_limit_reached = laid_out.resource_limit_reached || resources_limited;
   append_seals(laid_out, package, seals, index0);
   if (report != nullptr) {
     *report = diagnostic_report(index0, diagnostics);
+    if (laid_out.resource_limit_reached) {
+      if (!report->empty()) *report += ' ';
+      *report += "page " + std::to_string(index0 + 1) + ": content exceeded a rendering resource limit";
+    }
   }
   return laid_out;
 }
@@ -288,6 +324,17 @@ std::string font_fallback_report(int index0, int degraded) {
   }
   return "page " + std::to_string(index0 + 1) + ": " + std::to_string(degraded) +
          " text run(s) fell back to a system font";
+}
+
+void merge_font_fallback_report(std::string& report, int index0, int layout_count, int backend_count) {
+  if (backend_count <= layout_count) return;
+  const std::string previous = font_fallback_report(index0, layout_count);
+  if (!previous.empty() && report.ends_with(previous)) {
+    report.resize(report.size() - previous.size());
+    if (!report.empty() && report.back() == ' ') report.pop_back();
+  }
+  if (!report.empty()) report += ' ';
+  report += font_fallback_report(index0, backend_count);
 }
 
 }  // namespace ofd
