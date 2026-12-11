@@ -1,4 +1,4 @@
-#include "doc/outline.hpp"
+#include "doc/outline_index.hpp"
 
 #include <cstddef>
 #include <deque>

@@ -1,4 +1,4 @@
-#include "ofd/signature.hpp"
+#include "ofd/seal_artwork.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "ofd/package.hpp"
-#include "ofd/path.hpp"
+#include "ofd/package_paths.hpp"
 #include "ofd/schema/signature.hpp"
 #include "ofd/xml.hpp"
 #include "ofd/zip.hpp"
@@ -19,8 +19,8 @@
 namespace ofd {
 namespace {
 
-using detail::package_path;
-using detail::parent_dir;
+using detail::package_entry_directory;
+using detail::resolve_package_entry;
 
 // Archive entry names arrive from XML as absolute-looking paths ("/Doc_0/Signs/...").
 std::string_view without_leading_slashes(std::string_view name) {
@@ -277,8 +277,8 @@ std::vector<std::byte> embedded_image(std::span<const std::byte> blob, int* widt
 }
 
 // One signature document: the stamps it declares, each carrying the seal it found.
-void append_signature(const Package& package, std::string_view entry, std::vector<SealStamp>& out,
-                      std::size_t& artwork_budget) {
+void append_signature_stamps(const Package& package, std::string_view entry,
+                             std::vector<SealStamp>& out, std::size_t& artwork_budget) {
   // The cap is the document's, so this signature's stamps are allowed whatever room the earlier
   // ones left.
   if (out.size() >= kMaxSealStamps) {
@@ -322,13 +322,13 @@ void append_signature(const Package& package, std::string_view entry, std::vecto
   int image_width = 0;
   int image_height = 0;
   std::vector<std::string> sources;
-  const std::string signature_dir = parent_dir(entry);
+  const std::string signature_dir = package_entry_directory(entry);
   if (!signature_model.signed_value.empty()) {
-    sources.push_back(package_path(signature_dir, signature_model.signed_value));
+    sources.push_back(resolve_package_entry(signature_dir, signature_model.signed_value));
   }
   if (signature_model.signed_info.seal_base_loc) {
     const std::string seal_entry =
-        package_path(signature_dir, *signature_model.signed_info.seal_base_loc);
+        resolve_package_entry(signature_dir, *signature_model.signed_info.seal_base_loc);
     if (seal_entry != (sources.empty() ? std::string() : sources.front())) {
       sources.push_back(seal_entry);
     }
@@ -390,7 +390,7 @@ void append_signature(const Package& package, std::string_view entry, std::vecto
 
 }  // namespace
 
-std::vector<SealStamp> read_seals(const Package& package) {
+std::vector<SealStamp> extract_seal_stamps(const Package& package) {
   std::vector<SealStamp> stamps;
   std::size_t artwork_budget = kMaxSealArtworkBytes;
   const std::string signatures_entry(without_leading_slashes(package.signatures_entry()));
@@ -420,14 +420,14 @@ std::vector<SealStamp> read_seals(const Package& package) {
   // `Signature@BaseLoc` is relative to the Signatures.xml that declares it, which may itself
   // sit in a subdirectory ("Doc_0/Signs/Signatures.xml" naming "Sign_0/Signature.xml"); an
   // absolute spelling is resolved from the package root, as everywhere else.
-  const std::string signatures_dir = parent_dir(signatures_entry);
+  const std::string signatures_dir = package_entry_directory(signatures_entry);
   for (const schema::SignatureEntry& signature : signatures_model.signatures) {
     if (stamps.size() >= kMaxSealStamps) break;
     if (signature.base_loc.empty()) {
       continue;
     }
-    append_signature(package, package_path(signatures_dir, signature.base_loc), stamps,
-                     artwork_budget);
+    append_signature_stamps(package, resolve_package_entry(signatures_dir, signature.base_loc),
+                            stamps, artwork_budget);
   }
   return stamps;
 }

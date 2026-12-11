@@ -11,7 +11,7 @@
 ; a caller built against the headers links against.
 ;
 ; An entry the library cannot satisfy is a link error, not a silent omission, so this file has to
-; keep step with the headers. tests/test_exports.cpp fails the build's tests when it does not: a
+; keep step with the headers. tests/test_dll_exports.cpp fails the build's tests when it does not: a
 ; function a header declares and this list lost is a symbol a host cannot link.
 
 EXPORTS

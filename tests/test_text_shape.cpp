@@ -148,7 +148,7 @@ TEST(explicit_glyph_ids_address_the_named_file_and_are_not_remapped) {
   FakeTypeface subset("Subset");
   RecordingFontLibrary fonts;
   fonts.readable_files.push_back({std::string("Subset"), &subset});
-  REQUIRE(fonts.from_memory(bytes_of(), "Subset", 0) == &subset);
+  REQUIRE(fonts.register_embedded_font(bytes_of(), "Subset", 0) == &subset);
 
   GlyphRunItem run = run_of("Subset", "ab");
   run.embedded_font = 0;

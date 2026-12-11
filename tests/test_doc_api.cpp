@@ -26,7 +26,7 @@
 #include "ofd_fixture.hpp"
 #include "temp_file.hpp"
 #include "test_framework.hpp"
-#include "view/view_internal.hpp"
+#include "view/view_core.hpp"
 #include "window_host.hpp"
 #include <objbase.h>
 
@@ -123,7 +123,7 @@ ofd::render::Backend& test_backend() {
   static std::unique_ptr<ofd::render::Backend> backend = [] {
     const ofd::render::BackendChoice choice = ofd::render::choose_backend(OFD_BACKEND_AUTO);
     std::string error;
-    return ofd::render::create(choice.kind, choice.allow_fallback, &error);
+    return ofd::render::create_backend(choice.kind, choice.allow_fallback, &error);
   }();
   return *backend;
 }
@@ -230,13 +230,14 @@ void check_translucent_composite(ofd::render::BackendKind kind) {
   // A document has no rasteriser of its own: the caller brings the one the page is drawn with.
   std::string open_error;
   std::unique_ptr<ofd::render::Backend> backend =
-      ofd::render::create(kind, false, &open_error);
+      ofd::render::create_backend(kind, false, &open_error);
   REQUIRE(backend != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
   OwnedSurface surface = make_surface(100, 50, 0);
   std::string error;
-  REQUIRE(ofd::doc::render_surface(*backend, *document, page, surface.view, 0, 0, 100, 50, 0,
-                                   &error) == ofd::doc::RenderResult::Drawn);
+  REQUIRE(ofd::doc::render_page_to_surface(*backend, *document, page, surface.view,
+                                           0, 0, 100, 50, 0, &error) ==
+          ofd::doc::RenderResult::Drawn);
   // The two black paths form one 40%-opaque group, including where they overlap.
   CHECK_EQ(pixel_of(surface.view, 15, 25), 0xFF999999u);
   CHECK_EQ(pixel_of(surface.view, 45, 25), 0xFF999999u);
@@ -261,7 +262,8 @@ TEST(doc_render_draws_the_ink_and_the_paper_and_nothing_beyond_the_box) {
 
   OwnedSurface owned = make_surface(128, 128, 0);
   std::string error;
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, owned.view, 0, 0, 100, 50, 0, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_page_to_surface(
+      test_backend(), *document, page, owned.view, 0, 0, 100, 50, 0, &error));
   CHECK_EQ(error, std::string());
 
   // 100 x 50 mm at a 100 x 50 pixel box is one pixel per millimetre: the left half is the ink,
@@ -284,7 +286,8 @@ TEST(doc_render_respects_a_padded_stride_and_the_box_origin) {
   // box's left 10 columns.
   OwnedSurface owned = make_surface(64, 64, 16);
   std::string error;
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, owned.view, 10, 7, 20, 10, 0, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_page_to_surface(
+      test_backend(), *document, page, owned.view, 10, 7, 20, 10, 0, &error));
 
   // The box's columns 0-9 are the page's left half -- the ink -- and 10-19 its paper.
   CHECK_EQ(pixel_of(owned.view, 10, 7), kInk);
@@ -321,7 +324,8 @@ TEST(doc_render_clips_a_box_that_runs_off_the_surface) {
   std::string error;
   // A box 100 x 50 pixels at (-20, -10): its top-left corner is off the surface, and what fits is
   // drawn. Source (20, 10) lands on the surface's (0, 0) and is ink; source (65, 40) is paper.
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, owned.view, -20, -10, 100, 50, 0, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_page_to_surface(
+      test_backend(), *document, page, owned.view, -20, -10, 100, 50, 0, &error));
   CHECK_EQ(pixel_of(owned.view, 0, 0), kInk);
   CHECK_EQ(pixel_of(owned.view, 10, 0), kInk);
   // Destination (29, 0) is source (49, 10): still the page's left half, and ink.
@@ -342,7 +346,8 @@ TEST(doc_render_refuses_a_box_with_no_size) {
   OwnedSurface owned = make_surface(16, 16, 0);
   std::string error;
   CHECK(ofd::doc::RenderResult::InvalidArgument ==
-        ofd::doc::render_surface(test_backend(), *document, page, owned.view, 0, 0, 0, 10, 0, &error));
+        ofd::doc::render_page_to_surface(test_backend(), *document, page, owned.view,
+                                         0, 0, 0, 10, 0, &error));
   CHECK_EQ(error, std::string("the box has no area"));
   CHECK_EQ(pixel_of(owned.view, 0, 0), kSentinel);
 }
@@ -358,19 +363,22 @@ TEST(doc_render_rotates_clockwise_by_a_quarter) {
 
   OwnedSurface owned = make_surface(64, 128, 0);
   std::string error;
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, owned.view, 0, 0, 50, 100, 90, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_page_to_surface(
+      test_backend(), *document, page, owned.view, 0, 0, 50, 100, 90, &error));
   CHECK_EQ(pixel_of(owned.view, 25, 10), kInk);
   CHECK_EQ(pixel_of(owned.view, 25, 90), kPaper);
   CHECK_EQ(pixel_of(owned.view, 55, 50), kSentinel);
 
   // A half turn puts the ink on the right and a three-quarter turn on the bottom.
   OwnedSurface half = make_surface(128, 64, 0);
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, half.view, 0, 0, 100, 50, 180, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_page_to_surface(
+      test_backend(), *document, page, half.view, 0, 0, 100, 50, 180, &error));
   CHECK_EQ(pixel_of(half.view, 25, 25), kPaper);
   CHECK_EQ(pixel_of(half.view, 75, 25), kInk);
 
   OwnedSurface three_quarters = make_surface(64, 128, 0);
-  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_surface(test_backend(), *document, page, three_quarters.view, 0, 0, 50, 100, 270, &error));
+  REQUIRE(ofd::doc::RenderResult::Drawn == ofd::doc::render_page_to_surface(
+      test_backend(), *document, page, three_quarters.view, 0, 0, 50, 100, 270, &error));
   CHECK_EQ(pixel_of(three_quarters.view, 25, 10), kPaper);
   CHECK_EQ(pixel_of(three_quarters.view, 25, 90), kInk);
 }
@@ -385,7 +393,8 @@ TEST(doc_render_refuses_a_rotation_that_is_not_a_quarter) {
   OwnedSurface owned = make_surface(32, 32, 0);
   std::string error;
   CHECK(ofd::doc::RenderResult::InvalidArgument ==
-        ofd::doc::render_surface(test_backend(), *document, page, owned.view, 0, 0, 32, 32, 45, &error));
+        ofd::doc::render_page_to_surface(test_backend(), *document, page, owned.view,
+                                         0, 0, 32, 32, 45, &error));
   CHECK_EQ(error, std::string("rotate must be 0, 90, 180 or 270"));
   CHECK_EQ(pixel_of(owned.view, 0, 0), kSentinel);
 }
@@ -416,21 +425,21 @@ TEST(doc_render_matches_the_control_export) {
                                                  : ofd::render::BackendKind::Direct2D;
   std::string backend_error;
   std::unique_ptr<ofd::render::Backend> backend =
-      ofd::render::create(same_kind, false, &backend_error);
+      ofd::render::create_backend(same_kind, false, &backend_error);
   REQUIRE(backend != nullptr);
   CHECK(backend->kind() == same_kind);
   std::unique_ptr<ofd::doc::DocCore> document =
       ofd::doc::DocCore::open_path(file.path_object().wstring());
   REQUIRE(document != nullptr);
   ofd::doc::PageCore page{document.get(), 0};
-  page.list = document->page_snapshot(0, &page.report);
+  page.list = document->retain_page_display_list(0, &page.report);
   OwnedSurface owned =
       make_surface(static_cast<int>(exported.width), static_cast<int>(exported.height), 0);
   std::string error;
   REQUIRE(ofd::doc::RenderResult::Drawn ==
-          ofd::doc::render_surface(*backend, *document, page, owned.view, 0, 0,
-                                   static_cast<int>(exported.width),
-                                   static_cast<int>(exported.height), 0, &error));
+          ofd::doc::render_page_to_surface(*backend, *document, page, owned.view, 0, 0,
+                                           static_cast<int>(exported.width),
+                                           static_cast<int>(exported.height), 0, &error));
 
   // The same size, and the same picture: the two faces are one page path and one backend. Their
   // scales are computed independently, though -- the control fits the page into the bitmap it
@@ -865,7 +874,7 @@ TEST(doc_page_handle_holds_its_own_layout) {
   std::vector<ofd::doc::PageCore> pages;
   for (int index = 0; index < 4; ++index) {
     ofd::doc::PageCore page{document.get(), index};
-    page.list = document->page_snapshot(index, &page.report);
+    page.list = document->retain_page_display_list(index, &page.report);
     pages.push_back(std::move(page));
   }
   CHECK_EQ(document->layout_count(), 4);
@@ -875,7 +884,8 @@ TEST(doc_page_handle_holds_its_own_layout) {
   for (const ofd::doc::PageCore& page : pages) {
     for (int render = 0; render < 3; ++render) {
       REQUIRE(ofd::doc::RenderResult::Drawn ==
-              ofd::doc::render_surface(test_backend(), *document, page, owned.view, 0, 0, 100, 50, 0, &error));
+              ofd::doc::render_page_to_surface(test_backend(), *document, page, owned.view,
+                                               0, 0, 100, 50, 0, &error));
     }
   }
   // Twelve renders later, still four layouts: the document's cache is not what a handle draws from.
@@ -1026,7 +1036,7 @@ TEST(doc_model_resolves_a_page_local_palette) {
   writer.add("Doc/Pages/Content.xml", "<ofd:Page" + ns + "><ofd:PageRes>Res.xml</ofd:PageRes><ofd:Content><ofd:Layer ID=\"2\"><ofd:PathObject ID=\"3\" Boundary=\"0 0 10 10\" Fill=\"true\" Stroke=\"false\"><ofd:FillColor ColorSpace=\"5\" Index=\"1\"/><ofd:AbbreviatedData>M 0 0 L 10 0 L 10 10 Z</ofd:AbbreviatedData></ofd:PathObject></ofd:Layer></ofd:Content></ofd:Page>");
   writer.add("Doc/Pages/Res.xml", ofd::test::ofd_res_xml("<ofd:ColorSpaces><ofd:ColorSpace ID=\"5\" Type=\"RGB\"><ofd:Palette><ofd:CV>0 0 0</ofd:CV><ofd:CV>255 0 0</ofd:CV></ofd:Palette></ofd:ColorSpace></ofd:ColorSpaces>"));
   const auto document = ofd::doc::DocCore::open_memory(writer.finish());
-  const auto& list = document->page_list(0);
+  const auto& list = document->borrow_page_display_list(0);
   bool found = false;
   for (const auto& item : list.items) {
     if (const auto* path = std::get_if<ofd::PathItem>(&item)) {
@@ -1053,9 +1063,9 @@ TEST(doc_model_keeps_measured_geometry_after_layout_eviction) {
 
 TEST(doc_model_snapshot_stays_alive_when_cache_evicts_it) {
   auto document = ofd::doc::DocCore::open_memory(page_ofd("0 0 210 297", "0 0 100 200", kLeftHalfPage));
-  const auto first = document->page_snapshot(0);
+  const auto first = document->retain_page_display_list(0);
   REQUIRE(first != nullptr);
-  CHECK(first == document->page_snapshot(0));
+  CHECK(first == document->retain_page_display_list(0));
   document->drop_cached_layouts();
   CHECK(!document->holds_layout(0));
   CHECK(!first->items.empty());
@@ -1071,7 +1081,7 @@ TEST(doc_model_lays_pages_out_without_a_rasteriser) {
       ofd::doc::DocCore::open_memory(ofd::test::copy_bytes(bytes));
   REQUIRE(document != nullptr);
   REQUIRE(document->page_count() == 1);
-  const ofd::DisplayList& list = document->page_list(0);
+  const ofd::DisplayList& list = document->borrow_page_display_list(0);
   CHECK(list.width_dip > 0.0f);
   CHECK(list.height_dip > 0.0f);
   CHECK(!list.items.empty());
@@ -1113,7 +1123,7 @@ TEST(doc_page_box_is_declared_until_the_page_is_laid_out) {
 
   // The page's own box beats the declared one once the content has been measured: it is the box
   // the paint fills.
-  document->page_list(0);
+  document->borrow_page_display_list(0);
   document->page_box_dip(0, &width_dip, &height_dip);
   CHECK(std::fabs(width_dip - ofd::mm_to_dip(100.0f)) < 0.01f);
   CHECK(std::fabs(height_dip - ofd::mm_to_dip(50.0f)) < 0.01f);
@@ -1129,9 +1139,9 @@ TEST(doc_page_list_says_when_it_laid_the_page_out) {
   REQUIRE(document != nullptr);
 
   bool laid_out_now = false;
-  document->page_list(0, nullptr, &laid_out_now);
+  document->borrow_page_display_list(0, nullptr, &laid_out_now);
   CHECK(laid_out_now);
-  document->page_list(0, nullptr, &laid_out_now);
+  document->borrow_page_display_list(0, nullptr, &laid_out_now);
   CHECK(!laid_out_now);
   CHECK(document->holds_layout(0));
 
@@ -1139,6 +1149,6 @@ TEST(doc_page_list_says_when_it_laid_the_page_out) {
   // instead of the cache they used to own.
   document->drop_cached_layouts();
   CHECK(!document->holds_layout(0));
-  document->page_list(0, nullptr, &laid_out_now);
+  document->borrow_page_display_list(0, nullptr, &laid_out_now);
   CHECK(laid_out_now);
 }

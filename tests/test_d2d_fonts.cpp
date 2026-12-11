@@ -97,7 +97,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_keeps_both_characters_advance_on_a_lig
     SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
-  REQUIRE(fonts.from_memory(font, "Ligature Sans", 0) != nullptr);
+  REQUIRE(fonts.register_embedded_font(font, "Ligature Sans", 0) != nullptr);
 
   GlyphRunItem probe = letter_run("Ligature Sans");
   probe.embedded_font = 0;
@@ -127,7 +127,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_draws_one_character_as_its_two_glyphs)
     SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
-  REQUIRE(fonts.from_memory(font, "Mark Sans", 0) != nullptr);
+  REQUIRE(fonts.register_embedded_font(font, "Mark Sans", 0) != nullptr);
 
   GlyphRunItem probe = letter_run("Mark Sans");
   probe.embedded_font = 0;
@@ -159,7 +159,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_slants_a_family_that_has_no_italic_fac
     SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
-  REQUIRE(fonts.from_memory(font, "Upright Only", 0) != nullptr);
+  REQUIRE(fonts.register_embedded_font(font, "Upright Only", 0) != nullptr);
 
   const Typeface* const upright = fonts.match(request_of("Upright Only", false));
   REQUIRE(upright != nullptr);
@@ -229,13 +229,13 @@ TEST_REQUIRES_BACKEND(Direct2D, a_rebound_embedded_position_answers_the_new_file
   // position, where only page 2's file holds page 2's glyphs.
   D2dFontLibrary fonts;
   const Typeface* const first =
-      fonts.from_memory(ofd::test::make_minimal_ttf_without_cmap(), "Rebound Sans", 0);
+      fonts.register_embedded_font(ofd::test::make_minimal_ttf_without_cmap(), "Rebound Sans", 0);
   REQUIRE(first != nullptr);
   // The family is the file's own, not the document's name for it.
   CHECK_EQ(first->family(), std::string("Test Sans"));
 
   const Typeface* const second =
-      fonts.from_memory(ofd::test::make_minimal_ttf_without_name(), "Rebound Sans", 0);
+      fonts.register_embedded_font(ofd::test::make_minimal_ttf_without_name(), "Rebound Sans", 0);
   REQUIRE(second != nullptr);
   CHECK(second != first);
   // The second file carries no `name`, so the name the document registered it under is the family
@@ -252,9 +252,9 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_distinguishes_same_size_embedded_fonts) {
   REQUIRE(first_file.size() == second_file.size());
   REQUIRE(first_file != second_file);
   D2dFontLibrary fonts;
-  const auto* first = fonts.from_memory(first_file, "Subset", 0);
+  const auto* first = fonts.register_embedded_font(first_file, "Subset", 0);
   REQUIRE(first != nullptr);
-  const auto* second = fonts.from_memory(second_file, "Subset", 1);
+  const auto* second = fonts.register_embedded_font(second_file, "Subset", 1);
   REQUIRE(second != nullptr);
   CHECK(first != second);
   CHECK_EQ(first->family(), std::string("Alpha Sans"));
@@ -278,7 +278,7 @@ TEST_REQUIRES_BACKEND(Direct2D, a_same_named_file_registered_later_takes_over) {
     SKIP("Segoe UI is not installed");
   }
 
-  REQUIRE(fonts.from_memory(font, "Arial", 0) != nullptr);
+  REQUIRE(fonts.register_embedded_font(font, "Arial", 0) != nullptr);
   const Typeface* const embedded = fonts.match(request_of("Arial"));
   REQUIRE(embedded != nullptr);
   CHECK(embedded != installed);
@@ -314,10 +314,10 @@ TEST_REQUIRES_BACKEND(Direct2D, a_face_does_not_outlive_the_registration_it_came
     SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary embedded;
-  const Typeface* const before = embedded.from_memory(font, "Reset Sans", 0);
+  const Typeface* const before = embedded.register_embedded_font(font, "Reset Sans", 0);
   REQUIRE(before != nullptr);
   embedded.reset();
-  const Typeface* const after = embedded.from_memory(font, "Reset Sans", 0);
+  const Typeface* const after = embedded.register_embedded_font(font, "Reset Sans", 0);
   REQUIRE(after != nullptr);
   CHECK_EQ(after->family(), std::string("Segoe UI"));
   CHECK(after->has_glyph('A'));
@@ -331,7 +331,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_reset_answers_nothing_stale) {
     SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
-  const Typeface* const before = fonts.from_memory(font, "Reset Only Family", 0);
+  const Typeface* const before = fonts.register_embedded_font(font, "Reset Only Family", 0);
   REQUIRE(before != nullptr);
   CHECK(embedded_at(fonts, 0) == before);
 
@@ -339,7 +339,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_reset_answers_nothing_stale) {
   CHECK(embedded_at(fonts, 0) == nullptr);
   CHECK(fonts.match(request_of("Reset Only Family")) == nullptr);
 
-  const Typeface* const after = fonts.from_memory(font, "Reset Only Family", 0);
+  const Typeface* const after = fonts.register_embedded_font(font, "Reset Only Family", 0);
   REQUIRE(after != nullptr);
   CHECK_EQ(after->family(), std::string("Segoe UI"));
   CHECK(embedded_at(fonts, 0) == after);
@@ -375,13 +375,13 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_win7_preserves_the_exact_embedded_subs
   D2dFontLibrary fonts;
   const auto installed = ofd::test::read_installed_font(L"segoeui.ttf");
   REQUIRE(!installed.empty());  // In-box on Windows 7 and later.
-  REQUIRE(fonts.from_memory(installed, "Document Sans", 0) != nullptr);
+  REQUIRE(fonts.register_embedded_font(installed, "Document Sans", 0) != nullptr);
   const auto* named = fonts.match(request_of("Document Sans"));
   REQUIRE(named != nullptr);
   CHECK(draws_something(*named));
 
   const auto subset = ofd::test::make_minimal_ttf_without_name();
-  REQUIRE(fonts.from_memory(subset, "Document Sans", 1) != nullptr);
+  REQUIRE(fonts.register_embedded_font(subset, "Document Sans", 1) != nullptr);
   GlyphRunItem run = letter_run("Document Sans");
   run.embedded_font = 1;
   run.glyph_ids = {0};
@@ -395,7 +395,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_win7_preserves_the_exact_embedded_subs
   CHECK_EQ(shaped.degraded, 0);
   fonts.reset();
   CHECK(embedded_at(fonts, 1) == nullptr);
-  REQUIRE(fonts.from_memory(installed, "Document Sans", 1) != nullptr);
+  REQUIRE(fonts.register_embedded_font(installed, "Document Sans", 1) != nullptr);
   CHECK(draws_something(*embedded_at(fonts, 1)));
 }
 
@@ -433,13 +433,13 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_loads_embedded_ttf_from_memory) {
   }
 
   D2dFontLibrary fonts;
-  const Typeface* const face = fonts.from_memory(font, "Embedded Sans", 0);
+  const Typeface* const face = fonts.register_embedded_font(font, "Embedded Sans", 0);
   REQUIRE(face != nullptr);
   // The file the display list lists at this position is this face, and offering it again -- as a
   // page does on every frame -- finds the face the library already holds rather than parsing it
   // twice.
   CHECK(embedded_at(fonts, 0) == face);
-  CHECK(fonts.from_memory(font, "Embedded Sans", 0) == face);
+  CHECK(fonts.register_embedded_font(font, "Embedded Sans", 0) == face);
 
   // The name reported is the one the font itself carries, which is what the collection -- not the
   // document's request -- knows it by.
@@ -489,7 +489,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_embedded_without_cmap_answers_only_gly
   // registered at the position the document offers it at, because a run that names its glyph
   // indices can still draw with it.
   const Typeface* const subset =
-      fonts.from_memory(ofd::test::make_minimal_ttf_without_cmap(), "Broken Sans", 0);
+      fonts.register_embedded_font(ofd::test::make_minimal_ttf_without_cmap(), "Broken Sans", 0);
   REQUIRE(subset != nullptr);
   CHECK(embedded_at(fonts, 0) == subset);
   // Without a character map every character maps to .notdef, so a by-name lookup must never answer
@@ -513,8 +513,8 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_draws_a_nameless_subset_by_glyph_index
   // the document wrote are left, and they address the file itself -- which is why the file's own
   // face has to answer them, not a system family that was never named.
   D2dFontLibrary fonts;
-  const Typeface* const face = fonts.from_memory(ofd::test::make_minimal_ttf_without_name(),
-                                                 "Broken Sans", 0);
+  const Typeface* const face = fonts.register_embedded_font(
+      ofd::test::make_minimal_ttf_without_name(), "Broken Sans", 0);
   REQUIRE(face != nullptr);
   CHECK_EQ(face->family(), std::string("Broken Sans"));
   CHECK(embedded_at(fonts, 0) == face);
@@ -544,8 +544,8 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_remembers_a_font_it_refused) {
   // A page offers its fonts again on every draw. A file that cannot be used must answer nothing
   // both times -- never throw, and never be handed out as a face -- and must not stop the files
   // after it from loading.
-  CHECK(fonts.from_memory(broken, "Broken Sans", 0) == nullptr);
-  CHECK(fonts.from_memory(broken, "Broken Sans", 1) == nullptr);
+  CHECK(fonts.register_embedded_font(broken, "Broken Sans", 0) == nullptr);
+  CHECK(fonts.register_embedded_font(broken, "Broken Sans", 1) == nullptr);
   CHECK(embedded_at(fonts, 0) == nullptr);
   CHECK(embedded_at(fonts, 1) == nullptr);
 
@@ -553,7 +553,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_remembers_a_font_it_refused) {
   if (font.empty()) {
     SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
-  CHECK(fonts.from_memory(font, "Sound Sans", 2) != nullptr);
+  CHECK(fonts.register_embedded_font(font, "Sound Sans", 2) != nullptr);
   CHECK(embedded_at(fonts, 2) != nullptr);
 }
 
@@ -566,7 +566,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_missing_glyphs_use_the_fallback_chain)
   }
 
   D2dFontLibrary fonts;
-  REQUIRE(fonts.from_memory(font, "Embedded Sans", 0) != nullptr);
+  REQUIRE(fonts.register_embedded_font(font, "Embedded Sans", 0) != nullptr);
 
   // U+4E2D, which Segoe UI has no glyph for. Whatever the machine installs for it, the run must
   // still map to glyphs, with a face that really has the character, and be counted as degraded.
@@ -675,8 +675,8 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_missing_font_file_keeps_going) {
 
   // The package named a font but shipped nothing, and what it shipped is not a font at all. Neither
   // is allowed to throw: an embedded font that cannot be read is a degraded page, not a failed one.
-  CHECK(fonts.from_memory({}, "Absent Sans", 0) == nullptr);
-  CHECK(fonts.from_memory(ofd::test::as_bytes("this is not a font"), "Garbage Sans", 1) == nullptr);
+  CHECK(fonts.register_embedded_font({}, "Absent Sans", 0) == nullptr);
+  CHECK(fonts.register_embedded_font(ofd::test::as_bytes("this is not a font"), "Garbage Sans", 1) == nullptr);
   // Neither name resolves, and neither is remembered as a face.
   CHECK(fonts.match(request_of("Absent Sans")) == nullptr);
   CHECK(fonts.match(request_of("Garbage Sans")) == nullptr);
@@ -718,7 +718,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_offsets_y_place_named_glyphs) {
     SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
-  REQUIRE(fonts.from_memory(font, "Row Sans", 0) != nullptr);
+  REQUIRE(fonts.register_embedded_font(font, "Row Sans", 0) != nullptr);
 
   GlyphRunItem probe = letter_run("Row Sans");
   probe.embedded_font = 0;
@@ -818,9 +818,9 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_uses_the_file_a_run_names_not_its_twin
   // Index 0 is a subset that lost its `cmap`: it holds glyphs but cannot map a character, so it is
   // registered by position and answerable by nothing else.
   const Typeface* const first =
-      fonts.from_memory(ofd::test::make_minimal_ttf_without_cmap(), "Twin Sans", 0);
+      fonts.register_embedded_font(ofd::test::make_minimal_ttf_without_cmap(), "Twin Sans", 0);
   REQUIRE(first != nullptr);
-  const Typeface* const second = fonts.from_memory(complete, "Twin Sans", 1);
+  const Typeface* const second = fonts.register_embedded_font(complete, "Twin Sans", 1);
   REQUIRE(second != nullptr);
 
   // Index 0 is the subset with no character map: it cannot map the run's characters, so the run
@@ -848,7 +848,7 @@ TEST_REQUIRES_BACKEND(Direct2D, d2d_fonts_draws_the_glyphs_a_run_names) {
     SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   D2dFontLibrary fonts;
-  REQUIRE(fonts.from_memory(font, "Index Sans", 0) != nullptr);
+  REQUIRE(fonts.register_embedded_font(font, "Index Sans", 0) != nullptr);
 
   // What the face answers for the same text by character, so the indices below are real ones and
   // the advances they bring can be compared.

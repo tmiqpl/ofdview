@@ -38,7 +38,7 @@ target_include_directories(ofd_pugixml SYSTEM PUBLIC third_party/pugixml/src)
 # backends directly -- they are the project's own units -- and a DLL exports only the C API, so
 # keeping a static target beside it is what lets them go on doing that. Both are built from these
 # same objects, so what the tests exercise and what the DLL runs cannot drift apart.
-add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.cpp
+add_library(ofdview_objects OBJECT src/ofd/schema/xml_reader.cpp src/ofd/schema/page.cpp
                                     src/ofd/schema/res.cpp src/ofd/schema/document.cpp
                                     src/ofd/schema/ofd.cpp src/ofd/schema/signature.cpp
                                     src/ofd/schema/extended.cpp
@@ -52,8 +52,8 @@ add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.c
                                     src/ofd/display_list.cpp src/ofd/paint_page.cpp
                                     src/ofd/text_shape.cpp
                                     src/ofd/page_layout.cpp
-                                    src/ofd/outline.cpp src/doc/outline.cpp
-                                    src/ofd/signature.cpp src/render/backend.cpp
+                                    src/ofd/outline.cpp src/doc/outline_index.cpp
+                                    src/ofd/seal_artwork.cpp src/render/backend.cpp
                                     src/render/d2d/d2d_factory.cpp
                                     src/render/font_style.cpp src/render/system_module.cpp
                                     src/render/font_name.cpp
@@ -68,7 +68,7 @@ add_library(ofdview_objects OBJECT src/ofd/schema/read.cpp src/ofd/schema/page.c
                                     src/render/gdiplus/gdiplus_images.cpp
                                     src/render/gdiplus/gdiplus_fonts.cpp
                                     src/doc/doc_core.cpp
-                                    src/view/view.cpp src/api/ofdview_api.cpp
+                                    src/view/view_core.cpp src/api/ofd_view_api.cpp
                                     src/api/ofd_doc_api.cpp)
 target_include_directories(ofdview_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
                                 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -134,7 +134,7 @@ endforeach()
 # on x86 and never a mangled C++ symbol. The list writes those names undecorated and lets the
 # linker find the decorated symbol (see the comment in the .def), so one file serves both
 # architectures; the linker fails on an entry whose symbol does not exist, and
-# tests/test_exports.cpp fails a list that lost one the headers declare.
+# tests/test_dll_exports.cpp fails a list that lost one the headers declare.
 add_library(ofdview SHARED $<TARGET_OBJECTS:ofdview_objects>
                          ${CMAKE_CURRENT_SOURCE_DIR}/src/api/ofdview.def)
 # Everything the DLL links is its own business: a host imports the API and nothing else, so the
@@ -159,7 +159,7 @@ target_include_directories(ofdview_static PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 # Direct2D and DirectWrite are deliberately *not* here: the two entry points this project calls
 # (`D2D1CreateFactory`, `DWriteCreateFactory`) are resolved through LoadLibrary, so a host that only
 # ever paints through GDI+ never maps either library (src/render/system_module.hpp, and the import
-# tables tests/test_no_d3d_imports.cpp reads). No d3d11 or dxgi either: the Direct2D backend is
+# tables tests/test_pe_compatibility.cpp reads). No d3d11 or dxgi either: the Direct2D backend is
 # written against 1.0 render targets, so nothing this project compiles calls Direct3D.
 target_link_libraries(ofdview_static PUBLIC ofd_pugixml windowscodecs ole32
                                      user32 gdi32 gdiplus PRIVATE ofd_zlib shlwapi)
@@ -186,7 +186,7 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/ofd_fixture.cpp tests/test_zip.cpp tests/test_xml.cpp
                            tests/test_package.cpp tests/test_resources.cpp
                            tests/test_color.cpp
-                           tests/test_schema_read.cpp tests/test_schema_page.cpp
+                           tests/test_schema_xml_reader.cpp tests/test_schema_page.cpp
                            tests/test_schema_res.cpp tests/test_schema_document.cpp tests/test_schema_signature.cpp tests/test_schema_extended.cpp
                            tests/test_layout_text.cpp tests/test_layout_resolution.cpp
                            tests/test_path_data.cpp
@@ -194,16 +194,16 @@ add_executable(ofdview_tests tests/main.cpp tests/test_smoke.cpp tests/test_infl
                            tests/test_render_path.cpp tests/test_d2d_fonts.cpp
                            tests/test_render_text.cpp tests/test_d2d_images.cpp tests/test_gradient_raster.cpp
                            tests/test_render_image.cpp tests/test_view.cpp
-                           tests/test_view_input.cpp tests/test_signature.cpp tests/test_export.cpp
+                           tests/test_view_input.cpp tests/test_seal_artwork.cpp tests/test_page_export.cpp
                            tests/test_demo_smoke.cpp tests/test_backend.cpp
                            tests/test_gdiplus_path.cpp tests/test_gdiplus_image.cpp
                            tests/test_gdiplus_text.cpp tests/test_font_name.cpp
-                           tests/test_no_d3d_imports.cpp tests/test_doc_api.cpp
+                           tests/test_pe_compatibility.cpp tests/test_doc_api.cpp
                            tests/test_canvas_path.cpp tests/test_paint_page.cpp
                            tests/test_d2d_canvas.cpp tests/test_gdiplus_canvas.cpp
                            tests/test_text_shape.cpp
                            tests/test_outline.cpp tests/test_view_outline.cpp
-                           tests/test_exports.cpp
+                           tests/test_dll_exports.cpp
                            tests/doc_header_is_c.c)
 # Catch a new test translation unit that was created but never linked into the harness.
 file(GLOB ofdview_test_translation_units CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -216,8 +216,8 @@ foreach(ofdview_test_source IN LISTS ofdview_test_translation_units)
 endforeach()
 # The suite is the project's own units under test, not the DLL's clients: it links the static
 # form so it reaches the parser, the layout pass and both backends directly. What the DLL is,
-# and what it exports, is checked separately -- tests/test_no_d3d_imports.cpp reads the import
-# table of ofdview.dll, and tests/test_exports.cpp compares its .def with the public headers.
+# and what it exports, is checked separately -- tests/test_pe_compatibility.cpp reads the import
+# table of ofdview.dll, and tests/test_dll_exports.cpp compares its .def with the public headers.
 target_link_libraries(ofdview_tests PRIVATE ofdview_static ofd_zlib ofd_pugixml windowscodecs ole32)
 # Where the sources are, so a case can read the headers and the .def this build linked, which
 # are not files beside the executable.

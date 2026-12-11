@@ -135,8 +135,8 @@ class GdiPlusFontLibrary final : public FontLibrary {
   GdiPlusFontLibrary(const GdiPlusFontLibrary&) = delete;
   GdiPlusFontLibrary& operator=(const GdiPlusFontLibrary&) = delete;
 
-  const Typeface* from_memory(std::span<const std::byte> file, std::string_view name,
-                              std::size_t index) override;
+  const Typeface* register_embedded_font(std::span<const std::byte> file,
+                                         std::string_view name, std::size_t index) override;
   const Typeface* embedded(std::size_t index, const FontRequest& request) const override;
   const Typeface* match(const FontRequest& request) override;
   const Typeface* fallback_for(std::uint32_t codepoint, const FontRequest& request) override;

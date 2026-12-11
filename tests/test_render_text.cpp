@@ -230,7 +230,7 @@ TEST_REQUIRES_BACKEND(Direct2D, render_text_slants_a_family_that_has_no_italic_f
     SKIP("%WINDIR%\\Fonts\\segoeui.ttf is not installed");
   }
   ofd::render::D2dFontLibrary provider;
-  REQUIRE(provider.from_memory(font, "Upright Only", 0) != nullptr);
+  REQUIRE(provider.register_embedded_font(font, "Upright Only", 0) != nullptr);
 
   DisplayList upright_list = canvas(220.0f, 140.0f);
   upright_list.embedded_fonts.push_back(ofd::EmbeddedFont{"Upright Only", font});

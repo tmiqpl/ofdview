@@ -932,8 +932,8 @@ std::size_t D2dFontLibrary::FaceKeyHash::operator()(const FaceKey& key) const no
   return hash;
 }
 
-const Typeface* D2dFontLibrary::from_memory(std::span<const std::byte> file,
-                                            std::string_view name, std::size_t index) {
+const Typeface* D2dFontLibrary::register_embedded_font(std::span<const std::byte> file,
+                                                       std::string_view name, std::size_t index) {
   // An identical source and name reuse their registration across pages and frames.
   provider_->add_embedded_font(std::string(name), file, index);
   return embedded(index, FontRequest{});

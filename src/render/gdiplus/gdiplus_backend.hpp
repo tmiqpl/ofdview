@@ -3,7 +3,7 @@
 // The GDI+ backend: the window surface is a 32bpp bitmap this process owns and a GDI+ graphics
 // object drawing into it, blitted to the window's device context once the frame is done -- so a
 // frame reaches the screen whole or not at all. There is no device behind it to lose: a surface
-// that fails is one GDI+ would not make, and recover() makes it again.
+// that fails is one GDI+ would not make, so recovery recreates it.
 // The surface presents the frame's RGB with alpha ignored, matching the Direct2D target.
 //
 // Everything is drawn in pixels. Every canvas this backend makes works in UnitPixel, and the
@@ -55,11 +55,11 @@ class GdiPlusBackend final : public Backend {
                       std::uint32_t background) override;
   std::int32_t end_frame() override;
   // True for every non-zero status, not only for a lost device: a GDI+ surface failure is the only
-  // kind a frame comes back with, so the control's one recover() + repaint is the right answer to
-  // all of them and a permanent failure is still reported by that repaint. A backend with a real
-  // device must not copy this: it has failures that recovering cannot fix.
-  bool lost(std::int32_t status) const noexcept override;
-  void recover() override;
+  // kind a frame comes back with, so the control recreates the surface and repaints once. A
+  // permanent failure is still reported by that repaint. A backend with a real device must not
+  // copy this: it has failures that recovering cannot fix.
+  bool needs_surface_recreation(std::int32_t status) const noexcept override;
+  void recreate_surface_after_failure() override;
 
   void reset_document() override;
 

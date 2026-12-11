@@ -23,7 +23,7 @@
 #include "ofdview/ofdview.h"
 #include "ofdview/ofdview.hpp"
 #include "test_framework.hpp"
-#include "view/view_internal.hpp"
+#include "view/view_core.hpp"
 
 namespace {
 

@@ -19,10 +19,10 @@
 #include <objbase.h>
 
 #include "ofd/package.hpp"
-#include "ofd/schema/read.hpp"
+#include "ofd/schema/xml_reader.hpp"
 #include "render/backend.hpp"
 #include "render/render_error.hpp"
-#include "view/view_internal.hpp"
+#include "view/view_core.hpp"
 
 namespace {
 

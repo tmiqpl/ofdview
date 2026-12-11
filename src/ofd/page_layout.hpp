@@ -19,7 +19,7 @@
 #include "ofd/display_list.hpp"
 #include "ofd/package.hpp"
 #include "ofd/resources.hpp"
-#include "ofd/signature.hpp"
+#include "ofd/seal_artwork.hpp"
 
 namespace ofd {
 

@@ -49,6 +49,6 @@ struct SealStamp {
 // package with no signatures file, a signature that cannot be read, and a SignedValue with
 // no recognisable embedded OFD package all contribute nothing, and the page simply has one
 // stamp fewer.
-std::vector<SealStamp> read_seals(const Package& package);
+std::vector<SealStamp> extract_seal_stamps(const Package& package);
 
 }  // namespace ofd

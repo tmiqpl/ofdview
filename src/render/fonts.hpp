@@ -77,10 +77,10 @@ class FontLibrary {
   virtual ~FontLibrary() = default;
 
   // Registers an embedded font file under the name the document gave it and returns its face;
-  // `index` picks one face out of a collection. Idempotent, so repainting a page recognises the
-  // file it already has rather than parsing it again. nullptr means the file could not be read.
-  virtual const Typeface* from_memory(std::span<const std::byte> file, std::string_view name,
-                                      std::size_t index) = 0;
+  // `index` is the display list's slot, not a face index inside the file. Idempotent, so
+  // repainting recognises the file it already has. nullptr means it could not be read.
+  virtual const Typeface* register_embedded_font(std::span<const std::byte> file,
+                                                 std::string_view name, std::size_t index) = 0;
   // The face registered for `index` -- the position of a display list's embedded font -- or nullptr
   // when the library holds nothing there (the page never offered the file, or this sink rejected
   // it). A run that names its glyph indices must be drawn with the file they address, so the shaper

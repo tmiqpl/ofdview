@@ -10,7 +10,7 @@
 #include "ofd/display_list.hpp"
 #include "ofd/package.hpp"
 #include "ofd/page_layout.hpp"
-#include "ofd/signature.hpp"
+#include "ofd/seal_artwork.hpp"
 #include "ofd/zip.hpp"
 #include "ofd_fixture.hpp"
 #include "test_framework.hpp"
@@ -34,7 +34,7 @@ TEST(signature_reads_the_stamp_and_its_seal) {
   // The seal of an OFD signature is a whole little OFD package embedded in the signed value,
   // wrapped in the signature's DER; finding it is what lets the page show its stamp.
   const ofd::Package package = open_sealed(true);
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
 
   REQUIRE(seals.size() == std::size_t{1});
   CHECK_EQ(seals[0].page_id, std::string("1"));
@@ -60,7 +60,7 @@ TEST(signature_reads_an_impression_carried_as_a_bitmap) {
   REQUIRE(bmp.size() > 54u);
   const ofd::Package package = ofd::Package::open_bytes(
       ofd::test::make_image_sealed_ofd("89.5 142 41 42", bmp));
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
 
   REQUIRE(seals.size() == std::size_t{1});
   CHECK_EQ(seals[0].boundary.x, 89.5f);
@@ -84,7 +84,7 @@ TEST(signature_does_not_take_a_bare_b_m_pair_for_a_picture) {
   }
   const std::vector<std::byte> seal = ofd::test::make_image_sealed_ofd("89.5 142 41 42", junk);
   const ofd::Package package = ofd::Package::open_bytes(seal);
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
 
   // The stamp keeps its place -- it is declared -- but carries no impression.
   REQUIRE(seals.size() == std::size_t{1});
@@ -99,7 +99,7 @@ TEST(signature_reads_an_impression_carried_as_an_image) {
   const std::vector<std::byte> png = ofd::test::encode_png_red_4x4();
   const ofd::Package package = ofd::Package::open_bytes(
       ofd::test::make_image_sealed_ofd("90 8 30 20", png));
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
 
   REQUIRE(seals.size() == std::size_t{1});
   CHECK_EQ(seals[0].page_id, std::string("1"));
@@ -118,7 +118,7 @@ TEST(signature_without_a_seal_package_keeps_the_stamp_position) {
   // An invoice whose artwork was stripped still declares where its stamp belongs: the stamp
   // is reported with an empty package, and nothing is drawn for it.
   const ofd::Package package = open_sealed(false);
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
 
   REQUIRE(seals.size() == std::size_t{1});
   CHECK_EQ(seals[0].boundary.w, 30.0f);
@@ -127,7 +127,7 @@ TEST(signature_without_a_seal_package_keeps_the_stamp_position) {
 
 TEST(signature_unsigned_package_has_no_stamps) {
   const ofd::Package package = ofd::Package::open_bytes(ofd::test::make_minimal_ofd(1, 210.0f, 140.0f));
-  CHECK(ofd::read_seals(package).empty());
+  CHECK(ofd::extract_seal_stamps(package).empty());
 }
 
 TEST(append_transformed_scales_and_moves_every_item_kind) {
@@ -279,7 +279,7 @@ TEST(signature_resolves_paths_relative_to_the_file_that_writes_them) {
   const ofd::Package package = ofd::Package::open_bytes(
       ofd::test::make_sealed_ofd(kRedSeal, "90 8 30 20", /*with_seal=*/true,
                                  /*relative_paths=*/true));
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
 
   REQUIRE(seals.size() == std::size_t{1});
   CHECK_EQ(seals[0].page_id, std::string("1"));
@@ -295,7 +295,7 @@ TEST(signature_stamp_page_ref_and_boundary_come_from_the_model) {
   const std::vector<std::byte> zip = ofd::test::make_sealed_ofd(
       "<ofd:PathObject ID=\"1\" Data=\"M 0 0 L 1 1\" Fill=\"true\"/>", "10 20 30 20");
   const ofd::Package package = ofd::Package::open_bytes(zip);
-  const std::vector<ofd::SealStamp> stamps = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> stamps = ofd::extract_seal_stamps(package);
   REQUIRE(stamps.size() == 1u);
   CHECK_EQ(stamps[0].page_id, std::string("1"));
   CHECK_EQ(stamps[0].boundary.x, 10.0f);
@@ -322,7 +322,7 @@ TEST(signature_refuses_a_megabyte_of_local_headers_in_bounded_work) {
   const ofd::Package package = ofd::Package::open_bytes(ofd);
 
   const auto start = std::chrono::steady_clock::now();
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
   const auto elapsed = std::chrono::steady_clock::now() - start;
 
   REQUIRE(seals.size() == std::size_t{1});
@@ -345,7 +345,7 @@ TEST(signature_refuses_a_megabyte_of_png_signatures_in_bounded_work) {
   const ofd::Package package = ofd::Package::open_bytes(ofd);
 
   const auto start = std::chrono::steady_clock::now();
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
   const auto elapsed = std::chrono::steady_clock::now() - start;
 
   REQUIRE(seals.size() == std::size_t{1});
@@ -359,7 +359,7 @@ TEST(signature_refuses_a_megabyte_of_png_signatures_in_bounded_work) {
 TEST(signature_caps_the_stamps_one_document_may_declare) {
   const ofd::Package package = ofd::Package::open_bytes(
       ofd::test::make_sealed_ofd(kRedSeal, "90 8 30 20", true, false, {}, 10000));
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
   REQUIRE(seals.size() == std::size_t{256});
   CHECK_EQ(seals.front().page_id, std::string("1"));
 }
@@ -369,7 +369,7 @@ TEST(signature_caps_the_stamps_one_document_may_declare) {
 TEST(signature_shares_one_artwork_across_its_stamps) {
   const ofd::Package package = ofd::Package::open_bytes(
       ofd::test::make_sealed_ofd(kRedSeal, "90 8 30 20", true, false, {}, 4));
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
   REQUIRE(seals.size() == std::size_t{4});
   for (std::size_t index = 1; index < seals.size(); ++index) {
     CHECK(seals[index].package.get() == seals[0].package.get());
@@ -383,7 +383,7 @@ TEST(signature_shares_one_artwork_across_its_stamps) {
 TEST(signature_keeps_a_second_signatures_stamps) {
   const ofd::Package package = ofd::Package::open_bytes(
       ofd::test::make_two_sealed_ofd(200, 1, 1024 * 1024));
-  const std::vector<ofd::SealStamp> seals = ofd::read_seals(package);
+  const std::vector<ofd::SealStamp> seals = ofd::extract_seal_stamps(package);
 
   REQUIRE(seals.size() == std::size_t{201});
   CHECK(seals.front().package != nullptr);

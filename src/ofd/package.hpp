@@ -164,7 +164,7 @@ class Package {
  private:
   explicit Package(std::unique_ptr<std::vector<std::byte>> bytes);
 
-  void load();
+  void load_document_metadata();
   void load_xml(pugi::xml_document& out, std::string_view entry_name) const;
   void load_public_res() const noexcept;
   // The content document held for `entry_name`, parsed into the bounded cache on first use.

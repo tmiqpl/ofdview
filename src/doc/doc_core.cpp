@@ -157,12 +157,13 @@ const DocCore::CachedPage* DocCore::cached_page(int index0) const noexcept {
   return nullptr;
 }
 
-const DisplayList& DocCore::page_list(int index0, std::string* report, bool* laid_out_now) {
-  return *page_snapshot(index0, report, laid_out_now);
+const DisplayList& DocCore::borrow_page_display_list(int index0, std::string* report,
+                                                     bool* laid_out_now) {
+  return *retain_page_display_list(index0, report, laid_out_now);
 }
 
-std::shared_ptr<const DisplayList> DocCore::page_snapshot(int index0, std::string* report,
-                                                           bool* laid_out_now) {
+std::shared_ptr<const DisplayList> DocCore::retain_page_display_list(
+    int index0, std::string* report, bool* laid_out_now) {
   if (report != nullptr) {
     report->clear();
   }
@@ -213,12 +214,12 @@ std::shared_ptr<const DisplayList> DocCore::page_snapshot(int index0, std::strin
   return cache_.back().list;
 }
 
-const DisplayList& page_display_list(DocCore& document, const PageCore& page) {
-  return page.list ? *page.list : document.page_list(page.index0);
+const DisplayList& display_list_for_page(DocCore& document, const PageCore& page) {
+  return page.list ? *page.list : document.borrow_page_display_list(page.index0);
 }
 
 void DocCore::page_size_pt(int index0, double* width_pt, double* height_pt) {
-  const DisplayList& list = page_list(index0);
+  const DisplayList& list = borrow_page_display_list(index0);
   if (width_pt != nullptr) {
     *width_pt = static_cast<double>(dip_to_pt(list.width_dip));
   }
@@ -227,9 +228,9 @@ void DocCore::page_size_pt(int index0, double* width_pt, double* height_pt) {
   }
 }
 
-RenderResult render_surface(render::Backend& backend, DocCore& document, const PageCore& page,
-                            const Surface& surface, int left, int top, int width, int height,
-                            int rotate, std::string* error) {
+RenderResult render_page_to_surface(render::Backend& backend, DocCore& document,
+                                    const PageCore& page, const Surface& surface, int left, int top,
+                                    int width, int height, int rotate, std::string* error) {
   const auto fail = [error](std::string why) {
     if (error != nullptr) {
       *error = std::move(why);
@@ -272,7 +273,7 @@ RenderResult render_surface(render::Backend& backend, DocCore& document, const P
   // The page's own layout, which is also where its size comes from: asking the document for the
   // size would lay the page out again, and a page handle is what a caller opens so that does not
   // happen.
-  const DisplayList& list = page_display_list(document, page);
+  const DisplayList& list = display_list_for_page(document, page);
   const double page_w_pt = static_cast<double>(dip_to_pt(list.width_dip));
   const double page_h_pt = static_cast<double>(dip_to_pt(list.height_dip));
   if (!(page_w_pt > 0.0) || !(page_h_pt > 0.0)) {

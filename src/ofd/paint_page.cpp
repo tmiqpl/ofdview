@@ -609,7 +609,7 @@ void push_clip(render::Canvas& canvas, render::FontLibrary& fonts, const ClipIte
 void register_page_fonts(const DisplayList& list, render::FontLibrary& fonts) {
   for (std::size_t i = 0; i < list.embedded_fonts.size(); ++i) {
     const EmbeddedFont& font = list.embedded_fonts[i];
-    static_cast<void>(fonts.from_memory(font.bytes, font.family_name, i));
+    static_cast<void>(fonts.register_embedded_font(font.bytes, font.family_name, i));
   }
 }
 

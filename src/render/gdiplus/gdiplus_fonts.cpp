@@ -564,8 +564,8 @@ const Typeface* GdiPlusFontLibrary::installed_face(std::wstring_view name, int s
   return wrap(nullptr, name, style);
 }
 
-const Typeface* GdiPlusFontLibrary::from_memory(std::span<const std::byte> file,
-                                                std::string_view name, std::size_t index) {
+const Typeface* GdiPlusFontLibrary::register_embedded_font(
+    std::span<const std::byte> file, std::string_view name, std::size_t index) {
   if (index >= slots_.size()) {
     slots_.resize(index + 1, nullptr);
   }

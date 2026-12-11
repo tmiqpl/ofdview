@@ -4,7 +4,7 @@
 // it, the rasteriser its pages are drawn with, and the pages laid out so far.
 //
 // This is what the document API hands out as ofd_doc. The control keeps its own model
-// (src/view/view_internal.hpp) because a window, a scroll position, a fit mode and a zoom are a
+// (src/view/view_core.hpp) because a window, a scroll position, a fit mode and a zoom are a
 // control's and none of them is a document's; what the two share is the page path, in
 // ofd/page_layout.hpp, so a page laid out here is the page the control lays out.
 
@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-#include "doc/outline.hpp"
+#include "doc/outline_index.hpp"
 #include "ofd/page_layout.hpp"
 #include "ofd/package.hpp"
 #include "ofd/resources.hpp"
@@ -47,7 +47,7 @@ struct Surface {
 //
 // It owns no rasteriser. Laying a page out needs none -- a display list is the model's product --
 // and the device state a rasteriser brings belongs to whoever draws: the C API's document handle on
-// one side, the control on the other. `render_surface` therefore takes the backend it draws with.
+// one side, the control on the other. `render_page_to_surface` therefore takes the backend it draws with.
 class DocCore {
  public:
   // `path` is UTF-16. Throws DocOpenError when the file cannot be read and PackageError when it is
@@ -92,11 +92,12 @@ class DocCore {
   // `laid_out_now`, when it is not null, says whether this call laid the page out (true) or
   // answered from the cache (false): the control raises a page's report only for a fresh layout,
   // which is what makes it one report per page rather than one per frame.
-  const DisplayList& page_list(int index0, std::string* report = nullptr,
-                               bool* laid_out_now = nullptr);
+  const DisplayList& borrow_page_display_list(int index0, std::string* report = nullptr,
+                                              bool* laid_out_now = nullptr);
   // A stable immutable page for a frame or open page handle, independent of cache eviction.
-  std::shared_ptr<const DisplayList> page_snapshot(int index0, std::string* report = nullptr,
-                                                   bool* laid_out_now = nullptr);
+  std::shared_ptr<const DisplayList> retain_page_display_list(int index0,
+                                                             std::string* report = nullptr,
+                                                             bool* laid_out_now = nullptr);
 
   // The page's box in DIP without laying anything out: measured dimensions survive layout
   // eviction; unmeasured dimensions use Document.xml. Throws std::out_of_range for an invalid page.
@@ -115,7 +116,7 @@ class DocCore {
     std::string report;
     std::shared_ptr<const DisplayList> list;
   };
-  // The reference page_list() may hand back for the newest page is the one this points at.
+  // A borrowed page display list can refer to this entry's layout.
   const CachedPage* cached_page(int index0) const noexcept;
 
   Package package_;
@@ -130,9 +131,8 @@ class DocCore {
   std::vector<CachedPage> cache_;
 };
 
-// One open page: which page of which document. It holds no display list of its own -- the
-// document's cache does -- so two handles for one page share one layout, and closing one of them
-// costs nothing. A page must be closed before the document it came from.
+// One open page: which page of which document. It retains the display list without copying it,
+// so two handles for one page can share a layout. A page must be closed before its document.
 struct PageCore {
   DocCore* document{nullptr};
   int index0{0};
@@ -145,9 +145,9 @@ struct PageCore {
 
 // The layout `page` draws from: its own when it holds one, and the document's cache otherwise (a
 // handle a caller built itself, which the C API never does).
-const DisplayList& page_display_list(DocCore& document, const PageCore& page);
+const DisplayList& display_list_for_page(DocCore& document, const PageCore& page);
 
-// What render_surface() did. The two failures are kept apart because the C API reports them with
+// What render_page_to_surface() did. The two failures are kept apart because the C API reports them with
 // different statuses: an argument the caller can fix, and a rasteriser that could not draw.
 enum class RenderResult { Drawn, InvalidArgument, BackendFailed };
 
@@ -166,8 +166,8 @@ enum class RenderResult { Drawn, InvalidArgument, BackendFailed };
 // stride shorter than a row, a rotation that is not a quarter turn, a page of another document --
 // and RenderResult::BackendFailed when the rasteriser itself could not draw the page. Throws
 // PackageError when the page cannot be read at all.
-RenderResult render_surface(render::Backend& backend, DocCore& document, const PageCore& page,
-                            const Surface& surface, int left, int top, int width, int height,
-                            int rotate, std::string* error);
+RenderResult render_page_to_surface(render::Backend& backend, DocCore& document,
+                                    const PageCore& page, const Surface& surface, int left, int top,
+                                    int width, int height, int rotate, std::string* error);
 
 }  // namespace ofd::doc

@@ -1,4 +1,4 @@
-// Tests for backend selection -- which backend create() hands back for which request, and what a
+// Tests for backend selection -- which backend create_backend() hands back for which request, and what a
 // request it cannot satisfy reports -- and for the Direct2D backend's port of the control's
 // painting, attaching and export code. Everything here runs headless: the page renders go to
 // bitmaps, and the window the surface tests attach to is a WS_POPUP that is never shown.
@@ -33,7 +33,7 @@
 #include "render/d2d/d2d_fonts.hpp"
 #include "render/gdiplus/gdiplus_backend.hpp"
 #include "test_framework.hpp"
-#include "view/view_internal.hpp"
+#include "view/view_core.hpp"
 #include "window_host.hpp"
 
 namespace {
@@ -50,7 +50,7 @@ using ofd::render::BackendKind;
 using ofd::render::Bitmap;
 using ofd::render::D2dBackend;
 using ofd::render::GdiPlusBackend;
-using ofd::render::create;
+using ofd::render::create_backend;
 using ofd::render::set_backend_probe_for_testing;
 using ofd::render::set_missing_module_probe_for_testing;
 using ofd::render::to_string;
@@ -72,7 +72,7 @@ constexpr int kTolerance = 2;
 constexpr int kInkThreshold = 128;
 
 // Refuses every backend for as long as it exists, and clears the probe however the test ends: a
-// probe left in place would make every later create() in the run fail.
+// probe left in place would make every later create_backend() in the run fail.
 struct ProbeRefusal {
   ProbeRefusal() { set_backend_probe_for_testing(+[](BackendKind) { return false; }); }
   ProbeRefusal(const ProbeRefusal&) = delete;
@@ -81,7 +81,7 @@ struct ProbeRefusal {
 };
 
 // Refuses Direct2D and nothing else, for as long as it exists: what a machine whose Direct2D
-// factory cannot start looks like to create().
+// factory cannot start looks like to create_backend().
 struct Direct2dRefusal {
   Direct2dRefusal() {
     set_backend_probe_for_testing(+[](BackendKind kind) { return kind != BackendKind::Direct2D; });
@@ -322,7 +322,7 @@ std::int32_t paint_frame(Backend& backend, const Frame& frame, int width_px, int
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_creates_direct2d) {
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::Direct2D, false, &error);
   REQUIRE(backend != nullptr);
   CHECK(error.empty());
   CHECK(backend->kind() == BackendKind::Direct2D);
@@ -333,7 +333,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_win7_direct2d_paints_window_and_bitmap) 
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
   std::string error;
-  const auto backend = create(BackendKind::Direct2D, false, &error);
+  const auto backend = create_backend(BackendKind::Direct2D, false, &error);
   if (backend == nullptr) throw std::runtime_error(error);
   REQUIRE(backend->kind() == BackendKind::Direct2D);
   REQUIRE(backend->attach(host.get(), 200, 200, 96));
@@ -353,7 +353,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_win7_direct2d_paints_window_and_bitmap) 
 TEST(backend_probe_can_refuse_direct2d) {
   const ProbeRefusal refused;
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::Direct2D, false, &error);
   CHECK(backend == nullptr);
   CHECK(!error.empty());
 }
@@ -367,7 +367,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_matches_the_renderer) {
   // The port has to render what the control's renderer renders: the same display list through the
   // backend and through the offscreen harness, pixel for pixel, on two devices.
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::Direct2D, false, &error);
   REQUIRE(backend != nullptr);
 
   const DisplayList list = ink_page();
@@ -388,7 +388,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_matches_the_renderer) {
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_exports_bgra_over_white) {
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::Direct2D, false, &error);
   REQUIRE(backend != nullptr);
 
   Bitmap rendered;
@@ -410,7 +410,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_then_export_then_paint_draws_the_i
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::Direct2D, false, &error);
   REQUIRE(backend != nullptr);
   REQUIRE(backend->attach(host.get(), 200, 200, 96));
 
@@ -433,7 +433,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_then_export_then_paint_draws_the_i
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_render_page_reports_size_stride_and_dpi) {
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::Direct2D, false, &error);
   REQUIRE(backend != nullptr);
 
   const DisplayList list = ink_page();
@@ -470,7 +470,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_attach_paint_resize_and_detach) {
   REQUIRE(host.get() != nullptr);
 
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::Direct2D, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::Direct2D, false, &error);
   REQUIRE(backend != nullptr);
 
   const DisplayList list = ink_page();
@@ -480,20 +480,20 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_attach_paint_resize_and_detach) {
   REQUIRE(backend->attach(host.get(), 320, 240, 96));
   const std::int32_t painted = paint_frame(*backend, frame, 320, 240);
   CHECK_EQ(painted, S_OK);
-  CHECK(!backend->lost(painted));
+  CHECK(!backend->needs_surface_recreation(painted));
 
   // A resize takes the surface with it, and the frame after it presents again.
   REQUIRE(backend->resize(400, 300, 96));
   const std::int32_t resized = paint_frame(*backend, frame, 400, 300);
   CHECK_EQ(resized, S_OK);
-  CHECK(!backend->lost(resized));
+  CHECK(!backend->needs_surface_recreation(resized));
 
   backend->detach();
   // A detached backend has no window to present to: the frame goes nowhere, which is not a
   // failure to report, and the window handle it was given is not reached for again.
   const std::int32_t detached = paint_frame(*backend, frame, 400, 300);
   CHECK_EQ(detached, S_OK);
-  CHECK(!backend->lost(detached));
+  CHECK(!backend->needs_surface_recreation(detached));
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_attach_with_empty_client_is_not_a_failure) {
@@ -595,7 +595,7 @@ TEST_REQUIRES_BACKEND(Direct2D, a_frame_needs_no_surface_and_says_so_without_fai
   D2dBackend direct2d;
   CHECK(direct2d.begin_frame(200, 200, 96, 0xFFFFFFFFu) == nullptr);
   CHECK_EQ(direct2d.end_frame(), 0);
-  CHECK(!direct2d.lost(0));
+  CHECK(!direct2d.needs_surface_recreation(0));
 }
 
 TEST(a_gdiplus_frame_needs_no_surface_and_says_so_without_failing) {
@@ -603,7 +603,7 @@ TEST(a_gdiplus_frame_needs_no_surface_and_says_so_without_failing) {
   GdiPlusBackend gdiplus;
   CHECK(gdiplus.begin_frame(200, 200, 96, 0xFFFFFFFFu) == nullptr);
   CHECK_EQ(gdiplus.end_frame(), 0);
-  CHECK(!gdiplus.lost(0));
+  CHECK(!gdiplus.needs_surface_recreation(0));
 }
 
 TEST(end_frame_reports_a_frame_that_was_drawn) {
@@ -689,12 +689,12 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_lost_is_only_recreate_target) {
   // A Direct2D 1.0 render target reports a device that left it with one status, and that is the
   // only one the caller is told to recover from.
   D2dBackend backend;
-  CHECK(backend.lost(D2DERR_RECREATE_TARGET));
-  CHECK(!backend.lost(S_OK));
-  CHECK(!backend.lost(E_FAIL));
+  CHECK(backend.needs_surface_recreation(D2DERR_RECREATE_TARGET));
+  CHECK(!backend.needs_surface_recreation(S_OK));
+  CHECK(!backend.needs_surface_recreation(E_FAIL));
   // The DXGI statuses the 1.1 port also recovered from are not accepted any more: nothing in this
   // backend speaks DXGI. 0x887A0005 is the old DXGI_ERROR_DEVICE_REMOVED.
-  CHECK(!backend.lost(static_cast<std::int32_t>(0x887A0005)));
+  CHECK(!backend.needs_surface_recreation(static_cast<std::int32_t>(0x887A0005)));
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_recover_rebuilds_the_surface_and_keeps_the_fonts) {
@@ -715,11 +715,9 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_recover_rebuilds_the_surface_and_keeps_t
   REQUIRE(before_target != nullptr);
   REQUIRE(before_fonts != nullptr);
 
-  // recover() is what the caller does when lost() says so: the surface and the pictures made on
-  // it are built again, and the frame after it paints on the new one. The font library is not
-  // part of that -- it holds no render target -- so the document's embedded fonts are not
-  // registered a second time.
-  backend.recover();
+  // Recovery rebuilds the surface and its pictures, so the next frame paints on the new
+  // surface. The font library holds no render target, so the fonts are not registered again.
+  backend.recreate_surface_after_failure();
   REQUIRE(backend.target_for_testing() != nullptr);
   CHECK(backend.target_for_testing() != before_target.Get());
   CHECK(backend.fonts_for_testing() == before_fonts);
@@ -727,7 +725,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_recover_rebuilds_the_surface_and_keeps_t
 }
 
 TEST_REQUIRES_BACKEND(Direct2D, backend_recover_drops_the_pictures_the_old_surface_made) {
-  // The pictures a page draws are cached for the surface that drew them, and recover() throws that
+  // The pictures a page draws are cached for the surface that drew them, and recovery throws that
   // surface away -- so the frame after it has to make them again. A stale bitmap would be refused
   // by the new target, which fails the whole frame.
   MessageWindow host;
@@ -740,7 +738,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_recover_drops_the_pictures_the_old_surfa
   REQUIRE(backend.attach(host.get(), 200, 200, 96));
   CHECK_EQ(paint_frame(backend, frame, 200, 200), S_OK);
 
-  backend.recover();
+  backend.recreate_surface_after_failure();
   CHECK_EQ(paint_frame(backend, frame, 200, 200), S_OK);
 
   // And the picture is still on the page, not merely a frame that reported success.
@@ -763,16 +761,16 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_failed_recover_leaves_nothing_to_paint_o
   REQUIRE(backend.attach(host.get(), 320, 240, 96));
   REQUIRE(paint_frame(backend, frame, 320, 240) == S_OK);
 
-  // A surface that cannot be made is the one thing recover() can fail at. It lasts until it is
+  // A surface that cannot be made is the one thing recovery can fail at. It lasts until it is
   // cleared, so the paint after the failed recovery is the paint under test: it must report that
   // it has nothing to draw on, not present a white frame and call it a success.
   backend.set_target_failure_for_testing(true);
-  backend.recover();
+  backend.recreate_surface_after_failure();
   CHECK(backend.target_for_testing() == nullptr);
   const std::int32_t after_failed_recover = paint_frame(backend, frame, 320, 240);
   CHECK(after_failed_recover != S_OK);
   // Nothing was presented, so there is no surface to have been lost either.
-  CHECK(!backend.lost(after_failed_recover));
+  CHECK(!backend.needs_surface_recreation(after_failed_recover));
 
   // The failure is not sticky: once the surface can be made again, a single paint builds it.
   backend.set_target_failure_for_testing(false);
@@ -805,7 +803,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_paint_repairs_what_a_failed_reset_left_b
 
   const std::int32_t after_failed_reset = paint_frame(backend, frame, 320, 240);
   CHECK(after_failed_reset != S_OK);
-  CHECK(!backend.lost(after_failed_reset));
+  CHECK(!backend.needs_surface_recreation(after_failed_reset));
 
   backend.set_rebuild_failure_for_testing(false);
   CHECK_EQ(paint_frame(backend, frame, 320, 240), S_OK);
@@ -1166,7 +1164,7 @@ TEST_REQUIRES_BACKEND(Direct2D, backend_both_backends_draw_the_same_page) {
 
 TEST(gdiplus_backend_creates) {
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::GdiPlus, false, &error);
   REQUIRE(backend != nullptr);
   CHECK(error.empty());
   CHECK(backend->kind() == BackendKind::GdiPlus);
@@ -1177,13 +1175,13 @@ TEST(gdiplus_is_the_fallback_when_direct2d_is_refused) {
   // and the refusal a host that named Direct2D and allowed none is told about.
   const Direct2dRefusal refused_direct2d;
   std::string error;
-  const std::unique_ptr<Backend> fallback = create(BackendKind::Direct2D, true, &error);
+  const std::unique_ptr<Backend> fallback = create_backend(BackendKind::Direct2D, true, &error);
   REQUIRE(fallback != nullptr);
   CHECK(error.empty());
   CHECK(fallback->kind() == BackendKind::GdiPlus);
 
   std::string refused_error;
-  CHECK(create(BackendKind::Direct2D, false, &refused_error) == nullptr);
+  CHECK(create_backend(BackendKind::Direct2D, false, &refused_error) == nullptr);
   CHECK(!refused_error.empty());
 }
 
@@ -1195,7 +1193,7 @@ TEST(direct2d_falls_back_when_the_library_it_needs_is_missing) {
   for (const wchar_t* module : {L"d2d1.dll", L"DWrite.dll"}) {
     const MissingLibrary missing(module);
     std::string error;
-    const std::unique_ptr<Backend> fallback = create(BackendKind::Direct2D, false, &error);
+    const std::unique_ptr<Backend> fallback = create_backend(BackendKind::Direct2D, false, &error);
     REQUIRE(fallback != nullptr);
     CHECK(error.empty());
     CHECK(fallback->kind() == BackendKind::GdiPlus);
@@ -1208,17 +1206,17 @@ TEST(a_backend_that_fails_for_another_reason_does_not_fall_back) {
   // it is required to run.
   const Direct2dRefusal refused_direct2d;
   std::string error;
-  CHECK(create(BackendKind::Direct2D, false, &error) == nullptr);
+  CHECK(create_backend(BackendKind::Direct2D, false, &error) == nullptr);
   CHECK(!error.empty());
 }
 
 TEST(gdiplus_never_falls_back) {
   // GDI+ is the end of the fallback chain: a host that names it and allows a fallback still gets
   // GDI+ or nothing, never Direct2D. With Direct2D allowed by the probe, only the GdiPlus request
-  // can be refused here -- so nullptr is create() refusing to hand back the other backend.
+  // can be refused here -- so nullptr is create_backend() refusing to hand back the other backend.
   const GdiPlusRefusal refused_gdiplus;
   std::string error;
-  CHECK(create(BackendKind::GdiPlus, true, &error) == nullptr);
+  CHECK(create_backend(BackendKind::GdiPlus, true, &error) == nullptr);
   CHECK(!error.empty());
 }
 
@@ -1228,7 +1226,7 @@ TEST_REQUIRES_BACKEND(Direct2D, direct2d_is_reachable_behind_a_refused_gdiplus) 
   // not fall back to exists and is made. It needs a real device, so it is marked.
   const GdiPlusRefusal refused_gdiplus;
   std::string error;
-  const std::unique_ptr<Backend> direct2d = create(BackendKind::Direct2D, false, &error);
+  const std::unique_ptr<Backend> direct2d = create_backend(BackendKind::Direct2D, false, &error);
   REQUIRE(direct2d != nullptr);
   CHECK(direct2d->kind() == BackendKind::Direct2D);
 }
@@ -1238,7 +1236,7 @@ TEST(gdiplus_backend_paints_the_background) {
   REQUIRE(host.get() != nullptr);
 
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::GdiPlus, false, &error);
   REQUIRE(backend != nullptr);
   auto* const gdiplus = static_cast<GdiPlusBackend*>(backend.get());
 
@@ -1253,7 +1251,7 @@ TEST(gdiplus_backend_paints_the_background) {
 
   const std::int32_t painted = paint_frame(*backend, frame, 64, 48);
   CHECK_EQ(painted, 0);
-  CHECK(!backend->lost(painted));
+  CHECK(!backend->needs_surface_recreation(painted));
 
   Bitmap surface;
   REQUIRE(gdiplus->surface_bitmap_for_testing(&surface));
@@ -1276,7 +1274,7 @@ TEST(gdiplus_backend_presents_an_alpha_zero_background_opaque) {
   REQUIRE(host.get() != nullptr);
 
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::GdiPlus, false, &error);
   REQUIRE(backend != nullptr);
   auto* const gdiplus = static_cast<GdiPlusBackend*>(backend.get());
 
@@ -1295,7 +1293,7 @@ TEST(gdiplus_backend_presents_an_alpha_zero_background_opaque) {
 
 TEST(gdiplus_export_empty_list_is_white) {
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::GdiPlus, false, &error);
   REQUIRE(backend != nullptr);
 
   std::string render_error;
@@ -1328,7 +1326,7 @@ TEST(gdiplus_backend_resizes_without_stale_pixels) {
   REQUIRE(host.get() != nullptr);
 
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::GdiPlus, false, &error);
   REQUIRE(backend != nullptr);
   auto* const gdiplus = static_cast<GdiPlusBackend*>(backend.get());
   REQUIRE(backend->attach(host.get(), 320, 240, 96));
@@ -1355,7 +1353,7 @@ TEST(gdiplus_backend_recovers_once) {
   REQUIRE(host.get() != nullptr);
 
   std::string error;
-  const std::unique_ptr<Backend> backend = create(BackendKind::GdiPlus, false, &error);
+  const std::unique_ptr<Backend> backend = create_backend(BackendKind::GdiPlus, false, &error);
   REQUIRE(backend != nullptr);
   auto* const gdiplus = static_cast<GdiPlusBackend*>(backend.get());
   REQUIRE(backend->attach(host.get(), 32, 24, 96));
@@ -1366,11 +1364,11 @@ TEST(gdiplus_backend_recovers_once) {
 
   // GDI+ has no device to lose: a surface that fails is a buffer or a window DC this process
   // could not get, and the answer to either is to build the surface again. So every failure is
-  // one recover() exists for, and a frame that painted is not.
-  CHECK(backend->lost(E_FAIL));
-  CHECK(!backend->lost(0));
+  // recoverable by recreating the surface, and a frame that painted needs no recovery.
+  CHECK(backend->needs_surface_recreation(E_FAIL));
+  CHECK(!backend->needs_surface_recreation(0));
 
-  backend->recover();
+  backend->recreate_surface_after_failure();
   CHECK_EQ(paint_frame(*backend, frame, 32, 24), 0);
 
   Bitmap surface;
@@ -1652,7 +1650,7 @@ TEST(view_backend_event_precedes_doc_opened) {
 TEST(view_explicit_backend_unavailable_returns_error) {
   // A host that named a backend on a machine where that backend cannot be made is told so, rather
   // than quietly handed the other one: what it named may be what it is required to run. Both
-  // backends are asked, because a create() that refused one kind of explicit request and fell back
+  // backends are asked, because a factory that refused one kind of explicit request and fell back
   // for the other would pass a test that only asked the one.
   MessageWindow host;
   REQUIRE(host.get() != nullptr);
@@ -1787,7 +1785,7 @@ TEST(view_semantics_hold_on_gdiplus) {
 
   // The page's own size in DIP, scaled by the zoom and by the control's DPI: the export measures
   // what it drew and says which DPI it drew it at, so a host prints the page at its real size.
-  const float width_dip = view.core()->page_list(2).width_dip;
+  const float width_dip = view.core()->borrow_page_display_list(2).width_dip;
   ofd_bitmap bitmap{};
   REQUIRE(ofd_view_render_to_bitmap(view.get(), 2, 2.0f, &bitmap) == OFD_OK);
   CHECK_EQ(static_cast<int>(bitmap.width), static_cast<int>(std::lround(width_dip * 2.0f)));

@@ -19,7 +19,7 @@
 namespace ofd::render {
 namespace {
 
-// The probe create() consults, and nothing else: unset is the production behaviour.
+// The probe create_backend() consults, and nothing else: unset is the production behaviour.
 BackendProbe backend_probe = nullptr;
 
 std::unique_ptr<Backend> create_direct2d(std::string* error, bool* library_missing) {
@@ -185,7 +185,8 @@ BackendChoice choose_backend(std::uint32_t request) noexcept {
   return BackendChoice{backend_from_environment().value_or(BackendKind::Direct2D), true};
 }
 
-std::unique_ptr<Backend> create(BackendKind requested, bool allow_fallback, std::string* error) {
+std::unique_ptr<Backend> create_backend(BackendKind requested, bool allow_fallback,
+                                        std::string* error) {
   if (error != nullptr) {
     error->clear();
   }

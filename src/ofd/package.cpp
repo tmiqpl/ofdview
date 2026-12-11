@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "ofd/file_io.hpp"
-#include "ofd/path.hpp"
+#include "ofd/package_paths.hpp"
 #include "ofd/schema/document.hpp"
 #include "ofd/schema/ofd.hpp"
 #include "ofd/xml.hpp"
@@ -15,8 +15,8 @@
 namespace ofd {
 namespace {
 
-using detail::package_path;
-using detail::parent_dir;
+using detail::package_entry_directory;
+using detail::resolve_package_entry;
 
 // Entry names of every `CommonData` resource reference, in document order: an entry's name is
 // relative to its BaseLoc, which is itself relative to the document directory. A reference with no
@@ -32,8 +32,9 @@ std::vector<std::string> res_entries(const std::vector<schema::ResRef>& referenc
     // `<ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes>` -- and then the name is relative to the
     // document directory directly.
     const std::string dir =
-        reference.base_loc ? package_path(doc_dir, *reference.base_loc) : std::string(doc_dir);
-    entries.push_back(package_path(dir, reference.loc));
+        reference.base_loc ? resolve_package_entry(doc_dir, *reference.base_loc)
+                           : std::string(doc_dir);
+    entries.push_back(resolve_package_entry(dir, reference.loc));
   }
   return entries;
 }
@@ -64,7 +65,7 @@ Package Package::open_bytes(std::vector<std::byte> bytes) {
       std::make_unique<std::vector<std::byte>>(std::move(bytes));
   try {
     Package package(std::move(owned));
-    package.load();
+    package.load_document_metadata();
     return package;
   } catch (const ZipError& error) {
     throw PackageError(std::string("OFD package: ") + error.what());
@@ -211,7 +212,7 @@ std::vector<std::byte> Package::read_entry_cached(std::string_view name) const {
   return entry_cache_.back().bytes;
 }
 
-void Package::load() {
+void Package::load_document_metadata() {
   pugi::xml_document ofd_doc;
   load_xml(ofd_doc, "OFD.xml");
 
@@ -234,7 +235,7 @@ void Package::load() {
     throw PackageError("OFD package: OFD.xml ofd:DocBody has no ofd:DocRoot");
   }
 
-  const std::string document_entry = package_path(std::string_view{}, body.doc_root);
+  const std::string document_entry = resolve_package_entry(std::string_view{}, body.doc_root);
   load_xml(document_, document_entry);
   const pugi::xml_node document_root = xml::child(document_, xml::kOfdNs, "Document");
   if (!document_root) {
@@ -264,7 +265,7 @@ void Package::load() {
     }
   }
 
-  const std::string doc_dir = parent_dir(document_entry);
+  const std::string doc_dir = package_entry_directory(document_entry);
   // Template pages are named by ID from a page's ofd:Template, and their BaseLoc is resolved
   // against the document directory exactly like a page's.
   for (const schema::TemplatePageRef& template_page : common_data.template_pages) {
@@ -272,7 +273,7 @@ void Package::load() {
       continue;
     }
     template_entries_.insert_or_assign(template_page.id,
-                                       package_path(doc_dir, template_page.base_loc));
+                                       resolve_package_entry(doc_dir, template_page.base_loc));
   }
 
   for (const schema::PageRef& page : document_model_.pages) {
@@ -283,7 +284,7 @@ void Package::load() {
     }
     PageInfo info;
     info.id = page.id;
-    info.base_loc = package_path(doc_dir, page.base_loc);
+    info.base_loc = resolve_package_entry(doc_dir, page.base_loc);
     info.width_mm = width_mm;
     info.height_mm = height_mm;
     pages_.push_back(std::move(info));
@@ -300,7 +301,7 @@ void Package::load() {
   // to the package root, the way DocRoot itself is; a signature BaseLoc inside it is relative to
   // the package root too (real files write "/Doc_0/Signs/Sign_0/...").
   if (body.signatures && !body.signatures->empty()) {
-    signatures_entry_ = package_path(std::string_view{}, *body.signatures);
+    signatures_entry_ = resolve_package_entry(std::string_view{}, *body.signatures);
   }
 }
 

@@ -267,7 +267,7 @@ std::int32_t GdiPlusBackend::end_frame() {
   return status_of(status);
 }
 
-bool GdiPlusBackend::lost(std::int32_t status) const noexcept {
+bool GdiPlusBackend::needs_surface_recreation(std::int32_t status) const noexcept {
   // GDI+ has no device to lose: there is no hardware state behind a surface, only the memory a
   // bitmap took and the device context a window gave. So every failure a frame comes back with is
   // a surface failure, and building the surface again is the answer to all of them. A frame that
@@ -275,7 +275,7 @@ bool GdiPlusBackend::lost(std::int32_t status) const noexcept {
   return status != 0;
 }
 
-void GdiPlusBackend::recover() {
+void GdiPlusBackend::recreate_surface_after_failure() {
   // The same path as a resize, at the client size last reported: whatever the surface was, it is a
   // new one afterwards, and a rebuild that fails leaves none for the next paint to report.
   rebuild_surface();

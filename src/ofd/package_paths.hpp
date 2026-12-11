@@ -24,7 +24,7 @@ inline std::string utf8_path(const std::filesystem::path& path) {
 
 // Directory part of an entry name, without the separator:
 // "Doc_0/Res/PublicRes.xml" -> "Doc_0/Res".
-inline std::string parent_dir(std::string_view entry_name) {
+inline std::string package_entry_directory(std::string_view entry_name) {
   const std::size_t slash = entry_name.rfind('/');
   return slash == std::string_view::npos ? std::string() : std::string(entry_name.substr(0, slash));
 }
@@ -32,7 +32,7 @@ inline std::string parent_dir(std::string_view entry_name) {
 // Resolves `name` against the package-relative directory `dir`; a leading separator
 // means the package root. ZIP entry names only use '/', but some producers write '\'
 // inside a BaseLoc, so separators are normalised here.
-inline std::string package_path(std::string_view dir, std::string_view name) {
+inline std::string resolve_package_entry(std::string_view dir, std::string_view name) {
   std::string path;
   if (!name.empty() && name.front() != '/' && name.front() != '\\') {
     path.assign(dir);
